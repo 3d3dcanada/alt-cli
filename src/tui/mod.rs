@@ -6,6 +6,7 @@ pub(crate) mod motion;
 mod sources;
 mod task;
 pub(crate) mod theme;
+mod turns;
 mod view;
 mod workbench;
 

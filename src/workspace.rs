@@ -10,7 +10,7 @@ use crate::{
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -62,6 +62,8 @@ pub enum Update {
     Controls(Vec<crate::agents::Control>),
     /// The vendor's agent needs its owner to sign in; nothing was sent.
     SignIn(crate::agents::SignInNeeded),
+    /// The files a finished turn changed, for review and undo.
+    Changes(crate::turns::Turn),
     Closed,
 }
 
@@ -83,6 +85,9 @@ pub struct Options {
     pub sign_in: Option<String>,
     /// A conversation continuing from another source, oldest first.
     pub handoff: Option<Handoff>,
+    /// Journal what each turn changes. Off for council members, which only read
+    /// and share one project.
+    pub journal: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,7 +107,18 @@ impl Handoff {
             // The brief allows 16,000 bytes; leave room for the user's own.
             (profile.context_tokens as usize).min(12_000)
         };
-        crate::agents::handoff(&self.messages, &self.from, limit)
+        let messages: Vec<(String, String)> = self
+            .messages
+            .iter()
+            .filter_map(|(role, text)| {
+                if role != "Changes" {
+                    return Some((role.clone(), text.clone()));
+                }
+                let turn: crate::turns::Turn = serde_json::from_str(text).ok()?;
+                Some(("Alt".into(), turn.summary()?))
+            })
+            .collect();
+        crate::agents::handoff(&messages, &self.from, limit)
     }
 }
 
@@ -123,6 +139,18 @@ pub fn transcript(events: &[Value]) -> Vec<(String, String)> {
                     ));
                 }
             }
+            Some("changes") => out.push(("Changes".into(), event["data"].to_string())),
+            Some("changes_undone") => {
+                for (role, text) in &mut out {
+                    if role == "Changes"
+                        && let Ok(mut turn) = serde_json::from_str::<crate::turns::Turn>(text)
+                        && event["turn"] == turn.id.as_str()
+                    {
+                        turn.undone = event["undone"] == true;
+                        *text = json!(turn).to_string();
+                    }
+                }
+            }
             Some("update") if event["data"]["update"]["sessionUpdate"] == "agent_message_chunk" => {
                 let text = event["data"]["update"]["content"]["text"]
                     .as_str()
@@ -136,6 +164,50 @@ pub fn transcript(events: &[Value]) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+/// Remember the project before a turn. A project that cannot be surveyed still
+/// gets its turn; the reason undo is unavailable is shown with the result.
+async fn begin_turn(root: &Path, cwd: &Path, session: &Session, text: &str) -> TurnStart {
+    crate::turns::begin(root.into(), cwd.into(), session.id.clone(), text.into())
+        .await
+        .map_err(|e| format!("{e:#}"))
+}
+type TurnStart = std::result::Result<crate::turns::Baseline, String>;
+
+async fn finish_turn(
+    root: &Path,
+    cwd: &Path,
+    store: &mut Store,
+    session: &Session,
+    policy: crate::project::Policy,
+    before: Option<TurnStart>,
+    updates: &mpsc::Sender<Update>,
+) -> Result<()> {
+    let recorded = match before {
+        None => return Ok(()),
+        Some(Ok(before)) => crate::turns::finish(
+            root.into(),
+            cwd.into(),
+            session.id.clone(),
+            session.profile_name.clone(),
+            before,
+        )
+        .await
+        .map_err(|e| format!("{e:#}")),
+        Some(Err(problem)) => Err(problem),
+    };
+    let mut turn = recorded.unwrap_or_else(|problem| crate::turns::Turn {
+        source: session.profile_name.clone(),
+        problem: Some(problem),
+        ..Default::default()
+    });
+    turn.against_review = policy == crate::project::Policy::ReviewOnly && !turn.files.is_empty();
+    if !turn.is_empty() {
+        store.append(&session.id, &json!({"type":"changes","data":turn}))?;
+        updates.send(Update::Changes(turn)).await?;
+    }
+    Ok(())
 }
 
 fn with_handoff(brief: &str, handoff: Option<String>) -> String {
@@ -215,6 +287,7 @@ async fn worker(
         profile,
         resume,
         handoff,
+        journal,
         ..
     } = options;
     let mut handoff = handoff;
@@ -276,7 +349,8 @@ async fn worker(
         }
     };
     engine.set_task(&session.id);
-    let store = Store::open(&root)?;
+    let mut store = Store::open(&root)?;
+    let mut before: Option<TurnStart> = None;
     if store.get(&session.id).is_err() {
         store.create(&session)?;
         if let Some(handoff) = &handoff {
@@ -307,6 +381,7 @@ async fn worker(
                     store.append(&session.id,&crate::tui::record(&event))?;
                     updates.send(Update::Event(event)).await?;
                 }
+                finish_turn(&root,&cwd,&mut store,&session,preferences.access_policy,before.take(),updates).await?;
                 match response_value(result) {
                     Ok(value)=>{store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
                     Err(error)=>{store.append(&session.id,&json!({"type":"error","text":error.to_string()}))?;updates.send(Update::Error(error.to_string())).await?;},
@@ -327,6 +402,7 @@ async fn worker(
             }
             command=commands.recv()=> match command {
                 Some(Command::Prompt{text,brief}) if response.is_none()=>{
+                    if journal {before=Some(begin_turn(&root,&cwd,&session,&text).await);}
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
                     let brief=with_handoff(&brief,handoff.take().map(|h|h.text(&session.profile)));
@@ -438,6 +514,16 @@ async fn worker(
     if let Some(runtime) = &mut local_runtime {
         runtime.stop().await;
     }
+    finish_turn(
+        &root,
+        &cwd,
+        &mut store,
+        &session,
+        preferences.access_policy,
+        before,
+        updates,
+    )
+    .await?;
     Ok(())
 }
 
@@ -457,6 +543,7 @@ async fn agent_worker(
         resume,
         sign_in,
         mut handoff,
+        journal,
         ..
     } = options;
     let cwd = resume
@@ -525,6 +612,7 @@ async fn agent_worker(
         updates.send(Update::Event(Event::Update(params))).await?;
     }
     let mut response: Option<Response> = None;
+    let mut before: Option<TurnStart> = None;
     // Only a cancelled turn has a deadline: an agent may rightly work for hours.
     let mut deadline: Option<tokio::time::Instant> = None;
     loop {
@@ -533,6 +621,7 @@ async fn agent_worker(
                 while let Some(event)=engine.try_event() {
                     relay_agent_event(&mut engine,&mut store,&session,policy,updates,&mut controls,event,deadline.is_some()).await?;
                 }
+                finish_turn(&root,&cwd,&mut store,&session,policy,before.take(),updates).await?;
                 match response_value(result) {
                     Ok(value)=>{store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
                     Err(error)=>{
@@ -559,6 +648,7 @@ async fn agent_worker(
             }
             command=commands.recv()=>match command {
                 Some(Command::Prompt{text,brief}) if response.is_none()=>{
+                    if journal {before=Some(begin_turn(&root,&cwd,&session,&text).await);}
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
                     let brief=with_handoff(&brief,handoff.take().map(|h|h.text(&session.profile)));
@@ -602,6 +692,8 @@ async fn agent_worker(
         }
     }
     engine.shutdown().await;
+    // A turn cut short may still have changed files.
+    finish_turn(&root, &cwd, &mut store, &session, policy, before, updates).await?;
     Ok(())
 }
 

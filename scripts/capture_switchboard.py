@@ -155,7 +155,7 @@ def run(columns, lines, out):
             desk.wait("Review this action")
             desk.shot(out / f"approval-{size}")
             desk.send("\x19")
-            desk.wait("Permission: once")
+            desk.wait("undo this turn")
             desk.shot(out / f"edited-{size}")
             desk.send("\x0f")
             desk.wait("Switch source")

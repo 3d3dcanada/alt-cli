@@ -932,6 +932,129 @@ pub(super) fn suggestions(frame: &mut Frame, app: &mut App, composer: Rect) {
 }
 
 /// The conversation, one laid-out row per terminal row.
+/// What a turn changed: a heading, one row per file, then undo or redo.
+fn turn_card(
+    turn: &crate::turns::Turn,
+    width: usize,
+    rows: &mut Vec<(Line<'static>, Option<Hit>)>,
+) {
+    rows.push((Line::default(), None));
+    if let Some(problem) = &turn.problem {
+        rows.push((
+            line(
+                fit(&format!("± No undo for this turn: {problem}"), width),
+                WARN(),
+            ),
+            None,
+        ));
+        return;
+    }
+    let (added, removed) = turn.totals();
+    let act = |name: &str| Hit::Manage(name.into(), json!({"turn":turn.id}));
+    let count = turn.files.len();
+    if count > 0 {
+        rows.push((
+            Line::from(vec![
+                Span::styled("± ", style(ACCENT2())),
+                Span::styled(
+                    format!("{count} file{} ", if count == 1 { "" } else { "s" }),
+                    style(TEXT()).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!("+{added} "), style(GOOD())),
+                Span::styled(format!("−{removed}"), style(BAD())),
+                Span::styled(
+                    if turn.undone {
+                        " · undone"
+                    } else {
+                        " · review all"
+                    },
+                    style(MUTED()),
+                ),
+            ]),
+            Some(act("turn-review")),
+        ));
+    }
+    if turn.against_review && !turn.undone {
+        rows.push((
+            line(
+                fit(
+                    "! These files changed although access is Review only.",
+                    width,
+                ),
+                BAD(),
+            ),
+            None,
+        ));
+    }
+    for file in turn.files.iter().take(8) {
+        let (glyph, color) = match file.kind.as_str() {
+            "new" => ("+", GOOD()),
+            "deleted" => ("−", BAD()),
+            _ => ("~", WARN()),
+        };
+        let counts = format!("+{} −{}", file.added, file.removed);
+        let path = fit(&file.path, width.saturating_sub(counts.width() + 6));
+        rows.push((
+            Line::from(vec![
+                Span::styled(format!("  {glyph} "), style(color)),
+                Span::styled(
+                    path,
+                    if turn.undone {
+                        style(MUTED()).add_modifier(Modifier::CROSSED_OUT)
+                    } else {
+                        style(TEXT())
+                    },
+                ),
+                Span::styled(format!("  {counts}"), style(MUTED())),
+            ]),
+            Some(Hit::Manage(
+                "turn-file".into(),
+                json!({"turn":turn.id,"path":file.path}),
+            )),
+        ));
+    }
+    if count > 8 {
+        rows.push((
+            line(format!("    and {} more", count - 8), MUTED()),
+            Some(act("turn-review")),
+        ));
+    }
+    if !turn.unrestorable.is_empty() {
+        rows.push((
+            line(
+                fit(
+                    &format!(
+                        "  Also changed, too large or not text to undo: {}",
+                        turn.unrestorable.join(", ")
+                    ),
+                    width,
+                ),
+                WARN(),
+            ),
+            None,
+        ));
+    }
+    if count > 0 && !turn.undone {
+        rows.push((
+            line("▷ run this project's checks", BORDER_FOCUSED()),
+            Some(Hit::Button("task-check")),
+        ));
+    }
+    if count > 0 {
+        rows.push(if turn.undone {
+            (
+                line("↷ redo these changes", BORDER_FOCUSED()),
+                Some(act("turn-redo")),
+            )
+        } else {
+            (
+                line("↶ undo this turn", BORDER_FOCUSED()),
+                Some(act("turn-undo")),
+            )
+        });
+    }
+}
+
 pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
     let focused = !app.tools_focus && !app.nav_focus;
     let title = app
@@ -1006,6 +1129,12 @@ pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
             "Verification" => GOOD(),
             _ => ACCENT(),
         };
+        if message.role == "Changes" {
+            if let Some(turn) = app.turns.get(&message.text) {
+                turn_card(turn, width, &mut rows);
+            }
+            continue;
+        }
         // Asides take one line until opened, so the answer stays in view.
         if matches!(message.role, "Thinking" | "Verification") {
             let open = app.expanded.contains(&index);

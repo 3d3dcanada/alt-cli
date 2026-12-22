@@ -59,6 +59,7 @@ impl Desk {
             resume: None,
             sign_in: None,
             handoff: None,
+            journal: true,
         }
     }
     fn trace(&self) -> Vec<Value> {
@@ -323,4 +324,45 @@ async fn an_expired_sign_in_mid_conversation_asks_again() {
             _ => {}
         }
     }
+}
+
+#[tokio::test]
+async fn an_agents_own_edits_can_be_reviewed_and_undone() {
+    let desk = Desk::new(true);
+    let mut workspace = Workspace::start(desk.options(Policy::Trusted));
+    let session = ready(&mut workspace).await;
+    workspace
+        .send(Command::Prompt {
+            text: "edit the note".into(),
+            brief: String::new(),
+        })
+        .unwrap();
+    let turn = loop {
+        match next(&mut workspace).await {
+            Update::Event(Event::Permission { id, params }) => workspace
+                .send(Command::Permission {
+                    id,
+                    params,
+                    allow: true,
+                })
+                .unwrap(),
+            Update::Changes(turn) => break turn,
+            Update::Done(_) => panic!("the change must be shown before the turn ends"),
+            Update::Error(error) => panic!("{error}"),
+            _ => {}
+        }
+    };
+    assert_eq!(turn.files.len(), 1);
+    assert_eq!(turn.files[0].path, "note.txt");
+    assert!(!turn.against_review);
+    let note = desk.project.path().join("note.txt");
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello there\n");
+    let project = alt_cli::project::Project::open(desk.root.path(), desk.project.path()).unwrap();
+    project.undo_turn(&turn.id).unwrap();
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello\n");
+    let saved = Store::open(desk.root.path())
+        .unwrap()
+        .history(&session.id)
+        .unwrap();
+    assert!(saved.iter().any(|e| e["type"] == "changes"));
 }

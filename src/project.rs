@@ -87,6 +87,9 @@ pub struct Change {
     /// How `old_text` was located when it was not an exact match (A06).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub matched: Option<String>,
+    /// The conversation turn this belongs to (turns.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
 }
 impl Change {
     pub fn diff(&self) -> String {
@@ -985,15 +988,7 @@ impl Project {
             "Edited file exceeds 1 MiB"
         );
         ensure!(before != after, "Edit makes no change");
-        let used: u64 = self.db.query_row(
-            "SELECT COALESCE(sum(length(payload)),0) FROM changes",
-            [],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            used < 128 * 1024 * 1024,
-            "Checkpoint storage reached 128 MiB; export/retain this project and start a new data folder"
-        );
+        self.journal_room()?;
         #[cfg(unix)]
         let mode = {
             use cap_std::fs::PermissionsExt;
@@ -1021,19 +1016,135 @@ impl Project {
             test_change,
             reason: reason.into(),
             matched,
+            turn: None,
         };
+        self.insert_change(&change)?;
+        Ok(change)
+    }
+    pub(crate) fn insert_change(&self, change: &Change) -> Result<()> {
         self.db.execute(
             "INSERT INTO changes(id,task,status,payload) VALUES(?1,?2,?3,?4)",
             params![
                 change.id,
-                task,
+                change.task,
                 change.status,
-                serde_json::to_string(&change)?
+                serde_json::to_string(change)?
             ],
         )?;
-        Ok(change)
+        Ok(())
     }
-    fn save_change(&self, c: &Change) -> Result<()> {
+    pub(crate) fn journal_room(&self) -> Result<()> {
+        let used: u64 = self.db.query_row(
+            "SELECT COALESCE(sum(length(payload)),0) FROM changes",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            used < 128 * 1024 * 1024,
+            "Checkpoint storage reached 128 MiB; export/retain this project and start a new data folder"
+        );
+        Ok(())
+    }
+    pub(crate) fn journal_position(&self) -> Result<i64> {
+        Ok(self
+            .db
+            .query_row("SELECT COALESCE(max(seq),0) FROM changes", [], |r| r.get(0))?)
+    }
+    /// Edits applied after a journal position, oldest first.
+    pub(crate) fn applied_since(&self, seq: i64, task: &str) -> Result<Vec<Change>> {
+        let mut stmt = self.db.prepare(
+            "SELECT payload FROM changes WHERE seq>?1 AND task=?2 AND status='applied' ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map(params![seq, task], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter().map(|s| Ok(serde_json::from_str(s)?)).collect()
+    }
+    /// Every project file Alt may look at. Unlike a verification snapshot, a file
+    /// that is too large or not text is listed without its content, and a file
+    /// whose stamp matches `known` is not read again.
+    pub(crate) fn survey(
+        &self,
+        known: Option<&BTreeMap<String, crate::turns::Kept>>,
+    ) -> Result<BTreeMap<String, crate::turns::Kept>> {
+        let mut files = BTreeMap::new();
+        let mut size = 0;
+        let mut folders = vec![(String::new(), 0usize)];
+        while let Some((base, depth)) = folders.pop() {
+            let directory = if base.is_empty() {
+                self.dir.try_clone()?
+            } else {
+                match self.dir.open_dir(&base) {
+                    Ok(dir) => dir,
+                    // Removed or made private while we were looking.
+                    Err(_) => continue,
+                }
+            };
+            for entry in directory.entries()?.flatten() {
+                let name = entry.file_name();
+                let Some(name) = name.to_str().filter(|n| !excluded(n)) else {
+                    continue;
+                };
+                let path = if base.is_empty() {
+                    name.to_owned()
+                } else {
+                    format!("{base}/{name}")
+                };
+                let Ok(metadata) = entry.metadata() else {
+                    continue;
+                };
+                if self.is_protected(&path) || metadata.is_symlink() {
+                    continue;
+                }
+                if metadata.is_dir() {
+                    if depth < 32 {
+                        folders.push((path, depth + 1));
+                    }
+                    continue;
+                }
+                if !metadata.is_file() {
+                    continue;
+                }
+                ensure!(
+                    files.len() < FILE_COUNT,
+                    "the project has more than 4,096 files"
+                );
+                #[cfg(unix)]
+                let (stamp, mode) = {
+                    use cap_std::fs::{MetadataExt, PermissionsExt};
+                    (
+                        (
+                            metadata.len(),
+                            metadata.mtime(),
+                            metadata.mtime_nsec(),
+                            metadata.ctime(),
+                            metadata.ctime_nsec(),
+                        ),
+                        metadata.permissions().mode() & 0o777,
+                    )
+                };
+                #[cfg(not(unix))]
+                let (stamp, mode) = ((metadata.len(), 0, 0, 0, 0), 0);
+                let same = known
+                    .and_then(|k| k.get(&path))
+                    .filter(|k| cfg!(unix) && k.stamp == stamp);
+                let text = if let Some(kept) = same {
+                    kept.text.clone()
+                } else if metadata.len() > FILE_LIMIT || size + metadata.len() > PROJECT_LIMIT {
+                    None
+                } else {
+                    self.bytes(&path)
+                        .ok()
+                        .flatten()
+                        .and_then(|b| String::from_utf8(b).ok())
+                };
+                size += text.as_ref().map_or(0, |t| t.len() as u64);
+                files.insert(path, crate::turns::Kept { stamp, mode, text });
+            }
+        }
+        Ok(files)
+    }
+    pub(crate) fn save_change(&self, c: &Change) -> Result<()> {
         self.db.execute(
             "UPDATE changes SET status=?2,payload=?3 WHERE id=?1",
             params![c.id, c.status, serde_json::to_string(c)?],
@@ -1060,10 +1171,10 @@ impl Project {
                 })?;
         Ok(serde_json::from_str(&s)?)
     }
-    fn current_hash(&self, path: &str) -> Result<Option<String>> {
+    pub(crate) fn current_hash(&self, path: &str) -> Result<Option<String>> {
         Ok(self.bytes(path)?.map(|b| digest(&b)))
     }
-    fn write_image(&self, c: &Change, image: Option<&str>) -> Result<()> {
+    pub(crate) fn write_image(&self, c: &Change, image: Option<&str>) -> Result<()> {
         self.check_path(&c.path)?;
         if let Some(text) = image {
             let parent = Path::new(&c.path).parent().unwrap_or(Path::new(""));
@@ -1501,6 +1612,12 @@ impl Project {
             serde_json::json!({"project":self.root,"tasks":tasks,"notes":notes,"checks":checks,"check_reports":reports,"check_specs":self.checks()?,"verification":self.verification()?,"changes":self.changes(None)?}),
         )
     }
+}
+/// Edits to tests or assertions deserve a separate look.
+pub(crate) fn touches_tests(path: &str, before: &Option<String>, after: &Option<String>) -> bool {
+    let name = path.to_lowercase();
+    let asserts = |t: &Option<String>| t.as_ref().map_or(0, |t| t.matches("assert").count());
+    name.contains("test") || name.contains("spec") || asserts(before) != asserts(after)
 }
 pub(crate) fn excluded(name: &str) -> bool {
     // Generated folders keep their exact names; credential names are compared

@@ -40,8 +40,14 @@ permissions. This differs from models Alt drives itself:
 | Review only | Alt's tools cannot write | the agent's read-only mode; Alt also refuses other requests |
 | Guided changes | reviewed edits, isolated checks | the agent's ask-first mode; Alt shows each request it makes |
 | Full access | your permissions | the agent's own default |
-| Undo and checkpoints | yes | **no**: use version control |
+| Undo and checkpoints | yes | yes, per message, for text files in the project |
 | Allowances, thinking recovery, benchmarks | yes | no |
+
+Undo here means: Alt compares the project before and after each message, whichever source
+or command changed it, and lists the files under the answer. Click one for its diff, or
+undo and redo the whole message. If a file changed since, nothing is touched. Not covered:
+files outside the project, files over 1 MiB or not text (listed, not restorable), ignored
+folders such as `.git` and `node_modules`, and projects of more than 4,096 files.
 
 Alt relies on an agent to ask before acting. An agent that does not ask is not contained
 by Alt.

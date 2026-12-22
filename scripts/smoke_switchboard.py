@@ -73,6 +73,21 @@ def journey(columns, lines):
             desk.wait("Permission: once")
             assert note.read_text() == "hello there\n"
 
+            # The turn lists what changed: open the diff, undo it, redo it.
+            desk.wait("Response ready")
+            desk.wheel_to("undo this turn")
+            desk.click("~ note.txt")
+            desk.wait("+hello there")
+            desk.wait("-hello")
+            desk.send("\r")
+            desk.wheel_to("undo this turn")
+            desk.click("undo this turn")
+            desk.wait("redo these changes")
+            assert note.read_text() == "hello\n"
+            desk.click("redo these changes")
+            desk.wait("undo this turn")
+            assert note.read_text() == "hello there\n"
+
             # Move to another source with a half-written message.
             (desk.homes["Codex"] / "signed-in").write_text("yes")
             (desk.homes["Antigravity"] / "signed-in").write_text("yes")

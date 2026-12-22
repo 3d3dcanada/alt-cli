@@ -272,6 +272,7 @@ impl App {
                     resume: None,
                     sign_in: None,
                     handoff: None,
+                    journal: false,
                 })),
                 name,
                 answer: String::new(),

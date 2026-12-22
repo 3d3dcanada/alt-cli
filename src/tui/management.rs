@@ -76,6 +76,9 @@ impl App {
         ) {
             return self.manage_chat(action, state);
         }
+        if action.starts_with("turn-") {
+            return self.manage_turn(action, state);
+        }
         if action == "home-resume" {
             let id = state["id"].as_str().context("Missing conversation")?;
             return self.resume_workspace(id.to_owned());

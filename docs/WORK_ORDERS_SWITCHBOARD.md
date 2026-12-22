@@ -12,12 +12,13 @@ interface that works with any subscription and any API. Built on
 | S04 | Conversation | `src/tui/markdown.rs`; copy, resend, fold, `/`, `@`, pointer scrolling; new Home |
 | S05 | Council | `src/tui/council.rs` |
 | S06 | Docs, screenshots, gates | this file, [Sources](SOURCES.md), [screens](screenshots/switchboard/) |
+| S07 | Undo for every source | `turns.rs`, `tui/turns.rs` |
 
 ## How it was checked
 
 - `scripts/smoke_switchboard.py` drives the real program at 120×40 and 80×24, by mouse and
   keyboard, against `tests/fixtures/acp_agent.py`: sign-in, copying, model switch,
-  reject/allow, handoff, commands, key privacy, council.
+  reject/allow, handoff, commands, key privacy, council, reviewing, undoing and redoing a message.
 - `tests/agents.rs` covers the protocol; `tests/anthropic.rs` checks the Messages API
   exchange against a scripted server.
 - Real agent programs were started without an account: Claude, Codex, Gemini CLI, Copilot

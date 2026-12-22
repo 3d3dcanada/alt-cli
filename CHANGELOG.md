@@ -13,6 +13,8 @@
 - **Conversation**: markdown, highlighted code, click to copy or resend, folded
   thinking and plans, `/` commands, `@` files, scrolling under the pointer.
 - **Council**: one question to up to four sources, read-only, side by side.
+- **Undo for every source.** After each message Alt lists the project files that changed,
+  whether Alt, a vendor's agent or a command changed them, with diffs, undo and redo.
 - **Home** starts with a message box; typing anywhere on it begins a message.
 - Approvals show the change first, in colour, and offer an agent's own "always".
 - Fixed: several workspaces writing at once could fail with "database is locked".

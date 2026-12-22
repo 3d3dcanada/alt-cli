@@ -1972,8 +1972,7 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)])
                 .split(inset(rect, 2, 1));
             frame.render_widget(
-                Paragraph::new(display_text(&body))
-                    .style(style(TEXT()))
+                Paragraph::new(change_lines(&body))
                     .wrap(Wrap { trim: false })
                     .scroll((scroll, 0)),
                 rows[0],
@@ -2100,7 +2099,7 @@ fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         rows[2],
         line(
             if agent {
-                "This agent uses its own tools with your account's access. Alt's undo does not cover its changes; your version control does. Ctrl+Y allows once; Ctrl+N rejects."
+                "This agent uses its own tools with your account's access. Changes to project files can be undone after the message; nothing else can. Ctrl+Y allows once; Ctrl+N rejects."
             } else if host {
                 "TERMINAL / EXTERNAL TOOL: runs with your own permissions. \"Allow terminal this session\" is separate from project trust and lasts until you reconnect. Ctrl+Y allows once; Ctrl+N rejects."
             } else {
@@ -2236,7 +2235,7 @@ fn task(frame: &mut Frame, app: &mut App, area: Rect) {
         rows[0],
     );
     if app.task_view.changes.is_empty() {
-        frame.render_widget(Paragraph::new("No tracked edits yet.\n\nEdits made with Alt's edit tool save their original contents here. Full access terminal commands can have effects outside the project and are not covered by file undo.\n\nMemory and evidence remain available after restarting Alt.").wrap(Wrap{trim:false}).block(block(" Changes and checkpoints ",false)),rows[1]);
+        frame.render_widget(Paragraph::new("No tracked edits yet.\n\nAlt saves the original of every project file a message changes, whichever source or command changed it. Effects outside the project are not covered.\n\nMemory and evidence remain available after restarting Alt.").wrap(Wrap{trim:false}).block(block(" Changes and checkpoints ",false)),rows[1]);
     } else {
         selectable_list(
             frame,

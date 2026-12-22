@@ -411,6 +411,10 @@ pub struct App {
     /// Text for the terminal's clipboard, sent after the next frame.
     pub clipboard: Option<String>,
     /// Thinking messages the user opened, by position.
+    /// What finished turns changed, by turn id; "Changes" messages point here.
+    pub turns: std::collections::HashMap<String, crate::turns::Turn>,
+    /// Told to the source with the next message: files the user undid or redid.
+    pub turn_note: Option<String>,
     pub expanded: std::collections::HashSet<usize>,
     pub layout_cache: view::LayoutCache,
     pub suggestion: usize,
@@ -559,6 +563,8 @@ impl App {
             council: Default::default(),
             council_editor: Editor::default(),
             clipboard: None,
+            turns: Default::default(),
+            turn_note: None,
             expanded: Default::default(),
             layout_cache: Default::default(),
             suggestion: 0,
@@ -1052,6 +1058,26 @@ impl App {
                 MenuAction::Setting(index),
             ));
         }
+        if let Some(turn) = self.latest_turn() {
+            let state = serde_json::json!({"turn":turn.id});
+            let count = turn.files.len();
+            let entry = |label: &str, action: &str| {
+                (
+                    label.to_owned(),
+                    format!("{count} file(s) changed by {}", turn.source),
+                    MenuAction::Manager {
+                        action: action.into(),
+                        state: state.clone(),
+                    },
+                )
+            };
+            items.push(entry("Review the last turn's changes", "turn-review"));
+            items.push(if turn.undone {
+                entry("Redo the last turn's changes", "turn-redo")
+            } else {
+                entry("Undo the last turn's changes", "turn-undo")
+            });
+        }
         items
     }
 
@@ -1395,6 +1421,7 @@ impl App {
             resume,
             sign_in: self.sign_in.take(),
             handoff: self.handoff.clone(),
+            journal: true,
         };
         self.launch_io("Loading conversation and project brief", move || {
             let store = Store::open(&options.root)?;
@@ -1438,6 +1465,9 @@ impl App {
             drop(old);
         }
         self.messages.clear();
+        self.expanded.clear();
+        self.turns.clear();
+        self.turn_note = None;
         self.tools.clear();
         self.permissions.clear();
         self.trust_session = false;
@@ -1458,6 +1488,14 @@ impl App {
                 match event["type"].as_str() {
                     Some("user") => self.add_message("You", event["text"].as_str().unwrap_or("")),
                     Some("handoff") => self.show_handoff(&event),
+                    Some("changes") => self.show_turn(event["data"].clone()),
+                    Some("changes_undone") => {
+                        if let Some(turn) =
+                            event["turn"].as_str().and_then(|t| self.turns.get_mut(t))
+                        {
+                            turn.undone = event["undone"] == true;
+                        }
+                    }
                     Some("update") => self.apply_update(&event["data"]),
                     Some("error") => {
                         self.add_message("Notice", event["text"].as_str().unwrap_or(""))
@@ -1481,9 +1519,22 @@ impl App {
         Ok(())
     }
 
+    fn show_turn(&mut self, data: Value) {
+        let Ok(turn) = serde_json::from_value::<crate::turns::Turn>(data) else {
+            return;
+        };
+        self.add_message("Changes", turn.id.clone());
+        self.turns.insert(turn.id.clone(), turn);
+    }
+
     /// Show the messages a conversation arrived with, then where it came from.
     fn show_handoff(&mut self, event: &Value) {
         for row in event["messages"].as_array().into_iter().flatten() {
+            if row[0] == "Changes" {
+                let data = row[1].as_str().and_then(|t| serde_json::from_str(t).ok());
+                self.show_turn(data.unwrap_or_default());
+                continue;
+            }
             let role = if row[0] == "User" { "You" } else { "Assistant" };
             self.add_message(role, row[1].as_str().unwrap_or_default());
             if role == "Assistant"
@@ -1560,8 +1611,12 @@ impl App {
             .context("Reconnect your workspace")?
             .send(workspace::Command::Prompt {
                 text: text.clone(),
-                brief: self.brief.clone(),
+                brief: match &self.turn_note {
+                    Some(note) => format!("{}\n\n{note}", self.brief).trim().to_owned(),
+                    None => self.brief.clone(),
+                },
             })?;
+        self.turn_note = None;
         self.add_message("You", text);
         self.busy = true;
         self.turn_tools = 0;
@@ -1681,6 +1736,7 @@ impl App {
                 self.add_message("Notice", &error);
                 self.error(error);
             }
+            workspace::Update::Changes(turn) => self.show_turn(serde_json::json!(turn)),
             workspace::Update::Controls(controls) => self.controls = controls,
             workspace::Update::SignIn(needed) => {
                 self.busy = false;
@@ -2300,6 +2356,8 @@ impl App {
         self.connected = false;
         self.messages.clear();
         self.expanded.clear();
+        self.turns.clear();
+        self.turn_note = None;
         self.plan.clear();
         self.controls.clear();
         self.commands.clear();

@@ -377,7 +377,7 @@ impl App {
         self.manager_menu(
             &agent.name.clone(),
             &format!(
-                "{status}\n{} · licence: {}{}\nThis agent has its own tools and runs with your account's permissions. Alt shows its requests for approval, but Alt's undo and isolated checks do not cover its edits.",
+                "{status}\n{} · licence: {}{}\nThis agent has its own tools and runs with your account's permissions. Alt shows its requests for approval. After each message Alt lists the project files it changed, with undo; anything outside the project is not covered.",
                 agent.description,
                 agent.license.as_deref().unwrap_or("not stated"),
                 agent
@@ -510,6 +510,10 @@ impl App {
             .filter_map(|m| match m.role {
                 "You" => Some(("User".into(), m.text.clone())),
                 "Assistant" => Some(("Assistant".into(), m.text.clone())),
+                "Changes" => self
+                    .turns
+                    .get(&m.text)
+                    .map(|t| ("Changes".into(), json!(t).to_string())),
                 _ => None,
             })
             .collect();

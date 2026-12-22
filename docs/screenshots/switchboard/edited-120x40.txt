@@ -2,30 +2,30 @@
   Workspace                                                        Connected · saved locally ctx ▕█▎········▏ 24K/200K  
   ◇ greeter ━━━ ◆ Claude Agent ━━━ ◆ Fixture Large ━━━ ◆ High effort ━━━ ◆ Manual mode                                  
     1 Home          │ ╭ Conversation · Claude Agent ─────────────────────────────────╮ ACTIVITY & CONTEXT               
-                    │ │ ↺ edit and resend                                            │ Context: 24000 / 200000 tokens   
-  ▸ 2 Workspace     │ │ ▸ thinking · 4 words                                         │ Project brief: 0 chars           
+                    │ │                                                              │ Context: 24000 / 200000 tokens   
+  ▸ 2 Workspace     │ │ Your message came alone. It works in three steps:            │ Project brief: 0 chars           
                     │ │                                                              │ Tool actions request approval    
-    3 Models        │ │ ● CLAUDE AGENT                                               ┃╭ Tools · Enter for evidence ───╮ 
-                    │ │ Answer from default                                          ┃│● Edit note.txt                │ 
-    4 Sources       │ │                                                              ┃│  completed                    │ 
-                    │ │ Your message came alone. It works in three steps:            ┃│                               │ 
-    5 Conversations │ │                                                              ┃│                               │ 
-                    │ │ 1. Read note.txt                                             ┃│                               │ 
-    6 Settings      │ │ 2. Change it                                                 ┃│                               │ 
-                    │ │ 3. Check it                                                  ┃│                               │ 
-    7 Help          │ │                                                              ┃│                               │ 
-                    │ │ ╭ python ─────────────────────────────────────────── ▪ copy  ┃│                               │ 
-    8 Task progress │ │ │ print("hello")  # copy me                                  ┃│                               │ 
-                    │ │ ╰─────────────────────────────────────────────────────────── ┃│                               │ 
-    9 Project files │ │                                                              ┃│                               │ 
-                    │ │ ● YOU                                                        ┃│                               │ 
-    0 Terminal jobs │ │ Please edit the note                                         ┃│                               │ 
-                    │ │ ↺ edit and resend                                            ┃│                               │ 
-    · Context & mem │ │ ▸ thinking · 4 words                                         ┃│                               │ 
+    3 Models        │ │ 1. Read note.txt                                             │╭ Tools · Enter for evidence ───╮ 
+                    │ │ 2. Change it                                                 ││● Edit note.txt                │ 
+    4 Sources       │ │ 3. Check it                                                  ││  completed                    │ 
+                    │ │                                                              ││                               │ 
+    5 Conversations │ │ ╭ python ─────────────────────────────────────────── ▪ copy  ┃│                               │ 
+                    │ │ │ print("hello")  # copy me                                  ┃│                               │ 
+    6 Settings      │ │ ╰─────────────────────────────────────────────────────────── ┃│                               │ 
                     │ │                                                              ┃│                               │ 
-    · Council       │ │ ● CLAUDE AGENT                                               ┃│                               │ 
-                    │ │ Permission: once.                                            ┃│                               │ 
-                    │ │ ▪ copy answer                                                ┃╰───────────────────────────────╯ 
+    7 Help          │ │ ● YOU                                                        ┃│                               │ 
+                    │ │ Please edit the note                                         ┃│                               │ 
+    8 Task progress │ │ ↺ edit and resend                                            ┃│                               │ 
+                    │ │ ▸ thinking · 4 words                                         ┃│                               │ 
+    9 Project files │ │                                                              ┃│                               │ 
+                    │ │ ● CLAUDE AGENT                                               ┃│                               │ 
+    0 Terminal jobs │ │ Permission: once.                                            ┃│                               │ 
+                    │ │ ▪ copy answer                                                ┃│                               │ 
+    · Context & mem │ │                                                              ┃│                               │ 
+                    │ │ ± 1 file +1 −1 · review all                                  ┃│                               │ 
+    · Council       │ │   ~ note.txt  +1 −1                                          ┃│                               │ 
+                    │ │ ▷ run this project's checks                                  ┃│                               │ 
+                    │ │ ↶ undo this turn                                             ┃╰───────────────────────────────╯ 
                     │ │ ▸ Nothing was verified: no required checks are set for this… ┃                                  
                     │ │ ▸ plan · 1 of 2 done                                         ┃  Evidence   Task                 
                     │ ╰──────────────────────────────────────────────────────────────╯                                  
