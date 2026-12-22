@@ -2,6 +2,7 @@ mod app;
 mod fx;
 mod input;
 mod keys;
+mod limit;
 pub(crate) mod motion;
 mod sources;
 mod task;

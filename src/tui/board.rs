@@ -1260,6 +1260,35 @@ pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
             }
         }
     }
+    if let Some(stopped) = app.limit.as_ref().filter(|_| !app.busy) {
+        let when = stopped
+            .limit
+            .resets
+            .as_ref()
+            .map_or(String::new(), |r| format!(" · resets {r}"));
+        let open = || Some(Hit::Manage("limit-open".into(), json!({})));
+        rows.push((Line::default(), None));
+        rows.push((
+            Line::styled(
+                fit(
+                    &format!("◔ {} · {}{when}", stopped.source, stopped.limit.label()),
+                    width,
+                ),
+                style(WARN()).add_modifier(Modifier::BOLD),
+            ),
+            open(),
+        ));
+        rows.push((
+            line(
+                fit(
+                    "→ continue with another source; your message is kept",
+                    width,
+                ),
+                ACCENT(),
+            ),
+            open(),
+        ));
+    }
     if app.busy {
         rows.push((Line::default(), None));
         let agent = app

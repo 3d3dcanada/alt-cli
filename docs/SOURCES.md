@@ -75,6 +75,11 @@ part to change it, or type `/source`, `/model`, `/effort` or `/mode`. **Ctrl+O**
 source. The transcript goes with your next message, so the new source receives what was
 said before. Nothing is sent until you send it, and Alt never switches by itself.
 
+**When a source runs out** (a plan's usage limit, a key's credit or a rate limit), your
+unanswered message returns to the composer and Alt lists your other sources. Pick one and
+the conversation continues there. Alt never switches or sends on its own. It recognises
+the usual wordings; a notice it does not recognise shows as an ordinary error or answer.
+
 ## Council
 
 **Council** sends one question to up to four sources and shows the answers side by side.

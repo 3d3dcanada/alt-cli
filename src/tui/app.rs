@@ -411,6 +411,10 @@ pub struct App {
     /// Text for the terminal's clipboard, sent after the next frame.
     pub clipboard: Option<String>,
     /// Thinking messages the user opened, by position.
+    /// The open conversation's source ran out during the last message.
+    pub limit: Option<super::limit::Stopped>,
+    /// Sources that ran out, until one of them answers again.
+    pub limits: std::collections::HashMap<String, crate::limits::Limit>,
     /// What finished turns changed, by turn id; "Changes" messages point here.
     pub turns: std::collections::HashMap<String, crate::turns::Turn>,
     /// Told to the source with the next message: files the user undid or redid.
@@ -563,6 +567,8 @@ impl App {
             council: Default::default(),
             council_editor: Editor::default(),
             clipboard: None,
+            limit: None,
+            limits: Default::default(),
             turns: Default::default(),
             turn_note: None,
             expanded: Default::default(),
@@ -1468,6 +1474,7 @@ impl App {
         self.expanded.clear();
         self.turns.clear();
         self.turn_note = None;
+        self.limit = None;
         self.tools.clear();
         self.permissions.clear();
         self.trust_session = false;
@@ -1596,12 +1603,15 @@ impl App {
     /// so neither is lost and the message appears exactly once.
     fn restore_pending(&mut self) {
         if let Some(prompt) = self.pending_prompt.take() {
-            let typed = self.composer.text.trim().to_owned();
-            if typed.is_empty() {
-                self.composer.replace(prompt);
-            } else if typed != prompt.trim() {
-                self.composer.replace(format!("{prompt}\n\n{typed}"));
-            }
+            self.give_back(prompt);
+        }
+    }
+    pub(super) fn give_back(&mut self, prompt: String) {
+        let typed = self.composer.text.trim().to_owned();
+        if typed.is_empty() {
+            self.composer.replace(prompt);
+        } else if typed != prompt.trim() {
+            self.composer.replace(format!("{prompt}\n\n{typed}"));
         }
     }
 
@@ -1617,6 +1627,7 @@ impl App {
                 },
             })?;
         self.turn_note = None;
+        self.limit = None;
         self.add_message("You", text);
         self.busy = true;
         self.turn_tools = 0;
@@ -1722,6 +1733,16 @@ impl App {
                     self.pending_task_notice = Some(self.turn_tools > 0 && reason != "cancelled");
                 }
                 self.refresh_sessions()?;
+                if reason != "cancelled" {
+                    match self.limit_in_answer() {
+                        Some(limit) => self.stopped_by_limit(limit),
+                        None => {
+                            if let Some(name) = self.active_name() {
+                                self.limits.remove(&name);
+                            }
+                        }
+                    }
+                }
                 if self.cutoff_pending && reason != "cancelled" {
                     self.cutoff_pending = false;
                     self.add_message("Notice", "The model used its whole output allowance on thinking and gave no answer or tool call. Those tokens stay charged. Choose a recovery; nothing is resent automatically.");
@@ -1734,7 +1755,10 @@ impl App {
                 self.permissions.clear();
                 self.restore_pending();
                 self.add_message("Notice", &error);
-                self.error(error);
+                match crate::limits::in_error(&error) {
+                    Some(limit) => self.stopped_by_limit(limit),
+                    None => self.error(error),
+                }
             }
             workspace::Update::Changes(turn) => self.show_turn(serde_json::json!(turn)),
             workspace::Update::Controls(controls) => self.controls = controls,
@@ -2358,6 +2382,7 @@ impl App {
         self.expanded.clear();
         self.turns.clear();
         self.turn_note = None;
+        self.limit = None;
         self.plan.clear();
         self.controls.clear();
         self.commands.clear();

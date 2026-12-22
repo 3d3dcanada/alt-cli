@@ -85,6 +85,12 @@ def turn(key, session, parts, state):
     if "expired" in text:
         signed_in.unlink(missing_ok=True)
         return send({"id": key, "error": {"code": -32000, "message": "Authentication required"}})
+    if "too much" in text and (home / "used-up").exists():
+        # Vendors differ: an error, or the notice as an ordinary answer.
+        if (home / "used-up").read_text() == "error":
+            return send({"id": key, "error": {"code": -32603, "message": "You've hit your usage limit. Try again in 2 hours."}})
+        say("You've hit your limit \u00b7 resets 3pm")
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
     if "edit" in text:
         update(session, {"sessionUpdate": "plan", "entries": [
             {"content": "Read the note", "priority": "high", "status": "completed"},

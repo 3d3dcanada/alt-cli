@@ -13,6 +13,7 @@ interface that works with any subscription and any API. Built on
 | S05 | Council | `src/tui/council.rs` |
 | S06 | Docs, screenshots, gates | this file, [Sources](SOURCES.md), [screens](screenshots/switchboard/) |
 | S07 | Undo for every source | `turns.rs`, `tui/turns.rs` |
+| S08 | Continue elsewhere when a plan or key runs out | `limits.rs`, `tui/limit.rs` |
 
 ## How it was checked
 

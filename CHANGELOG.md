@@ -15,6 +15,9 @@
 - **Council**: one question to up to four sources, read-only, side by side.
 - **Undo for every source.** After each message Alt lists the project files that changed,
   whether Alt, a vendor's agent or a command changed them, with diffs, undo and redo.
+- **When a plan or key runs out**, your message goes back to the composer and Alt offers
+  your other sources, says when the limit resets if the vendor does, and marks that source
+  until it answers again. It never switches or sends by itself.
 - **Home** starts with a message box; typing anywhere on it begins a message.
 - Approvals show the change first, in colour, and offer an agent's own "always".
 - Fixed: several workspaces writing at once could fail with "database is locked".

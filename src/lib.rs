@@ -7,6 +7,7 @@ pub mod extensions;
 pub mod hardware;
 pub mod jobs;
 pub mod keys;
+pub mod limits;
 pub mod models;
 pub mod practice;
 pub mod process;

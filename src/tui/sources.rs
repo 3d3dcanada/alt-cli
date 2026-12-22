@@ -504,6 +504,7 @@ impl App {
             .as_ref()
             .map(|s| s.profile_name.clone())
             .unwrap_or_else(|| "another source".into());
+        self.drop_refused_message();
         let messages: Vec<(String, String)> = self
             .messages
             .iter()
@@ -685,7 +686,14 @@ impl App {
                 (
                     format!("{name}{}", if now { "  · now" } else { "" }),
                     format!(
-                        "{}{}",
+                        "{}{}{}",
+                        self.limits.get(name).map_or(String::new(), |l| format!(
+                            "{}{} · ",
+                            l.label(),
+                            l.resets
+                                .as_ref()
+                                .map_or(String::new(), |r| format!(", resets {r}"))
+                        )),
                         if p.model == "default" {
                             String::new()
                         } else {

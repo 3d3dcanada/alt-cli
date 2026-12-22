@@ -76,6 +76,10 @@ impl App {
         ) {
             return self.manage_chat(action, state);
         }
+        if action == "limit-open" {
+            self.limit_menu();
+            return Ok(());
+        }
         if action.starts_with("turn-") {
             return self.manage_turn(action, state);
         }

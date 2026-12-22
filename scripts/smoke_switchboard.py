@@ -105,6 +105,29 @@ def journey(columns, lines):
             handed = prompts(desk, "Codex")[0]
             assert "What is in this project?" in handed and handed.endswith("carry this over"), handed
 
+            # A used-up plan keeps the message and offers the other sources.
+            (desk.homes["Codex"] / "used-up").write_text("answer")
+            (desk.homes["Claude Agent"] / "used-up").write_text("error")
+            desk.send("this is too much\r")
+            desk.wait("Codex: plan limit reached")
+            desk.wait("frees up 3pm")
+            desk.click("Continue with Claude Agent")
+            desk.wait("Continued from Codex")
+            desk.wait("Ready. Describe")
+            desk.wait("this is too much")
+            count = len(prompts(desk, "Claude Agent"))
+            desk.send("\r")
+            desk.wait("Claude Agent: plan limit reached")
+            sent = prompts(desk, "Claude Agent")
+            assert len(sent) == count + 1 and sent[-1].count("this is too much") == 1, sent[-1]
+            desk.wait("also at its limit")
+            (desk.homes["Codex"] / "used-up").unlink()
+            desk.click("Continue with Codex")
+            desk.wait("Continued from Claude Agent")
+            desk.wait("Ready. Describe")
+            desk.send("\r")
+            desk.wait("Response ready")
+
             # An agent's own slash command, picked from the list.
             desk.send("/rev")
             desk.wait("Review the current changes")
