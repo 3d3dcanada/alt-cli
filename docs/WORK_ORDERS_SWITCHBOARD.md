@@ -14,12 +14,13 @@ interface that works with any subscription and any API. Built on
 | S06 | Docs, screenshots, gates | this file, [Sources](SOURCES.md), [screens](screenshots/switchboard/) |
 | S07 | Undo for every source | `turns.rs`, `tui/turns.rs` |
 | S08 | Continue elsewhere when a plan or key runs out | `limits.rs`, `tui/limit.rs` |
+| S09 | Relay: plan, build and review by different sources | `tui/relay.rs` |
 
 ## How it was checked
 
 - `scripts/smoke_switchboard.py` drives the real program at 120×40 and 80×24, by mouse and
   keyboard, against `tests/fixtures/acp_agent.py`: sign-in, copying, model switch,
-  reject/allow, handoff, commands, key privacy, council, reviewing, undoing and redoing a message.
+  reject/allow, handoff, commands, key privacy, council, reviewing, undoing and redoing a message, limits and the relay.
 - `tests/agents.rs` covers the protocol; `tests/anthropic.rs` checks the Messages API
   exchange against a scripted server.
 - Real agent programs were started without an account: Claude, Codex, Gemini CLI, Copilot

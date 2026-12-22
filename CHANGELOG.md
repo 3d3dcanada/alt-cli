@@ -12,6 +12,8 @@
   another source with its transcript.
 - **Conversation**: markdown, highlighted code, click to copy or resend, folded
   thinking and plans, `/` commands, `@` files, scrolling under the pointer.
+- **Relay**: one source plans, one builds, one reviews. Planning and reviewing are
+  read-only; a review's findings go back to the builder in one click.
 - **Council**: one question to up to four sources, read-only, side by side.
 - **Undo for every source.** After each message Alt lists the project files that changed,
   whether Alt, a vendor's agent or a command changed them, with diffs, undo and redo.

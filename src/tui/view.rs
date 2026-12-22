@@ -307,6 +307,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Models => models(frame, app, content),
         Page::Connections => board::sources(frame, app, content),
         Page::Council => board::council(frame, app, content),
+        Page::Relay => board::relay(frame, app, content),
         Page::Sessions => sessions(frame, app, content),
         Page::Settings => settings(frame, app, content),
         Page::Help => help(frame, content, app.help_scroll),
@@ -753,7 +754,7 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
 fn tab_strip(frame: &mut Frame, app: &mut App, area: Rect, width: u16) {
     let labels = [
         "Home", "Chat", "Models", "Sources", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
-        "Memory", "Council",
+        "Memory", "Council", "Relay",
     ];
     let visible = (width as usize / 10).clamp(3, 7);
     let active = Page::ALL.iter().position(|p| *p == app.page).unwrap_or(0);
@@ -969,6 +970,9 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             Page::Council => {
                 "Enter Ask   Ctrl+T Next member   PgUp/PgDn Scroll   Click ☐ to add a member"
+            }
+            Page::Relay => {
+                "↑↓←→ Choose a step   Enter Start or change   Alt+Enter New line   Click a step to change it"
             }
             Page::Sessions => {
                 "↑↓ Select   Enter Resume   / Search   R Rename   E Export   Delete Archive"
@@ -1489,7 +1493,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("FIND YOUR WAY", ACCENT()),
         line(
-            "Click anything, or press Alt+1…9 and Alt+0 for pages. On Home, just type. In a message, / lists commands and @ picks a file. Click a code block to copy it. Council asks several sources the same question. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
+            "Click anything, or press Alt+1…9 and Alt+0 for pages. On Home, just type. In a message, / lists commands and @ picks a file. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
             TEXT(),
         ),
         line("", TEXT()),

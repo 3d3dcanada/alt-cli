@@ -91,7 +91,13 @@ def turn(key, session, parts, state):
             return send({"id": key, "error": {"code": -32603, "message": "You've hit your usage limit. Try again in 2 hours."}})
         say("You've hit your limit \u00b7 resets 3pm")
         return send({"id": key, "result": {"stopReason": "end_turn"}})
-    if "edit" in text:
+    if text.startswith("Plan this"):
+        say("1. Read `note.txt`\n2. Change the greeting\n3. Read it back")
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
+    if text.startswith("Review the work"):
+        say("`note.txt:1` greets nobody by name.\n\nVERDICT: " + ("READY" if whole.count("VERDICT:") > 2 else "FIX FIRST"))
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
+    if "edit" in text or "Fix the problems" in text:
         update(session, {"sessionUpdate": "plan", "entries": [
             {"content": "Read the note", "priority": "high", "status": "completed"},
             {"content": "Change the greeting", "priority": "high", "status": "in_progress"}]})

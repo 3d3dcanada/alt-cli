@@ -152,6 +152,59 @@ def journey(columns, lines):
             assert b"sk-or-fixture-secret" not in desk.raw, "a key was drawn on screen"
             desk.send("\x1b")
 
+            # The relay: three sources in turn; only the builder may write.
+            note.write_text("hello\n")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("relay\r")
+            desk.wait("RELAY")
+            for down, step in enumerate(("Plan", "Build", "Review")):
+                desk.click(f"◆ {step}")
+                desk.wait(f"Who does this: {step}")
+                # Antigravity plans, Claude Agent builds, Codex reviews.
+                desk.send("\x1b[B" * down + "\r")
+                desk.pump(0.4)
+            desk.send("edit the note")
+            desk.send("\r")
+            desk.wait("Review this action", 30)
+            assert note.read_text() == "hello\n"
+            desk.click("Allow once")
+            desk.wait("Codex says fix first", 30)
+            assert note.read_text() == "hello there\n"
+            plan, review = prompts(desk, "Antigravity")[-1], prompts(desk, "Codex")[-1]
+            assert plan.rstrip().endswith("carry the plan out."), plan
+            assert "Assistant (Antigravity)" in review and "changed these files: note.txt" in review, review
+            modes = [m["params"]["modeId"] for m in trace(desk, "Codex") if m.get("method") == "session/set_mode"]
+            assert modes[-1] == "plan", modes
+            note.write_text("hello\n")
+            desk.wheel_to("Claude Agent fixes")
+            desk.click("Claude Agent fixes")
+            desk.click("Allow once", timeout=30)
+            desk.wait("Codex says ready", 30)
+            desk.click("close the relay")
+            desk.wait("Relay ended")
+
+            # A step whose source runs out waits for another to take it.
+            (desk.homes["Antigravity"] / "used-up").write_text("error")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("relay\r")
+            desk.wait("RELAY")
+            desk.send("edit the note, but not too much\r")
+            desk.wait("Who does this: Plan", 30)
+            (desk.homes["Antigravity"] / "used-up").unlink()
+            (desk.homes["Claude Agent"] / "used-up").unlink()
+            asked = len(prompts(desk, "Codex"))
+            desk.wait("goes on as soon as you pick")
+            desk.send("\x1b[B\x1b[B\r")
+            desk.wait("Review this action", 30)
+            assert len(prompts(desk, "Codex")) == asked + 1
+            desk.click("Reject")
+            desk.wait("Codex says", 30)
+            assert note.read_text() == "hello there\n"
+            desk.click("close the relay")
+            desk.wait("Relay ended")
+
             # The council: three sources, one question, nobody may act.
             desk.send("\x10")
             desk.wait("Command palette")
@@ -166,14 +219,14 @@ def journey(columns, lines):
             desk.wait("merge them", 30)
             assert note.read_text() == before, "a council member changed a file"
             modes = [m["params"]["modeId"] for m in trace(desk, "Antigravity") if m.get("method") == "session/set_mode"]
-            assert modes == ["plan"], modes
+            assert set(modes) == {"plan"}, modes
             desk.click("Continue with this")
             desk.wait("Continued from the council")
             desk.send("\x11")
         finally:
             desk.close()
         assert desk.process.returncode == 0, desk.process.returncode
-    print(f"PASS: {columns}x{lines} sign-in, copy, model switch, approvals, handoff, commands, key privacy and council")
+    print(f"PASS: {columns}x{lines} sign-in, copy, model switch, approvals, handoff, commands, key privacy, undo, limits, relay and council")
 
 
 def saved_key():

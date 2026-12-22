@@ -45,9 +45,10 @@ pub enum Page {
     Jobs,
     Context,
     Council,
+    Relay,
 }
 impl Page {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 13] = [
         Self::Home,
         Self::Chat,
         Self::Models,
@@ -60,6 +61,7 @@ impl Page {
         Self::Jobs,
         Self::Context,
         Self::Council,
+        Self::Relay,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -75,6 +77,7 @@ impl Page {
             Self::Jobs => "Terminal jobs",
             Self::Context => "Context & memory",
             Self::Council => "Council",
+            Self::Relay => "Relay",
         }
     }
 }
@@ -408,6 +411,8 @@ pub struct App {
     pub pending_terminal: Option<TerminalVisit>,
     pub council: super::council::Council,
     pub council_editor: Editor,
+    pub relay: super::relay::Relay,
+    pub relay_editor: Editor,
     /// Text for the terminal's clipboard, sent after the next frame.
     pub clipboard: Option<String>,
     /// Thinking messages the user opened, by position.
@@ -566,6 +571,11 @@ impl App {
             pending_terminal: None,
             council: Default::default(),
             council_editor: Editor::default(),
+            relay: super::relay::Relay {
+                focus: 3,
+                ..Default::default()
+            },
+            relay_editor: Editor::default(),
             clipboard: None,
             limit: None,
             limits: Default::default(),
@@ -659,7 +669,7 @@ impl App {
     pub fn settings_tab_indexes(tab: usize) -> &'static [usize] {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
-            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26],
+            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27],
             &[8, 17, 12],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
@@ -832,6 +842,10 @@ impl App {
                 "Ask a council".into(),
                 "One question to several sources, answers side by side.".into(),
             ),
+            (
+                "Run a relay".into(),
+                "One source plans, one builds, one reviews.".into(),
+            ),
         ]
     }
 
@@ -859,6 +873,14 @@ impl App {
                 "Move this conversation to another subscription, API or model".into(),
                 MenuAction::Manager {
                     action: "source-switch".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Relay: plan, build, review…".into(),
+                "Give each step of a job to a different source".into(),
+                MenuAction::Manager {
+                    action: "relay-open".into(),
                     state: serde_json::json!({}),
                 },
             ),
@@ -1429,6 +1451,9 @@ impl App {
             handoff: self.handoff.clone(),
             journal: true,
         };
+        if let Some(policy) = self.relay_access() {
+            options.preferences.access_policy = policy;
+        }
         self.launch_io("Loading conversation and project brief", move || {
             let store = Store::open(&options.root)?;
             let history = if let Some(saved) = &options.resume {
@@ -1451,6 +1476,7 @@ impl App {
             !self.busy && !self.connecting,
             "Stop the current task before resuming a conversation"
         );
+        self.relay.run = None;
         let root = self.root.clone();
         self.launch_io("Reading saved conversation", move || {
             Ok(JobResult::Resume(Store::open(&root)?.get(&id)?))
@@ -1542,12 +1568,22 @@ impl App {
                 self.show_turn(data.unwrap_or_default());
                 continue;
             }
-            let role = if row[0] == "User" { "You" } else { "Assistant" };
+            let said_by = row[0].as_str().unwrap_or_default();
+            let role = if said_by == "User" {
+                "You"
+            } else {
+                "Assistant"
+            };
             self.add_message(role, row[1].as_str().unwrap_or_default());
             if role == "Assistant"
                 && let Some(last) = self.messages.back_mut()
             {
-                last.author = event["from"].as_str().unwrap_or("Assistant").into();
+                last.author = said_by
+                    .strip_prefix("Assistant (")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .or(event["from"].as_str())
+                    .unwrap_or("Assistant")
+                    .into();
             }
         }
         self.add_message(
@@ -1645,6 +1681,7 @@ impl App {
             }
             self.connecting = false;
             self.connected = false;
+            self.relay_pause("You stopped it");
             self.restore_pending();
             self.notify("Connection cancelled. Your message is still here.");
             return Ok(());
@@ -1704,6 +1741,7 @@ impl App {
                 self.connected = false;
                 self.busy = false;
                 self.connecting = false;
+                self.relay_pause("The connection closed");
                 self.add_message("Notice",format!("Connection closed: {reason}. Your work is saved. Choose Reconnect to continue."));
             }
             workspace::Update::Event(Event::Log(_)) => {}
@@ -1743,6 +1781,11 @@ impl App {
                         }
                     }
                 }
+                if reason == "cancelled" {
+                    self.relay_pause("You stopped it");
+                } else if self.limit.is_none() {
+                    self.relay_done()?;
+                }
                 if self.cutoff_pending && reason != "cancelled" {
                     self.cutoff_pending = false;
                     self.add_message("Notice", "The model used its whole output allowance on thinking and gave no answer or tool call. Those tokens stay charged. Choose a recovery; nothing is resent automatically.");
@@ -1750,12 +1793,18 @@ impl App {
                 }
             }
             workspace::Update::Error(error) => {
+                let limit = crate::limits::in_error(&error);
+                if limit.is_none() {
+                    self.relay_pause("Its last step failed; the reason is above");
+                } else if self.relay_working() {
+                    self.pending_prompt = None;
+                }
                 self.busy = false;
                 self.connecting = false;
                 self.permissions.clear();
                 self.restore_pending();
                 self.add_message("Notice", &error);
-                match crate::limits::in_error(&error) {
+                match limit {
                     Some(limit) => self.stopped_by_limit(limit),
                     None => self.error(error),
                 }
@@ -1763,6 +1812,7 @@ impl App {
             workspace::Update::Changes(turn) => self.show_turn(serde_json::json!(turn)),
             workspace::Update::Controls(controls) => self.controls = controls,
             workspace::Update::SignIn(needed) => {
+                self.relay_pause("It needs you to sign in");
                 self.busy = false;
                 self.connecting = false;
                 self.connected = false;
@@ -1787,6 +1837,7 @@ impl App {
                 }
             }
             workspace::Update::Closed => {
+                self.relay_pause("The connection closed");
                 self.connected = false;
                 self.connecting = false;
                 self.restore_pending();
@@ -2392,6 +2443,10 @@ impl App {
         self.composer.clear();
         self.trust_session = false;
         self.trust_host = false;
+        // Moving between a relay's own steps keeps it.
+        if !self.relay.switching {
+            self.relay.run = None;
+        }
         self.set_page(Page::Chat);
         self.notify(
             "New conversation. Describe what you want to do, or choose a starting task from Home.",
@@ -3220,6 +3275,9 @@ pub async fn run(
                 };
                 if let Err(error)=result{app.error(error);}
             }
+        }
+        if let Err(error) = app.relay_tick() {
+            app.error(error);
         }
         if let Some(text) = app.clipboard.take() {
             use std::io::Write;

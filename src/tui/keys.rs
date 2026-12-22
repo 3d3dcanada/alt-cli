@@ -330,6 +330,7 @@ impl App {
                 }
                 _ => self.council_editor.key(key, false),
             },
+            Page::Relay => self.relay_key(key)?,
             Page::Task => match key.code {
                 KeyCode::Char('v') => self.workbench_action("verification-status")?,
                 KeyCode::Char('a') => self.workbench_action("verification-plan")?,
@@ -518,6 +519,7 @@ impl App {
                 self.nav_focus = false;
             }
             "council" => self.set_page(Page::Council),
+            "relay" => self.set_page(Page::Relay),
             "palette" => {
                 self.dialog = Some(Dialog::Palette {
                     query: Editor::default(),
@@ -785,6 +787,10 @@ impl App {
             }
             26 => {
                 self.set_page(Page::Council);
+                return Ok(());
+            }
+            27 => {
+                self.set_page(Page::Relay);
                 return Ok(());
             }
             23 => return self.manager_action("motion", serde_json::json!({})),
@@ -1114,6 +1120,10 @@ impl App {
                 self.composer.insert(text, true)
             }
             None if self.page == Page::Council => self.council_editor.insert(text, false),
+            None if self.page == Page::Relay => {
+                self.relay.focus = 3;
+                self.relay_editor.insert(text, true)
+            }
             None if self.page == Page::Connections && self.source_search => {
                 self.source_query.insert(text, false)
             }

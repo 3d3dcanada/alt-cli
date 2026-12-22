@@ -30,5 +30,6 @@ pub fn record(event: &Event) -> Value {
 mod council;
 mod management;
 mod markdown;
+mod relay;
 
 mod verification;

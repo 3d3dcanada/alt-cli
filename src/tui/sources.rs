@@ -207,7 +207,7 @@ impl App {
     }
 
     /// Whether switching source now could carry a conversation along.
-    fn conversation_open(&self) -> bool {
+    pub(super) fn conversation_open(&self) -> bool {
         self.messages
             .iter()
             .any(|m| matches!(m.role, "You" | "Assistant"))
@@ -510,7 +510,8 @@ impl App {
             .iter()
             .filter_map(|m| match m.role {
                 "You" => Some(("User".into(), m.text.clone())),
-                "Assistant" => Some(("Assistant".into(), m.text.clone())),
+                "Assistant" if m.author.is_empty() => Some(("Assistant".into(), m.text.clone())),
+                "Assistant" => Some((format!("Assistant ({})", m.author), m.text.clone())),
                 "Changes" => self
                     .turns
                     .get(&m.text)
@@ -943,6 +944,7 @@ const ALT_COMMANDS: &[(&str, &str)] = &[
     ("/effort", "Change how hard it thinks"),
     ("/mode", "Change what it may do without asking"),
     ("/council", "Ask several sources the same question"),
+    ("/relay", "One source plans, one builds, one reviews"),
     ("/new", "Start a new conversation"),
     ("/files", "Browse project files"),
 ];
@@ -1024,6 +1026,7 @@ impl App {
                 "/effort" => self.control_menu(ControlKind::Effort),
                 "/mode" => self.control_menu(ControlKind::Mode),
                 "/council" => self.action("council"),
+                "/relay" => self.manager_action("relay-open", json!({})),
                 "/new" => self.new_conversation(),
                 _ => {
                     self.set_page(Page::Files);

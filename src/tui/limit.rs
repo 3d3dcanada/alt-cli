@@ -38,14 +38,35 @@ impl App {
             .map(|m| m.text.clone())
             .unwrap_or_default();
         let partly = self.turn_tools > 0;
+        let relay = self.relay_working();
+        if relay {
+            self.relay_pause(limit.label());
+        }
         let typing = !self.composer.text.trim().is_empty();
         // The message was not answered, so it goes back where it can be sent.
-        self.give_back(if partly {
-            "Continue with the last request from where it stopped.".into()
-        } else {
-            message.clone()
-        });
+        // A relay writes its own messages; they are not the user's draft.
+        if !relay {
+            self.give_back(if partly {
+                "Continue with the last request from where it stopped.".into()
+            } else {
+                message.clone()
+            });
+        }
         self.limits.insert(source.clone(), limit.clone());
+        if relay {
+            self.notify(format!(
+                "{source}: {}. Give the step to another source.",
+                limit.label()
+            ));
+            let step = self.relay.run.as_ref().map_or(0, |r| r.at);
+            if self.dialog.is_none()
+                && let Err(error) =
+                    self.manager_action("relay-pick", serde_json::json!({"step":step}))
+            {
+                self.error(error);
+            }
+            return;
+        }
         self.limit = Some(Stopped {
             source,
             limit,

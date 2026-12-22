@@ -76,6 +76,9 @@ impl App {
         ) {
             return self.manage_chat(action, state);
         }
+        if action.starts_with("relay-") {
+            return self.manage_relay(action, state);
+        }
         if action == "limit-open" {
             self.limit_menu();
             return Ok(());

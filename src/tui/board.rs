@@ -6,10 +6,11 @@ use crate::{
     tui::{
         council::MemberState,
         markdown,
+        relay::{self, State},
         sources::{GROUPS, Light, SourceKey},
     },
 };
-use serde_json::json;
+use serde_json::{Value, json};
 use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 /// Cut to a display width, marking the cut.
@@ -686,6 +687,7 @@ pub(super) fn sources(frame: &mut Frame, app: &mut App, area: Rect) {
     ];
     if app.source_group == 0 && !app.config.profiles.is_empty() {
         actions.insert(0, ("Council".into(), Hit::Button("council")));
+        actions.insert(1, ("Relay".into(), Hit::Button("relay")));
     }
     chips(frame, app, rows[3], actions);
     if more > 0 || app.source_scroll > 0 {
@@ -932,6 +934,231 @@ pub(super) fn suggestions(frame: &mut Frame, app: &mut App, composer: Rect) {
 }
 
 /// The conversation, one laid-out row per terminal row.
+/// Where a running relay is: every step on one line.
+fn track(frame: &mut Frame, app: &mut App, area: Rect) {
+    let Some(run) = &app.relay.run else { return };
+    let th = theme::cur();
+    let hands: Vec<usize> = (0..3).filter(|i| run.steps[*i].is_some()).collect();
+    let room = (area.width as usize / hands.len().max(1)).saturating_sub(12);
+    let mut spans = Vec::new();
+    for (n, &i) in hands.iter().enumerate() {
+        let done = i < run.at || run.state == State::Finished;
+        let (glyph, color) = if done {
+            ("✓", GOOD())
+        } else if i > run.at {
+            ("○", MUTED())
+        } else if matches!(run.state, State::Paused(_)) {
+            ("‖", WARN())
+        } else {
+            (th.spinner[motion::spin(th.spinner.len())], ACCENT())
+        };
+        if n > 0 {
+            spans.push(Span::styled(" ━ ", style(BORDER())));
+        }
+        spans.push(Span::styled(format!("{glyph} "), style(color)));
+        spans.push(Span::styled(
+            format!("{} ", relay::STEPS[i].to_uppercase()),
+            style(color).add_modifier(Modifier::BOLD),
+        ));
+        spans.push(Span::styled(
+            fit(run.steps[i].as_deref().unwrap_or_default(), room.max(4)),
+            style(if i == run.at { TEXT() } else { MUTED() }),
+        ));
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), area);
+    app.hits.push((area, Hit::Button("relay")));
+}
+
+/// What the user can do when a relay stops or finishes.
+fn relay_card(
+    app: &App,
+    run: &relay::Run,
+    width: usize,
+    rows: &mut Vec<(Line<'static>, Option<Hit>)>,
+) {
+    let mut say = |text: String, color: Color, hit: Option<(&str, Value)>| {
+        rows.push((
+            line(fit(&text, width), color),
+            hit.map(|(a, s)| Hit::Manage(a.into(), s)),
+        ));
+    };
+    match &run.state {
+        State::Paused(reason) => {
+            say(String::new(), TEXT(), None);
+            let step = relay::STEPS[run.at];
+            say(
+                format!("‖ Relay paused at {step} with {}: {reason}", run.who()),
+                WARN(),
+                None,
+            );
+            say(
+                format!("▷ run {step} again"),
+                ACCENT(),
+                Some(("relay-resume", json!({}))),
+            );
+            say(
+                format!("⇄ give {step} to another source"),
+                ACCENT(),
+                Some(("relay-pick", json!({"step":run.at}))),
+            );
+            say(
+                "✕ end the relay".into(),
+                BORDER_FOCUSED(),
+                Some(("relay-end", json!({}))),
+            );
+        }
+        State::Finished => {
+            say(String::new(), TEXT(), None);
+            let said = app
+                .messages
+                .iter()
+                .rev()
+                .find(|m| m.role == "Assistant")
+                .filter(|_| run.steps[2].is_some())
+                .and_then(|m| relay::verdict(&m.text));
+            say(
+                match said {
+                    Some(said) => format!(
+                        "✓ Relay finished · {} says {said} (an opinion, not a check)",
+                        run.who()
+                    ),
+                    None => "✓ Relay finished".into(),
+                },
+                GOOD(),
+                None,
+            );
+            if run.steps[2].is_some() {
+                say(
+                    format!(
+                        "↻ {} fixes what the review found, then review again",
+                        run.steps[1].as_deref().unwrap_or("The builder")
+                    ),
+                    ACCENT(),
+                    Some(("relay-fix", json!({}))),
+                );
+            }
+            say(
+                "✕ close the relay and keep talking".into(),
+                BORDER_FOCUSED(),
+                Some(("relay-end", json!({}))),
+            );
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(4),
+        Constraint::Length(5),
+        Constraint::Min(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("RELAY ", style(ACCENT()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "One request, three hands. Click a step to choose who takes it.",
+                style(MUTED()),
+            ),
+        ])),
+        rows[0],
+    );
+    let picks = app.relay_picks();
+    let cells = Layout::horizontal([
+        Constraint::Fill(1),
+        Constraint::Length(3),
+        Constraint::Fill(1),
+        Constraint::Length(3),
+        Constraint::Fill(1),
+    ])
+    .split(rows[1]);
+    for (step, pick) in picks.iter().enumerate() {
+        let on = app.relay.focus == step && !app.nav_focus;
+        let note = match (step, pick) {
+            (_, None) => "skipped",
+            (1, _) => "may change files",
+            _ => "only reads",
+        };
+        let rect = cells[step * 2];
+        let who = pick.clone().unwrap_or_else(|| {
+            if app.config.profiles.is_empty() {
+                "add a source"
+            } else {
+                "nobody"
+            }
+            .into()
+        });
+        tile(
+            frame,
+            app,
+            rect,
+            (
+                if pick.is_some() { "◆" } else { "◇" },
+                if pick.is_some() { ACCENT() } else { MUTED() },
+            ),
+            relay::STEPS[step],
+            [
+                (&who, if pick.is_some() { TEXT() } else { MUTED() }),
+                (note, MUTED()),
+            ],
+            Hit::Manage("relay-pick".into(), json!({"step":step})),
+        );
+        if on {
+            let buf = frame.buffer_mut();
+            for x in rect.left()..rect.right() {
+                buf[(x, rect.top())].set_fg(BORDER_FOCUSED());
+                buf[(x, rect.bottom() - 1)].set_fg(BORDER_FOCUSED());
+            }
+        }
+        if step < 2 {
+            frame.render_widget(
+                Paragraph::new("\n━━▸").style(style(BORDER_FOCUSED())),
+                cells[step * 2 + 1],
+            );
+        }
+    }
+    let typing = app.relay.focus == 3 && !app.nav_focus;
+    frame.render_widget(
+        block(" What do you want done? · Enter starts ", typing),
+        rows[2],
+    );
+    editor(
+        frame,
+        inset(rows[2], 1, 1),
+        &app.relay_editor,
+        true,
+        typing && app.dialog.is_none(),
+    );
+    app.hits
+        .push((rows[2], Hit::Manage("relay-focus".into(), json!({}))));
+    let mut help = String::from(
+        "Each step starts fresh with the transcript so far. Planning and reviewing only read; building asks the way your project's access mode says. Undo covers what the builder changed. Every step counts against its source's own plan or key.",
+    );
+    if app.conversation_open() {
+        help.insert_str(0, "The open conversation goes along. ");
+    }
+    frame.render_widget(
+        Paragraph::new(help)
+            .wrap(Wrap { trim: false })
+            .style(style(MUTED())),
+        inset(rows[3], 1, 0),
+    );
+    let mut actions = vec![(
+        "Start".to_owned(),
+        Hit::Manage("relay-start".into(), json!({})),
+    )];
+    if app.relay.run.is_some() {
+        actions.push(("Show the running relay".into(), Hit::Nav(Page::Chat)));
+        actions.push(("End it".into(), Hit::Manage("relay-end".into(), json!({}))));
+    }
+    actions.push(("Council".into(), Hit::Button("council")));
+    actions.push(("Add sources".into(), Hit::Nav(Page::Connections)));
+    chips(frame, app, rows[4], actions);
+}
+
 /// What a turn changed: a heading, one row per file, then undo or redo.
 fn turn_card(
     turn: &crate::turns::Turn,
@@ -1063,7 +1290,7 @@ pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|s| format!(" Conversation · {} ", fit(&s.profile_name, 30)))
         .unwrap_or_else(|| " Conversation ".into());
     frame.render_widget(block(title, focused), area);
-    let inner = Rect::new(
+    let mut inner = Rect::new(
         area.x + 2,
         area.y + 1,
         area.width.saturating_sub(4),
@@ -1071,6 +1298,11 @@ pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     if inner.width < 8 || inner.height == 0 {
         return;
+    }
+    if app.relay.run.is_some() && inner.height > 4 {
+        track(frame, app, Rect::new(inner.x, inner.y, inner.width, 1));
+        inner.y += 1;
+        inner.height -= 1;
     }
     let width = inner.width as usize;
     let th = theme::cur();
@@ -1259,6 +1491,9 @@ pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
                 rows.push((Line::from(spans), None));
             }
         }
+    }
+    if let Some(run) = &app.relay.run {
+        relay_card(app, run, width, &mut rows);
     }
     if let Some(stopped) = app.limit.as_ref().filter(|_| !app.busy) {
         let when = stopped

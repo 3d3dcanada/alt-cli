@@ -80,6 +80,23 @@ unanswered message returns to the composer and Alt lists your other sources. Pic
 the conversation continues there. Alt never switches or sends on its own. It recognises
 the usual wordings; a notice it does not recognise shows as an ordinary error or answer.
 
+## Relay
+
+**Ctrl+P → Relay**, `/relay`, or Relay in the page list. Say what you want, choose who
+plans, who builds and who reviews, and press Enter. Plan and Review can be skipped, and one
+source may take several steps.
+
+- Each step starts a fresh conversation that carries the transcript so far, including which
+  files changed.
+- Planning and reviewing connect as Review only. Building uses your project's access mode,
+  asks as usual, and can be undone.
+- A step that fails, needs a sign-in or hits a limit pauses the relay. Give it to another
+  source or run it again. Esc stops the step.
+- At the end, one click has the builder fix what the review found and reviews again. The
+  verdict is the reviewer's opinion; your project's checks are the evidence.
+
+Every step counts against its own source's plan or key.
+
 ## Council
 
 **Council** sends one question to up to four sources and shows the answers side by side.
