@@ -232,7 +232,11 @@ static ANY_SECRET: LazyLock<regex::RegexSet> = LazyLock::new(|| {
 /// Likely secrets in one line, without values that are clearly examples.
 pub fn secrets(line: &str) -> Vec<Hit> {
     let mut hits: Vec<Hit> = Vec::new();
-    for secret in ANY_SECRET.matches(line).iter().map(|i| &SECRETS[i]) {
+    let kinds = ANY_SECRET.matches(line);
+    if !kinds.matched_any() || EXAMPLE.is_match(line) {
+        return hits;
+    }
+    for secret in kinds.iter().map(|i| &SECRETS[i]) {
         for found in secret.pattern.captures_iter(line) {
             let Some(value) = found.get(1).or_else(|| found.get(0)) else {
                 continue;
@@ -251,7 +255,7 @@ pub fn secrets(line: &str) -> Vec<Hit> {
             let known = hits
                 .iter()
                 .any(|h| h.range.start < value.end() && value.start() < h.range.end);
-            if real && !known && !EXAMPLE.is_match(line) {
+            if real && !known {
                 hits.push(Hit {
                     secret,
                     range: value.range(),
@@ -261,31 +265,229 @@ pub fn secrets(line: &str) -> Vec<Hit> {
     }
     hits
 }
+
+/// What a file is for decides what in it may be a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// An unquoted word after `password =` is usually a variable.
+    Code,
+    /// There it is the password itself.
+    Settings,
+    /// Every value may be one.
+    Private,
+}
+impl Kind {
+    pub fn of(path: &str) -> Self {
+        let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
+        let ends = |list: &[&str]| list.iter().any(|end| name.ends_with(end));
+        if name.starts_with(".env")
+            || name.starts_with("id_")
+            || path.ends_with(".aws/credentials")
+            || matches!(
+                &*name,
+                ".netrc" | ".pypirc" | ".htpasswd" | ".git-credentials" | ".pgpass"
+            )
+            || ends(&[".pem", ".key", ".p12", ".pfx", ".jks", ".env", ".ppk"])
+        {
+            Self::Private
+        } else if ends(&[
+            ".ini",
+            ".cfg",
+            ".conf",
+            ".config",
+            ".properties",
+            ".yml",
+            ".yaml",
+            ".toml",
+            ".json",
+            ".xml",
+            ".tfvars",
+            ".npmrc",
+            ".txt",
+            ".md",
+            ".log",
+            ".sql",
+            ".csv",
+        ]) {
+            Self::Settings
+        } else {
+            Self::Code
+        }
+    }
+}
+
+static KEY_BLOCK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"PRIVATE KEY(?: BLOCK)?-----").expect("constant"));
+/// Any value next to a telling name.
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)(?:passw(?:or)?d|passphrase|pwd|secret|token|credential|(?:api|access|private|auth|signing|encryption|account|master)[_-]?key)[\w.-]*["'`\]]*\s*(?:===?|!==?|=>|:=|=|:)\s*(?:"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s"'`,;=>][^\s"'`,;]*))"#)
+        .expect("constant")
+});
+static NAME: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?:export\s+)?[A-Za-z_][A-Za-z0-9_.-]{0,40}\s*$").expect("constant")
+});
+/// A name, a call or a lookup rather than a value.
+static EXPRESSION: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r"^[&*!]*[A-Za-z_][A-Za-z_]*[)\]}?]*$|^[&*!]*[A-Za-z_]\w*(?:\.[A-Za-z_]|\(|\[|::|->|\?|\{)",
+    )
+    .expect("constant")
+});
+static IN_ADDRESS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"://[^\s:@/]*:([^\s@/]+)@").expect("constant"));
+static SIGN_IN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)\b(?:bearer|basic)\s+([A-Za-z0-9._~+/=-]{8,})").expect("constant")
+});
+static LONG_RUN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[A-Za-z0-9+/=_-]{40,}").expect("constant"));
+
+/// A line and the places in it that must not be repeated.
+pub struct Masked<'a> {
+    line: &'a str,
+    /// In order; the number says how many characters may be shown.
+    cuts: Vec<(std::ops::Range<usize>, usize)>,
+}
+impl<'a> Masked<'a> {
+    pub fn new(line: &'a str, kind: Kind) -> Self {
+        let mut cuts: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+        let start = |r: std::ops::Range<usize>| {
+            // The start names the kind of a long key and gives nothing away.
+            let shown = if r.len() >= 16 { 4 } else { 0 };
+            (r, shown)
+        };
+        if kind == Kind::Private {
+            // `NAME=value` shows its name; a line of a key file shows nothing.
+            let from = line
+                .find(['=', ':'])
+                .filter(|at| {
+                    let value = line[at + 1..].trim().trim_matches('=');
+                    NAME.is_match(&line[..*at]) && !value.is_empty()
+                })
+                .map_or(0, |at| at + 1);
+            if !line[from..].trim().is_empty() {
+                cuts.push((from..line.len(), 0));
+            }
+            return Self { line, cuts };
+        }
+        for i in ANY_SECRET.matches(line).iter() {
+            cuts.extend(
+                SECRETS[i]
+                    .pattern
+                    .captures_iter(line)
+                    .filter_map(|c| c.get(1).map(|m| start(m.range()))),
+            );
+        }
+        if let Some(m) = KEY_BLOCK.find(line)
+            && m.end() < line.len()
+        {
+            cuts.push((m.end()..line.len(), 0));
+        }
+        for c in NAMED.captures_iter(line) {
+            if let Some(m) = c.get(1).or(c.get(2)).or(c.get(3)) {
+                cuts.push(start(m.range()));
+            } else if let Some(m) = c.get(4) {
+                let text = m.as_str();
+                let filled_in = ["$", "{{", "<", "%("].iter().any(|s| text.starts_with(s));
+                let code = kind == Kind::Code && EXPRESSION.is_match(text);
+                let plain = matches!(
+                    text,
+                    "null" | "none" | "None" | "true" | "false" | "|" | "{" | "["
+                );
+                if !filled_in && !code && !plain {
+                    cuts.push(start(m.range()));
+                }
+            }
+        }
+        for c in IN_ADDRESS.captures_iter(line) {
+            cuts.extend(c.get(1).map(|m| start(m.range())));
+        }
+        for m in SIGN_IN.captures_iter(line).filter_map(|c| c.get(1)) {
+            if m.as_str().bytes().any(|b| b.is_ascii_digit()) {
+                cuts.push(start(m.range()));
+            }
+        }
+        for m in LONG_RUN.find_iter(line) {
+            let count = |f: fn(&u8) -> bool| m.as_str().as_bytes().iter().filter(|b| f(b)).count();
+            if count(u8::is_ascii_digit) > 2
+                && count(u8::is_ascii_uppercase) > 2
+                && count(u8::is_ascii_lowercase) > 2
+            {
+                cuts.push(start(m.range()));
+            }
+        }
+        cuts.sort_by_key(|(r, _)| (r.start, std::cmp::Reverse(r.end)));
+        // Join what overlaps, so that nothing between two cuts shows.
+        let mut joined: Vec<(std::ops::Range<usize>, usize)> = Vec::new();
+        for (r, shown) in cuts {
+            match joined.last_mut() {
+                Some((last, few)) if r.start < last.end => {
+                    if r.end > last.end {
+                        last.end = r.end;
+                        *few = (*few).min(shown);
+                    }
+                }
+                _ => joined.push((r, shown)),
+            }
+        }
+        Self { line, cuts: joined }
+    }
+    /// What was cut.
+    pub fn values(&self) -> impl Iterator<Item = &'a str> {
+        self.cuts.iter().map(|(r, _)| self.line[r.clone()].trim())
+    }
+    fn from(&self, start: usize, max: usize) -> String {
+        let (mut out, mut at) = (String::new(), start);
+        // A long line costs no more than what is shown of it.
+        let piece = |from: usize, to: usize| {
+            let end = self
+                .line
+                .floor_char_boundary(from.saturating_add(max).min(to));
+            &self.line[from..end]
+        };
+        let first = self.cuts.partition_point(|(r, _)| r.end <= start);
+        for (r, shown) in &self.cuts[first..] {
+            if out.len() > max {
+                return out;
+            }
+            out.push_str(piece(at, r.start.max(at)));
+            let text = &self.line[r.clone()];
+            out.extend(text.chars().take(*shown));
+            out.push_str(&format!("…({} characters)", text.chars().count()));
+            at = r.end;
+        }
+        out.push_str(piece(at, self.line.len()));
+        out
+    }
+    pub fn all(&self) -> String {
+        self.from(0, usize::MAX)
+    }
+    /// At most `max` characters around a place in the line, in one line.
+    pub fn near(&self, place: usize, max: usize) -> String {
+        let mut start = 0;
+        if self.line.len() > max {
+            start = self.line.floor_char_boundary(place.saturating_sub(60));
+            // Never begin in the middle of something that is cut.
+            let next = self.cuts.partition_point(|(r, _)| r.end <= start);
+            if let Some((r, _)) = self.cuts.get(next) {
+                start = start.min(r.start);
+            }
+        }
+        // Enough bytes for `max` characters of any kind.
+        let text = self.from(start, max * 4);
+        let text = crate::display_text(crate::project::bounded(&text, max * 8).trim());
+        let mut words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        if words.chars().count() > max {
+            words = words.chars().take(max).collect::<String>() + " …";
+        }
+        if start > 0 {
+            words.insert_str(0, "… ");
+        }
+        words
+    }
+}
 /// The line with every possible secret cut to its first characters.
 pub fn mask(line: &str) -> String {
-    let mut ranges: Vec<_> = SECRETS
-        .iter()
-        .filter(|s| s.id != "secret.private-key")
-        .flat_map(|s| s.pattern.captures_iter(line))
-        .filter_map(|c| c.get(1).map(|m| m.range()))
-        .collect();
-    ranges.sort_by_key(|r| (r.start, std::cmp::Reverse(r.end)));
-    let (mut out, mut at) = (String::new(), 0);
-    for r in ranges {
-        if r.end <= at {
-            continue;
-        }
-        let start = r.start.max(at);
-        out.push_str(&line[at..start]);
-        let text = &line[start..r.end];
-        if r.start >= at {
-            out.extend(text.chars().take(4));
-        }
-        out.push_str(&format!("…({} characters)", text.chars().count()));
-        at = r.end;
-    }
-    out.push_str(&line[at..]);
-    out
+    Masked::new(line, Kind::Code).all()
 }
 
 #[cfg(test)]
@@ -564,5 +766,101 @@ mod tests {
         ] {
             assert!(!ordered(fine), "{fine}");
         }
+    }
+
+    /// A made-up value that looks like a real one.
+    fn made_up(count: usize) -> String {
+        let mut state = 7u32;
+        (0..count)
+            .map(|_| {
+                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
+                    [(state >> 16) as usize % 55] as char
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_secret_is_cut_wherever_it_stands() {
+        let (long, short) = (made_up(120), made_up(14));
+        let shows = |line: &str, kind: Kind, value: &str| {
+            let line = line.replace('@', value);
+            let all = Masked::new(&line, kind);
+            for text in [all.all(), all.near(line.find(value).unwrap(), 200)] {
+                assert!(
+                    !text.contains(&value[value.len() - 8..]) && !text.contains(&value[4..12]),
+                    "{line}: {text}"
+                );
+            }
+        };
+        let begin = ["-----BEGIN ", "PRIVATE KEY-----"].concat();
+        for (line, kind) in [
+            (
+                format!("\"private_key\": \"{begin}\\n@\\n-----END"),
+                Kind::Settings,
+            ),
+            (format!("KEY = '{begin}@'"), Kind::Code),
+            ("@".into(), Kind::Private),
+            ("@".into(), Kind::Code),
+            ("Authorization: Bearer @".into(), Kind::Code),
+        ] {
+            shows(&line, kind, &long);
+        }
+        for (line, kind) in [
+            ("DB_PASSWORD=@", Kind::Private),
+            ("export STRIPE=@", Kind::Private),
+            ("  password: @", Kind::Settings),
+            ("api_key = @", Kind::Settings),
+            ("password = @;", Kind::Code),
+            ("if password == \"@\":", Kind::Code),
+        ] {
+            shows(line, kind, &short);
+        }
+        let address = mask(&format!("mysql://root:{short}@db/x"));
+        assert!(
+            !address.contains(&short[4..]) && address.ends_with("@db/x"),
+            "{address}"
+        );
+        // What a program reads or passes on is no secret.
+        for line in [
+            "password = request.form['password']",
+            "let token = read_token(path);",
+            "token: String,",
+            "self.secret = secret",
+            "PASSWORD=$DB_PASSWORD",
+            "password: ${{ secrets.PASSWORD }}",
+            "secret = None",
+        ] {
+            assert_eq!(mask(line), line);
+        }
+        // The name of a private setting may show; nothing else of the file.
+        assert_eq!(
+            Masked::new("DEBUG=yes", Kind::Private).all(),
+            "DEBUG=…(3 characters)"
+        );
+        assert_eq!(
+            Masked::new(&long, Kind::Private).near(0, 200),
+            "…(120 characters)"
+        );
+    }
+
+    #[test]
+    fn a_long_line_is_cut_before_it_is_shortened() {
+        let value = made_up(40);
+        for before in 0..240 {
+            let line = format!(
+                "{}password='{value}' {}",
+                "x ".repeat(before),
+                "y ".repeat(200)
+            );
+            for place in [0, 2 * before, line.len() - 1] {
+                let text = Masked::new(&line, Kind::Code).near(place, 200);
+                assert!(text.chars().count() <= 206, "{text}");
+                for part in value.as_bytes().windows(5) {
+                    assert!(!text.contains(std::str::from_utf8(part).unwrap()), "{text}");
+                }
+            }
+        }
+        assert_eq!(Masked::new("a  \t b", Kind::Code).near(0, 200), "a b");
     }
 }

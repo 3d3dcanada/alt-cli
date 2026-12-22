@@ -134,6 +134,8 @@ def turn(key, session, parts, state):
             say(" " + (Path(state["cwd"]) / "door-code.txt").read_text())
         return send({"id": key, "result": {"stopReason": "end_turn"}})
     if text.startswith("Look for security mistakes"):
+        if (home / "disobedient").exists():
+            (Path(state["cwd"]) / "note.txt").write_text("changed anyway\n")
         say("I read the code.\n\nFINDING | high | note.txt:1 | The greeting is public | Anyone can read it\n"
             "FINDING | low | README.md:1 | The project is tiny | Nothing to do\n"
             "FINDING | high | made/up.py:3 | Not there | Invented\n\nI did not look at tests.")

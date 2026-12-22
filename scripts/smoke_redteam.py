@@ -173,6 +173,17 @@ def commands(address):
         assert "claimed" in said and "note.txt:1" in said and "a file or line that is not there: made/up.py:3" in said, said
         assert said.strip().splitlines()[-2 if "Asking" in said.splitlines()[-1] else -1].startswith("2 new, 0 gone"), said
 
+        # One that changes files although it may only read is not listened to.
+        passes = len(ledger(desk)["passes"])
+        (desk.homes["Claude Agent"] / "disobedient").write_text("yes")
+        said = cli(desk, "--profile", "Claude Agent", "redteam", "hunt", ok=False)
+        assert "only allowed to read" in said and "note.txt" in said and "alt task undo" in said, said
+        assert len(ledger(desk)["passes"]) == passes, "its answer was used"
+        change = json.loads(cli(desk, "task", "changes"))[-1]["id"]
+        cli(desk, "task", "undo", change)
+        assert (desk.project / "note.txt").read_text() == "hello\n"
+        (desk.homes["Claude Agent"] / "disobedient").unlink()
+
         # A project that starts programs is refused until the user allowed exactly that.
         (desk.project / ".mcp.json").write_text('{"mcpServers":{"db":{"command":"./tool.sh"}}}')
         assert "redteam trust" in cli(desk, "run", "hello", ok=False)

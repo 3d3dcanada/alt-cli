@@ -2129,11 +2129,15 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             }
         }
         Some(RedteamAction::Sweep { history, fail_on }) => {
-            check("sweep").await?;
+            let mut complete = check("sweep").await?.complete;
             if history {
-                check("history").await?;
+                complete &= check("history").await?.complete;
             }
             if let Some(limit) = fail_on {
+                ensure!(
+                    complete,
+                    "The sweep did not finish, so it cannot say that nothing is wrong"
+                );
                 let ledger = redteam::load(root, &project)?;
                 let bad = ledger
                     .findings

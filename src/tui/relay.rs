@@ -494,7 +494,14 @@ impl App {
         match run.at {
             0 => {
                 let source = format!("model {who}");
-                let outcome = claims::read(&project, &answer);
+                let outcome = match claims::read(&project, &answer) {
+                    Ok(outcome) => outcome,
+                    // Not a result, so nothing is written down about the project.
+                    Err(error) => {
+                        run.said = format!("{who}: {error}");
+                        return Ok(false);
+                    }
+                };
                 let pass = redteam::record(&self.root, &project, &source, &outcome)?;
                 let ledger = redteam::load(&self.root, &project)?;
                 let now: Vec<_> = ledger

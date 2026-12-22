@@ -1,7 +1,12 @@
 //! Well-known security programs the user has installed. Alt starts them with
 //! fixed, careful settings, keeps their untouched output and reads the result
 //! into the same list as its own checks. It installs none of them.
-use super::{Found, Outcome, Severity, Severity::*, Target};
+use super::{
+    Found, Outcome, Severity,
+    Severity::*,
+    Target,
+    rules::{Kind, Masked},
+};
 use crate::models::Cancel;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::Value;
@@ -52,8 +57,17 @@ impl Tool {
             "semgrep" => &[".semgrepignore"],
             "gitleaks" => &[".gitleaks.toml", ".gitleaksignore"],
             "osv-scanner" => &["osv-scanner.toml"],
-            "trivy" => &[".trivyignore", ".trivyignore.yaml"],
-            "cargo-audit" => &[".cargo/audit.toml"],
+            "trivy" => &[".trivyignore", ".trivyignore.yaml", "trivy-secret.yaml"],
+            _ => &[],
+        }
+    }
+    /// These follow settings in the folder they run in, which can switch them
+    /// off or send them to another server. They get only these files instead,
+    /// in a folder of their own.
+    fn copies(&self) -> &'static [&'static str] {
+        match self.id {
+            "npm" => &["package.json", "package-lock.json"],
+            "cargo-audit" => &["Cargo.lock"],
             _ => &[],
         }
     }
@@ -99,9 +113,11 @@ impl Tool {
                 "json",
                 "--scanners",
                 "vuln,misconfig,secret",
+                // Otherwise it does not say what it looked at.
+                "--list-all-pkgs",
                 ".",
             ],
-            "npm" => vec!["audit", "--json"],
+            "npm" => vec!["audit", "--json", "--package-lock-only"],
             "cargo-audit" => vec!["audit", "--json"],
             "nuclei" => {
                 let target = target.context("Choose an address first")?;
@@ -114,6 +130,12 @@ impl Tool {
                     "-disable-update-check",
                     // No outside callback server, few requests, nothing that can break the app.
                     "-no-interactsh",
+                    // It stays at the listed address and only speaks http with it.
+                    "-disable-redirects",
+                    "-type",
+                    "http",
+                    // What it reads there may be private.
+                    "-omit-raw",
                     "-rate-limit",
                     "10",
                     "-concurrency",
@@ -167,7 +189,22 @@ pub async fn run(
         tool.id,
         tool.needs
     );
-    // The untouched output goes to a private file first and is read from there.
+    if let Some(target) = target.filter(|_| tool.id == "nuclei") {
+        // It says nothing when there is nobody to ask.
+        super::probe::answers(target).await?;
+    }
+    let apart = tempfile::tempdir()?;
+    for name in tool.copies() {
+        let path = project.join(name);
+        // A link could lead to a private file, which would then be sent.
+        ensure!(
+            path.symlink_metadata().is_ok_and(|m| m.is_file()),
+            "{} needs {name} in this project",
+            tool.id
+        );
+        std::fs::copy(&path, apart.path().join(name))?;
+    }
+    // The output goes to a private file first and is read from there.
     let ending = if tool.id == "nmap" { "xml" } else { "json" };
     let output = super::keep_evidence(root, project, &format!("{}.{ending}", tool.id), b"")?;
     let own_file = tool.id == "gitleaks";
@@ -175,7 +212,11 @@ pub async fn run(
     let mut command = tokio::process::Command::new(program);
     command
         .args(tool.arguments(target, &output)?)
-        .current_dir(project)
+        .current_dir(if tool.copies().is_empty() {
+            project
+        } else {
+            apart.path()
+        })
         .stdin(Stdio::null())
         .stdout(if own_file {
             Stdio::null()
@@ -219,18 +260,23 @@ pub async fn run(
             crate::process::kill_group(id);
         }
     };
+    // Half an answer proves nothing, and nobody has cut the secrets out of it.
+    let give_up = || {
+        stop();
+        let _ = std::fs::remove_file(&output);
+    };
     let started = Instant::now();
     let status = loop {
         tokio::select! {
             status = child.wait() => break status?,
             _ = crate::models::cancelled(cancel) => {
-                stop();
+                give_up();
                 bail!("Stopped");
             }
             _ = tokio::time::sleep(Duration::from_millis(500)) => {
                 let size = output.metadata().map(|m| m.len()).unwrap_or(0);
                 if started.elapsed() > LIMIT || size > MAX_OUTPUT {
-                    stop();
+                    give_up();
                     bail!("{} was stopped: {}", tool.id, if size > MAX_OUTPUT {
                         "its output was too large"
                     } else {
@@ -245,10 +291,29 @@ pub async fn run(
     let text = std::fs::read(&output)?;
     let text = String::from_utf8_lossy(&text);
     let parsed = parse(tool.id, &text, project, target);
+    // Some repeat the lines they matched, which can hold a password.
+    if let Some(kept) = without_contents(tool.id, &text) {
+        crate::config::atomic_write(&output, kept.as_bytes())?;
+    }
     // These end with 1 when they found something; elsewhere it is a failure.
     let finds = matches!(tool.id, "osv-scanner" | "npm" | "cargo-audit");
     match parsed {
         Ok(mut outcome) if status.success() || finds && status.code() == Some(1) => {
+            if let Some(target) = target.filter(|_| tool.id == "nuclei") {
+                super::probe::answers(target)
+                    .await
+                    .context("The app stopped answering during the check")?;
+            }
+            let unseen = match tool.id {
+                "npm" => ".npmrc",
+                _ => ".cargo/audit.toml",
+            };
+            if !tool.copies().is_empty() && project.join(unseen).exists() {
+                outcome.not_covered.push(format!(
+                    "this project's own {unseen}, which {} did not get to see",
+                    tool.id
+                ));
+            }
             for name in tool.exceptions() {
                 if project.join(name).exists() {
                     outcome
@@ -271,6 +336,50 @@ pub async fn run(
                 tool.id
             )
         }
+    }
+}
+
+/// The same output without the project's lines or the app's answers. None when
+/// there is nothing to leave out.
+fn without_contents(tool: &str, text: &str) -> Option<String> {
+    let cut = |v: &mut Value, names: &[&str]| {
+        if let Some(map) = v.as_object_mut() {
+            map.retain(|key, _| !names.contains(&key.as_str()));
+        }
+    };
+    match tool {
+        "semgrep" => {
+            // Something it wrote in another form could hold anything.
+            let Ok(mut v) = serde_json::from_str::<Value>(text) else {
+                return Some(String::new());
+            };
+            for r in v["results"].as_array_mut().into_iter().flatten() {
+                cut(
+                    &mut r["extra"],
+                    &["lines", "metavars", "dataflow_trace", "rendered_fix", "fix"],
+                );
+            }
+            serde_json::to_string_pretty(&v).ok()
+        }
+        "nuclei" => Some(
+            text.lines()
+                .filter_map(|line| {
+                    let mut v: Value = serde_json::from_str(line).ok()?;
+                    cut(
+                        &mut v,
+                        &[
+                            "request",
+                            "response",
+                            "extracted-results",
+                            "curl-command",
+                            "meta",
+                        ],
+                    );
+                    Some(format!("{v}\n"))
+                })
+                .collect(),
+        ),
+        _ => None,
     }
 }
 
@@ -354,7 +463,7 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
             title: clip(&title, 200),
             place,
             line,
-            shown: clip(&shown, 300),
+            shown,
             fix: clip(&fix, 400),
             key,
         });
@@ -377,6 +486,8 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                 let rule = r["check_id"].as_str().context("A result has no rule")?;
                 let place = local(r["path"].as_str().context("A result has no file")?);
                 let line = r["start"]["line"].as_u64();
+                // Rules about secrets point at one; its line is not repeated.
+                let secret = rule.contains("secret") || rule.contains("detected-");
                 // Without an account it withholds the code; the file has it.
                 let code = line
                     .and_then(|n| {
@@ -400,12 +511,20 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                         .next()
                         .unwrap_or_default()
                         .into(),
-                    place,
+                    place.clone(),
                     line,
-                    code.clone(),
+                    if secret {
+                        String::new()
+                    } else {
+                        Masked::new(&code, Kind::of(&place)).near(0, 300)
+                    },
                     extra["fix"].as_str().map_or_else(
                         || extra["message"].as_str().unwrap_or_default().into(),
-                        |f| format!("Replace it with: {f}"),
+                        |f| match secret {
+                            true => "Replace it where it was issued, and take it out of the file."
+                                .into(),
+                            false => format!("Replace it with: {f}"),
+                        },
                     ),
                     if code.is_empty() {
                         format!("{rule} {}", line.unwrap_or(0))
@@ -413,6 +532,9 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                         format!("{rule} {code}")
                     },
                 );
+            }
+            for path in list(&v, "errors").filter_map(|e| e["path"].as_str()) {
+                out.unread.push(local(path));
             }
             let errors = list(&v, "errors").count();
             if errors > 0 {
@@ -434,7 +556,7 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                     r["Description"].as_str().unwrap_or(rule).split(", ").next().unwrap_or_default().into(),
                     local(r["File"].as_str().unwrap_or_default()),
                     r["StartLine"].as_u64(),
-                    format!("version {}", crate::project::bounded(commit, 10)),
+                    format!("version {}", clip(commit, 10)),
                     "Replace it where it was issued. Deleting the line is not enough: every copy of the project keeps the old version.".into(),
                     r["Fingerprint"].as_str().unwrap_or(commit).into(),
                 );
@@ -485,8 +607,10 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                 v["SchemaVersion"].is_u64(),
                 "Its output has an unknown form"
             );
+            let mut read = Vec::new();
             for r in list(&v, "Results") {
                 let place = local(r["Target"].as_str().unwrap_or_default());
+                read.push(place.clone());
                 let mut packages = BTreeMap::<_, (Vec<_>, &str)>::new();
                 for hole in list(r, "Vulnerabilities") {
                     let id = hole["VulnerabilityID"]
@@ -526,19 +650,38 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                             hole["Title"].as_str().unwrap_or(kind).into(),
                             place.clone(),
                             line,
-                            hole["Message"].as_str().unwrap_or_default().into(),
+                            clip(hole["Message"].as_str().unwrap_or_default(), 300),
                             hole["Resolution"]
                                 .as_str()
                                 .unwrap_or(
                                     "Replace it where it was issued, and take it out of the file.",
                                 )
                                 .into(),
-                            line.unwrap_or(0).to_string(),
+                            // Not the line: it moves with every edit above it.
+                            format!(
+                                "{} {} {}",
+                                hole["CauseMetadata"]["Resource"]
+                                    .as_str()
+                                    .unwrap_or_default(),
+                                hole["Message"].as_str().unwrap_or_default(),
+                                hole["Match"].as_str().unwrap_or_default()
+                            ),
                         );
                     }
                 }
             }
-            looked = "libraries, settings and files".into();
+            read.sort();
+            read.dedup();
+            ensure!(
+                !read.is_empty(),
+                "It found no list of libraries and no settings it knows, so it checked nothing"
+            );
+            looked = format!(
+                "{} file(s): {}{}",
+                read.len(),
+                read.iter().take(5).cloned().collect::<Vec<_>>().join(", "),
+                if read.len() > 5 { " …" } else { "" }
+            );
         }
         "npm" => {
             let v = read(text)?;
@@ -569,7 +712,7 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                     format!("{name} has a known hole"),
                     "package-lock.json".into(),
                     None,
-                    reasons.join("; "),
+                    clip(&reasons.join("; "), 300),
                     if hole["fixAvailable"] == false {
                         "No fixed version yet. Read the advisory and think about another package."
                             .into()
@@ -605,7 +748,10 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                     format!("{name} {version} has a known hole"),
                     "Cargo.lock".into(),
                     None,
-                    format!("{id}: {}", advisory["title"].as_str().unwrap_or_default()),
+                    clip(
+                        &format!("{id}: {}", advisory["title"].as_str().unwrap_or_default()),
+                        300,
+                    ),
                     if fixed.is_empty() {
                         UPDATE.into()
                     } else {
@@ -631,7 +777,7 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
                     info["name"].as_str().unwrap_or(id).into(),
                     local(place.split('?').next().unwrap_or(place)),
                     None,
-                    info["description"].as_str().unwrap_or_default().into(),
+                    clip(info["description"].as_str().unwrap_or_default(), 300),
                     info["remediation"]
                         .as_str()
                         .unwrap_or(
@@ -820,6 +966,8 @@ mod tests {
             ("gitleaks", "{}"),
             ("osv-scanner", "{}"),
             ("trivy", "{}"),
+            ("trivy", r#"{"SchemaVersion":2}"#),
+            ("trivy", r#"{"SchemaVersion":2,"Results":[]}"#),
             ("npm", r#"{"error":{"code":"ENOLOCK"}}"#),
             (
                 "npm",
@@ -849,8 +997,54 @@ mod tests {
         assert_eq!(&nmap[nmap.len() - 2..], ["-6", "::1"]);
         let nuclei = line("nuclei", Some(&target)).unwrap().join(" ");
         assert!(nuclei.contains("-exclude-tags dos,") && nuclei.contains("-no-interactsh"));
+        assert!(nuclei.contains("-disable-redirects -type http -omit-raw"));
         for tool in TOOLS.iter().filter(|t| !t.address) {
             assert!(!line(tool.id, None).unwrap().is_empty());
         }
+    }
+
+    #[test]
+    fn a_dismissed_setting_stays_dismissed_when_its_line_moves() {
+        let at = |line: u32| {
+            one(
+                "trivy",
+                &format!(
+                    r#"{{"SchemaVersion":2,"Results":[{{"Target":"main.tf","Misconfigurations":[{{"ID":"A1","Title":"T","Message":"M","Severity":"HIGH","CauseMetadata":{{"Resource":"bucket.a","StartLine":{line}}}}}]}}]}}"#
+                ),
+            )
+        };
+        assert_eq!(at(3).key, at(9).key);
+        assert_eq!(at(9).line, Some(9));
+    }
+
+    #[test]
+    fn neither_the_list_nor_the_kept_output_holds_what_was_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let word = ["hunter", "2bats", "9wings"].concat();
+        std::fs::write(
+            dir.path().join("a.py"),
+            format!("x = 1\nsend(\"{word}\")\n"),
+        )
+        .unwrap();
+        let text = format!(
+            r#"{{"results":[{{"check_id":"generic.secrets.security.detected-thing","path":"a.py","start":{{"line":2}},"extra":{{"message":"A thing.","severity":"ERROR","lines":"send(\"{word}\")","metavars":{{"$X":{{"abstract_content":"{word}"}}}},"fix":"{word}"}}}}],"errors":[{{"path":"b.py","message":"x"}}],"paths":{{"scanned":["a.py"]}}}}"#
+        );
+        let out = parse("semgrep", &text, dir.path(), None).unwrap();
+        assert_eq!((out.found.len(), &*out.found[0].shown), (1, ""));
+        assert!(!serde_json::to_string(&out).unwrap().contains(&word));
+        assert_eq!(out.unread, ["b.py"]);
+        let kept = without_contents("semgrep", &text).unwrap();
+        assert!(
+            !kept.contains(&word) && kept.contains("detected-thing"),
+            "{kept}"
+        );
+        assert_eq!(without_contents("semgrep", &word), Some(String::new()));
+        let line = format!(
+            r#"{{"template-id":"env","response":"A={word}","extracted-results":["{word}"]}}"#
+        );
+        assert_eq!(
+            without_contents("nuclei", &line).unwrap(),
+            "{\"template-id\":\"env\"}\n"
+        );
     }
 }

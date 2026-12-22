@@ -23,6 +23,7 @@ interface that works with any subscription and any API. Built on
 | S15 | Defects found by three independent reviews | `tui/draft.rs`, `workspace.rs`, `turns.rs`, `project.rs`, `config.rs`, `inference.rs`; [changelog](../CHANGELOG.md) |
 | S16 | Messages that wait their turn, pictures, MCP tools for subscriptions too | `pictures.rs`, `extensions.rs`, `tui/draft.rs`, [Sources](SOURCES.md#messages-pictures-and-tools) |
 | S17 | One check for every source and part; trial on the owner's computer | `preflight.rs`, `tui/preflight.rs`, `scripts/pc-trial.sh`, [Trial](PC_TRIAL.md) |
+| S18 | Two independent reviews of S12 to S17: 24 findings, fixed with a test for each | `redteam/`, `workspace.rs`, `preflight.rs`, `extensions.rs`, `pictures.rs` |
 
 ## How it was checked
 

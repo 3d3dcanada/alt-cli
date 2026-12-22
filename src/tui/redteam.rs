@@ -416,7 +416,7 @@ impl App {
                 }
                 self.manager_menu(
                     "Which app?",
-                    "Only addresses on this list are ever contacted. The check sends at most 80 ordinary page requests and no forms.",
+                    "Only addresses on this list are ever contacted. The check sends at most 150 ordinary page requests and no forms.",
                     items,
                 );
             }
@@ -556,7 +556,7 @@ impl App {
                 };
                 let online = match tool.id {
                     "gitleaks" => "It works without the network.",
-                    _ if tool.address => "It sends requests to that address only.",
+                    _ if tool.address => "It sends requests to that address.",
                     _ => {
                         "It downloads its rules or asks a public list about your libraries' names and versions."
                     }
@@ -786,7 +786,11 @@ impl App {
     /// A vendor's agent was about to start in a project that starts programs.
     pub(super) fn ask_trust(&mut self, asked: Untrusted) {
         let body = format!(
-            "These files belong to the project, not to Alt or to you. A coding agent that opens the folder follows them before it asks anything:\n\n{}\n\nAllow them only if you know where the project comes from. Alt asks again when they change.",
+            "These files belong to the project, not to Alt or to you. A coding agent that opens the folder follows them before it asks anything. {}:\n\n{}\n\nAllow them only if you know where the project comes from. Alt asks again when these files change, but not when a program they start does.",
+            match asked.found.len() {
+                1 => "There is 1".to_owned(),
+                n => format!("There are {n}, worst first; scroll to read them all"),
+            },
             asked.lines().join("\n")
         );
         let connect = !self.connected && !self.connecting;

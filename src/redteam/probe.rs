@@ -21,9 +21,10 @@ use std::{
     time::{Duration, Instant},
 };
 
-pub const MAX_REQUESTS: usize = 80;
-const MAX_PAGES: usize = 12;
-const MAX_INPUTS: usize = 8;
+pub const MAX_REQUESTS: usize = 150;
+const MAX_PAGES: usize = 30;
+const MAX_INPUTS: usize = 12;
+const MAX_FOLDERS: usize = 5;
 const MAX_BODY: usize = 512 * 1024;
 /// An address that can never exist, used as "some other website".
 const ELSEWHERE: &str = "https://alt-check.invalid";
@@ -56,6 +57,24 @@ struct Visitor<'a> {
     failed: usize,
     cancel: &'a Cancel,
     log: Vec<Value>,
+    /// Addresses, without what follows the "?", that gave a usable answer.
+    looked: BTreeSet<String>,
+    silent: BTreeSet<String>,
+    broken: BTreeSet<String>,
+    /// What else the user should know was not seen.
+    left: Vec<String>,
+}
+/// An address without its query.
+fn bare(url: &Url) -> String {
+    let mut url = url.clone();
+    url.set_query(None);
+    url.to_string()
+}
+/// The place of a finding about one input.
+fn input_place(url: &Url, name: &str) -> Url {
+    let mut url = url.clone();
+    url.query_pairs_mut().clear().append_key_only(name);
+    url
 }
 impl Visitor<'_> {
     /// None when the ceiling is reached or this one address gave no answer.
@@ -127,12 +146,23 @@ impl Visitor<'_> {
                     answer.status != 429,
                     "The app asked for fewer requests, so the check stopped"
                 );
+                match answer.status {
+                    // It is there, but what is behind it was not seen.
+                    401 | 403 => {}
+                    500.. => {
+                        self.broken.insert(bare(url));
+                    }
+                    _ => {
+                        self.looked.insert(bare(url));
+                    }
+                }
                 Ok(Some(answer))
             }
             Err(error) => {
                 self.log
                     .push(json!({"url": url.as_str(), "error": error.to_string()}));
                 self.failed += 1;
+                self.silent.insert(bare(url));
                 if self.asked == 1 {
                     return Err(anyhow::Error::new(error)
                         .context(format!("{} did not answer", self.origin)));
@@ -145,6 +175,46 @@ impl Visitor<'_> {
                 Ok(None)
             }
         }
+    }
+}
+impl Visitor<'_> {
+    /// Open a page and go along when it leads to another page of this address.
+    /// None when it leads elsewhere or gives no answer.
+    async fn page(&mut self, url: &Url, origin: Option<&str>) -> Result<Option<(Url, Answer)>> {
+        let mut url = url.clone();
+        for _ in 0..4 {
+            let Some(answer) = self.get(&url, origin).await? else {
+                return Ok(None);
+            };
+            let to = (300..400)
+                .contains(&answer.status)
+                .then(|| answer.header("location").and_then(|to| url.join(to).ok()))
+                .flatten();
+            let Some(to) = to else {
+                return Ok(Some((url, answer)));
+            };
+            if to.origin().ascii_serialization() != self.origin {
+                self.left.push(format!(
+                    "{}, where {} leads; it is another address and needs its own check",
+                    super::one_line(&to.origin().ascii_serialization(), 100),
+                    super::one_line(url.path(), 100)
+                ));
+                return Ok(None);
+            }
+            if CHANGES.is_match(&format!("{}?{}", to.path(), to.query().unwrap_or_default())) {
+                self.left.push(format!(
+                    "{}, because its name says that it changes something",
+                    super::one_line(to.path(), 100)
+                ));
+                return Ok(None);
+            }
+            url = to;
+        }
+        self.left.push(format!(
+            "{}, which leads in circles",
+            super::one_line(url.path(), 100)
+        ));
+        Ok(None)
     }
 }
 fn cookie_without_value(cookie: &str) -> String {
@@ -199,12 +269,7 @@ static FILES: LazyLock<Vec<(&str, Regex, Severity, &str)>> = LazyLock::new(|| [
     ("/openapi.json", r#""(?:openapi|swagger)"\s*:"#, Info, "The description of the app's interface"),
 ].into_iter().map(|(path,proof,severity,what)|(path,Regex::new(proof).expect("constant"),severity,what)).collect());
 
-/// Look at one listed address. The second value is a record of every request.
-pub async fn run(
-    target: &Target,
-    cancel: &Cancel,
-    progress: impl Fn(String),
-) -> Result<(Outcome, Value)> {
+fn client(target: &Target) -> Result<reqwest::Client> {
     let mut client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(15))
@@ -213,8 +278,35 @@ pub async fn run(
     if target.local() {
         client = client.no_proxy();
     }
+    Ok(client.build()?)
+}
+/// One request, to know that a scanner has something to look at.
+pub async fn answers(target: &Target) -> Result<()> {
+    let status = client(target)?
+        .get(&target.origin)
+        .send()
+        .await
+        .with_context(|| format!("{} did not answer", target.origin))?
+        .status()
+        .as_u16();
+    ensure!(
+        status < 500,
+        "{} only answered with an error ({status})",
+        target.origin
+    );
+    Ok(())
+}
+
+/// Look at one listed address, and again at the places in `again`. The second
+/// value is a record of every request.
+pub async fn run(
+    target: &Target,
+    again: &[String],
+    cancel: &Cancel,
+    progress: impl Fn(String),
+) -> Result<(Outcome, Value)> {
     let mut visitor = Visitor {
-        client: client.build()?,
+        client: client(target)?,
         origin: target.origin.clone(),
         pause: Duration::from_millis(if target.local() { 50 } else { 500 }),
         last: None,
@@ -222,9 +314,13 @@ pub async fn run(
         failed: 0,
         cancel,
         log: vec![],
+        looked: BTreeSet::new(),
+        silent: BTreeSet::new(),
+        broken: BTreeSet::new(),
+        left: vec![],
     };
     let mut found = Vec::new();
-    let result = look(&mut visitor, target, &mut found, &progress).await;
+    let result = look(&mut visitor, target, again, &mut found, &progress).await;
     let log = json!({"address": target.origin, "requests": visitor.log});
     let mut outcome = Outcome {
         found,
@@ -237,9 +333,39 @@ pub async fn run(
         complete: false,
         ..Default::default()
     };
+    let names = |list: &BTreeSet<String>| {
+        let first: Vec<_> = list
+            .iter()
+            .take(3)
+            .map(|url| super::one_line(url, 100))
+            .collect();
+        format!(
+            "{}{}",
+            first.join(", "),
+            if list.len() > 3 { " …" } else { "" }
+        )
+    };
+    if !visitor.silent.is_empty() {
+        outcome.not_covered.push(format!(
+            "{} address(es) that gave no answer: {}",
+            visitor.silent.len(),
+            names(&visitor.silent)
+        ));
+        // Some findings of the front page can come from any page.
+        visitor.looked.remove(&format!("{}/", target.origin));
+    }
+    if !visitor.broken.is_empty() {
+        outcome.not_covered.push(format!(
+            "{} address(es) that answered with a server error: {}",
+            visitor.broken.len(),
+            names(&visitor.broken)
+        ));
+    }
+    outcome.not_covered.append(&mut visitor.left);
+    outcome.looked = Some(std::mem::take(&mut visitor.looked));
     match result {
-        Ok(()) if visitor.asked < MAX_REQUESTS => outcome.complete = true,
-        Ok(()) => outcome
+        Ok(seen) if visitor.asked < MAX_REQUESTS => outcome.complete = seen,
+        Ok(_) => outcome
             .not_covered
             .push(format!("the rest after {MAX_REQUESTS} requests")),
         // What was seen before it stopped still counts.
@@ -251,17 +377,17 @@ pub async fn run(
     Ok((outcome, log))
 }
 
+/// False when the front page showed nothing to go by.
 async fn look(
     visitor: &mut Visitor<'_>,
     target: &Target,
+    again: &[String],
     found: &mut Vec<Found>,
     progress: &impl Fn(String),
-) -> Result<()> {
+) -> Result<bool> {
     let base = Url::parse(&target.origin)?;
     let mut add =
         |check: &str, severity, title: &str, place: &Url, shown: String, fix: &str, key: &str| {
-            let mut place = place.clone();
-            place.set_query(None);
             found.push(Found {
                 check: check.into(),
                 severity,
@@ -279,10 +405,32 @@ async fn look(
 
     // The front page and what it says about the server.
     progress(format!("Opening {}", target.origin));
-    let home = visitor
-        .get(&base, Some(ELSEWHERE))
-        .await?
-        .with_context(|| format!("{} did not answer", target.origin))?;
+    let front = visitor.page(&base, Some(ELSEWHERE)).await?;
+    let mut usable = true;
+    match front.as_ref().map(|(_, answer)| answer.status) {
+        // It leads elsewhere, and what was noted says where.
+        None => usable = false,
+        Some(500..) => {
+            usable = false;
+            visitor
+                .left
+                .push("the app itself: its front page is a server error".into());
+        }
+        Some(401 | 403) => visitor
+            .left
+            .push("the front page, which wants a sign-in".into()),
+        _ => {}
+    }
+    let (home_at, home) = front.unwrap_or_else(|| {
+        (
+            base.clone(),
+            Answer {
+                status: 0,
+                headers: vec![],
+                body: String::new(),
+            },
+        )
+    });
     if base.scheme() == "http" && !target.local() {
         add(
             "web.no-encryption",
@@ -385,7 +533,13 @@ async fn look(
             && !path.starts_with("/debug")
             && !path.starts_with("/server")
             && !path.ends_with(".php");
+        if matches!(answer.status, 401 | 403) {
+            // Refused is what it should be.
+            visitor.looked.insert(bare(&url));
+        }
         if answer.status == 200 && !page && proof.is_match(&answer.body) {
+            let mut url = url;
+            url.set_query(None);
             add(
                 "web.exposed-file",
                 *severity,
@@ -399,23 +553,50 @@ async fn look(
     }
 
     // Follow links on the same address and collect the inputs they use.
-    let mut pages = VecDeque::from([(base.clone(), Some(home))]);
-    let mut visited = BTreeSet::from([base.path().to_owned()]);
+    let mut pages = VecDeque::from([(home_at.clone(), Some(home))]);
+    let mut visited = BTreeSet::from([base.path().to_owned(), home_at.path().to_owned()]);
     let mut inputs = BTreeMap::<(String, String), Url>::new();
+    let mut first = BTreeSet::new();
+    for url in again.iter().filter_map(|place| Url::parse(place).ok()) {
+        let text = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+        if url.origin() != base.origin() || CHANGES.is_match(&text) {
+            continue;
+        }
+        for (name, _) in url.query_pairs() {
+            let mut link = url.clone();
+            link.query_pairs_mut().clear().append_pair(&name, "1");
+            let key = (url.path().to_owned(), name.into_owned());
+            first.insert(key.clone());
+            inputs.insert(key, link);
+        }
+        if visited.insert(url.path().to_owned()) {
+            let mut url = url;
+            url.set_query(None);
+            pages.push_back((url, None));
+        }
+    }
     let mut folders = BTreeSet::new();
     let mut read = 0;
     while let Some((url, answer)) = pages.pop_front() {
         if read >= MAX_PAGES {
+            visitor.left.push(format!(
+                "{} more page(s) after the first {MAX_PAGES}",
+                pages.len() + 1
+            ));
             break;
         }
         progress(format!("Reading {}", url.path()));
-        let answer = match answer {
-            Some(answer) => answer,
-            None => match visitor.get(&url, None).await? {
-                Some(answer) => answer,
+        let (url, answer) = match answer {
+            Some(answer) => (url, answer),
+            None => match visitor.page(&url, None).await? {
+                Some((to, answer)) => {
+                    visited.insert(to.path().to_owned());
+                    (to, answer)
+                }
                 None => continue,
             },
         };
+        let url = Url::parse(&bare(&url))?;
         read += 1;
         if answer.status == 200 && LISTING.is_match(&answer.body) {
             add(
@@ -499,7 +680,14 @@ async fn look(
             }
         }
     }
-    for folder in folders.into_iter().take(3) {
+    folders.retain(|folder| !visited.contains(folder));
+    if folders.len() > MAX_FOLDERS {
+        visitor.left.push(format!(
+            "{} folder(s) that might list their files",
+            folders.len() - MAX_FOLDERS
+        ));
+    }
+    for folder in folders.into_iter().take(MAX_FOLDERS) {
         if visited.insert(folder.clone()) {
             let url = base.join(&folder)?;
             if let Some(answer) = visitor.get(&url, None).await?
@@ -520,7 +708,18 @@ async fn look(
     }
 
     // How each input is handled, with harmless values.
+    if inputs.len() > MAX_INPUTS {
+        visitor.left.push(format!(
+            "{} more input(s) after the first {MAX_INPUTS}",
+            inputs.len() - MAX_INPUTS
+        ));
+    }
+    // Where something was found before comes first.
+    let mut inputs: Vec<_> = inputs.into_iter().collect();
+    inputs.sort_by_key(|(key, _)| !first.contains(key));
     for ((path, name), link) in inputs.iter().take(MAX_INPUTS) {
+        let place = &input_place(link, name);
+        let before = visitor.asked;
         progress(format!(
             "Trying the input \"{}\" of {path}",
             crate::project::bounded(name, 30)
@@ -542,7 +741,7 @@ async fn look(
                     "web.html-injection",
                     High,
                     "A visitor's input becomes part of the page",
-                    link,
+                    place,
                     format!("The input \"{name}\" came back as HTML"),
                     "Escape the value where the page is made. Most template systems do when you do not switch it off.",
                     name,
@@ -554,7 +753,7 @@ async fn look(
                     "web.sql",
                     Critical,
                     "A visitor's input reaches the database as a command",
-                    link,
+                    place,
                     format!("A quote in \"{name}\" caused a database error"),
                     "Use placeholders and pass values separately, everywhere this input is used.",
                     name,
@@ -564,7 +763,7 @@ async fn look(
                     "web.error-details",
                     Medium,
                     "Error pages show the inside of the app",
-                    link,
+                    place,
                     format!("With an odd value for \"{name}\""),
                     "Switch debug mode off and show visitors a plain error page.",
                     name,
@@ -587,7 +786,7 @@ async fn look(
                 "web.open-redirect",
                 Medium,
                 "A link to this app can send people anywhere",
-                link,
+                place,
                 format!("Through the input \"{name}\""),
                 "Only allow paths of this app, or addresses on a list.",
                 name,
@@ -607,14 +806,23 @@ async fn look(
                 "web.file-read",
                 Critical,
                 "Any file of the server can be read",
-                link,
+                place,
                 format!("Through the input \"{name}\""),
                 "Choose the file from a fixed list, and refuse names that lead out of its folder.",
                 name,
             );
         }
+        // Only an input whose every answer could be read was looked at.
+        let fine = visitor.log[before..].iter().all(|r| {
+            r["status"]
+                .as_u64()
+                .is_some_and(|s| s < 500 && s != 401 && s != 403)
+        });
+        if fine && visitor.asked > before && visitor.asked < MAX_REQUESTS {
+            visitor.looked.insert(place.to_string());
+        }
     }
-    Ok(())
+    Ok(usable)
 }
 
 fn cookies(

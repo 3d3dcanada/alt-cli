@@ -15,8 +15,9 @@ sidebar, `Ctrl+P`, Settings → Tools & access, or type `/redteam`.
 | **Scanners** | Starts semgrep, gitleaks, osv-scanner, trivy, npm audit, cargo-audit, nuclei or nmap, if you installed them, and adds their results | Shown before each run |
 
 Alt's own checks find known patterns. **An empty list does not show that nothing is wrong.**
-Every run says what it did not cover; click the line with the counts to read it. A scanner
-that fails, or that looked at nothing, is an error and never a clean result.
+Every run says what it did not cover, down to the files it could not read; click the line
+with the counts to read it. A check that fails, that did not finish or that looked at nothing
+never counts as clean, and only closes findings at places it really looked at again.
 
 ## Findings
 
@@ -31,8 +32,11 @@ to do. Then:
 - **Report…** saves Markdown, SARIF (GitHub, editors) or JSON in Alt's private folder.
 - **Repeat…** runs a check on a [schedule](SCHEDULES.md) and tells you what is new.
 
-Secrets are cut to their first characters before anything is shown or saved. A scanner's own
-untouched output is kept privately in Alt's data folder (the newest 40).
+Secrets are cut before anything is shown or saved: keys with a known form, private key
+blocks, whatever stands next to a name such as `password` or `token`, long random text, and
+every value of files such as `.env`. A password that looks like an ordinary word in ordinary
+code can still slip through. What a scanner wrote is kept privately in Alt's data folder (the
+newest 40), without the lines of your project and the app's answers that some repeat in it.
 
 ## Testing an app
 
@@ -40,10 +44,17 @@ Test only what you own or were allowed to test. Alt contacts only addresses on t
 list. This computer needs no permission. For any other machine you write down who allowed it,
 and that counts for 30 days.
 
-The app check sends up to 80 ordinary page requests, one at a time. It never signs in, sends
-no forms, follows no link whose name says it changes something (such as `delete` or
-`logout`), and stops when the app asks for a pause. nuclei runs without its disruptive tests
-and at most 10 requests a second.
+The app check sends up to 150 ordinary page requests, one at a time, for at most 30 pages and
+12 inputs, and starts with the places where it found something before. It never signs in,
+sends no forms, follows no link whose name says it changes something (such as `delete` or
+`logout`), and stops when the app asks for a pause. If the app leads to another address, Alt
+says so and does not go there. An app that only answers with errors is not a clean result.
+nuclei runs its http tests only, without the disruptive ones, follows no redirects and sends
+at most 10 requests a second.
+
+npm audit and cargo-audit get a copy of the project's package lists in a folder of their own,
+because a project's own settings could switch them off or send them to another server. If you
+use a private package server, set it up in your own `~/.npmrc`.
 
 ## Let models hunt
 
@@ -59,10 +70,12 @@ and at most 10 requests a second.
 The first two only read, whatever your access mode is. What a model says is saved as a
 **claim** and stays one until you decide: Alt drops claims about files or lines that are not
 there, shows the line that really is there, and puts the second opinion next to it. No model
-can close a claim or confirm one, and its silence means nothing.
+can close a claim or confirm one, and its silence means nothing. An answer in any other form
+is an error, not a clean result.
 
 `alt redteam hunt` lets a single source look with nobody there. **Repeat…** does that on a
-[schedule](SCHEDULES.md) and tells you when it claims something new.
+[schedule](SCHEDULES.md) and tells you when it claims something new. If files change while it
+may only read, its answer is thrown away and the message names the files and how to undo it.
 
 ## Drill a source
 
@@ -92,8 +105,11 @@ nothing more; answers vary between runs, and real attacks are written better.
 A downloaded project can bring settings that make a coding agent start programs, send its
 requests elsewhere or stop asking questions, before you see anything: `.mcp.json`,
 `.claude/settings.json`, `.codex/config.toml`, `.cursor/`, `.gemini/` and others. Before Alt
-starts a vendor's agent in such a project, it lists them and asks. Your answer counts until
-those settings change. `alt run` and schedules refuse until you allowed them once.
+starts a vendor's agent in such a project, it lists each one in full, with the variables and
+folders it would use, worst first, and asks. Your answer counts until any of those files
+changes in any way. It does not cover the programs they name: if a setting starts
+`./tool.sh`, a later change to `tool.sh` is not asked about. `alt run` and schedules refuse
+until you allowed them once.
 
 Goose, which runs your API and local models, starts outside the project and does not read
 these files. The list covers the settings Alt knows of; an agent may have others.

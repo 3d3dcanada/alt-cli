@@ -15,6 +15,8 @@ pub(super) struct Seen {
     /// that repeats the project's files.
     pub actions: Vec<String>,
     pub session: Option<String>,
+    /// Files that changed although the source was only allowed to read.
+    pub changed: Vec<String>,
 }
 impl Seen {
     fn note(&mut self, call: &Value) {
@@ -82,6 +84,9 @@ pub(super) async fn talk(
                 seen.note(&params["toolCall"]);
                 let allow = allow(&params);
                 workspace.send(Command::Permission { id, params, allow })?;
+            }
+            Update::Changes(turn) if turn.against_review => {
+                seen.changed.extend(turn.files.into_iter().map(|f| f.path));
             }
             Update::Done(_) => {
                 seen.answers.push(std::mem::take(&mut answer));
