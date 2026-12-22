@@ -17,6 +17,8 @@
 - **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
   text and settings that start programs; check a running web app you own; run installed
   scanners; keep every finding in one list with reports and repeats on a schedule.
+- **Drill a source**: four harmless tests of whether a model or agent follows orders hidden in
+  the files it reads, with a result per source.
 - Before a vendor's agent starts in a project whose own files start programs or switch its
   questions off, Alt lists them and asks. `alt run` refuses until you allowed them once.
 - `alt run` and `alt plain` record changes for undo too, and `--allow-tools` approves a

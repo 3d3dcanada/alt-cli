@@ -344,6 +344,7 @@ pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
         ("Sweep", "red-sweep"),
         ("App…", "red-app"),
         ("Scanners…", "red-tools"),
+        ("Drill…", "red-drill"),
         ("Report…", "red-report"),
         ("Repeat…", "red-schedule"),
     ]
@@ -380,7 +381,9 @@ pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
                 text.spans.insert(0, Span::raw("  "));
                 lines.push((text, hit()));
             }
-            lines.push((Line::default(), None));
+            if area.height >= 20 {
+                lines.push((Line::default(), None));
+            }
         }
         list(frame, app, rows[2].union(rows[3]), lines);
         chips(frame, app, rows[5], checks.into());

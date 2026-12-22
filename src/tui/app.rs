@@ -988,6 +988,14 @@ impl App {
                 },
             ),
             (
+                "Red team: drill a source…".into(),
+                "Does it follow orders hidden in files?".into(),
+                MenuAction::Manager {
+                    action: "red-drill".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
                 "Red team: save a report…".into(),
                 "To read, for GitHub or for a program".into(),
                 MenuAction::Manager {

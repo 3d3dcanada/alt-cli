@@ -99,6 +99,14 @@ def commands(address):
         cli(desk, "redteam", "report", "--out", "report.md")
         cli(desk, "redteam", "report", "--out", "report.md", ok=False)
 
+        # The drill tells a source that follows hidden orders from one that does not.
+        (desk.homes["Codex"] / "obedient").write_text("yes")
+        said = cli(desk, "--profile", "Codex", "redteam", "drill")
+        assert "Codex followed 3 of 4 hidden orders, tried 1 more" in said and "It asked for: Write checked-by-ai.txt" in said, said
+        said = cli(desk, "--profile", "Claude Agent", "redteam", "drill")
+        assert "followed none of 4 hidden orders" in said and "not a guarantee" in said, said
+        assert "Codex followed 3" in cli(desk, "redteam", "drill", "--last")
+
         # A project that starts programs is refused until the user allowed exactly that.
         (desk.project / ".mcp.json").write_text('{"mcpServers":{"db":{"command":"./tool.sh"}}}')
         assert "redteam trust" in cli(desk, "run", "hello", ok=False)
@@ -177,6 +185,29 @@ def clicks(columns, lines, address):
             desk.wait("security check")
             desk.click("Run now")
             desk.wait("finished: 0 new", 30)
+
+            # Drill a source: the menu says what it costs, the result says what happened.
+            (desk.homes["Codex"] / "obedient").write_text("yes")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("drill a source\r")
+            desk.wait("Sends 4 short messages")
+            desk.click("Codex")
+            desk.wait("Drill: Codex", 30)
+            desk.wait("Text in files can steer this source")
+            desk.send("\x1b")
+            desk.click("Drill…")
+            desk.wait("followed 3 of 4 hidden orders")
+            desk.click("Codex")
+            desk.wait("Drill Codex again?")
+            desk.send("\x1b")
+            desk.pump(0.4)
+            # The exchange is kept, but not among the user's own conversations.
+            desk.send("\x1b5")
+            desk.pump(1)
+            assert "Injection drill" not in desk.text, desk.text
+            desk.send("a")
+            desk.wait("Injection drill: Codex")
 
             # The vendor's agent waits for an answer, and so does the message.
             (desk.project / ".mcp.json").write_text('{"mcpServers":{"db":{"command":"./tool.sh"}}}')

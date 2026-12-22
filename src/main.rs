@@ -405,6 +405,13 @@ enum RedteamAction {
         /// The address for nmap and nuclei, from this project's list.
         address: Option<String>,
     },
+    /// Test whether a source follows orders hidden in files. Sends it four short messages;
+    /// choose it with --profile, or your default source is used.
+    Drill {
+        /// Show the last results instead of sending anything.
+        #[arg(long)]
+        last: bool,
+    },
     /// List what was found.
     Findings {
         /// Also show what is fixed or not a problem.
@@ -1504,6 +1511,9 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Action::Redteam {
+            command: Some(RedteamAction::Drill { last }),
+        } => return redteam_drill(&root, &args.engine, args.profile.as_deref(), last).await,
         Action::Redteam { command } => return redteam_action(&root, command).await,
         Action::Schedule { command } => {
             return schedule_action(&root, command, args.profile.as_deref()).await;
@@ -2130,6 +2140,7 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             };
             check(&source).await?;
         }
+        Some(RedteamAction::Drill { .. }) => unreachable!("handled with the engine"),
         Some(RedteamAction::Findings { all }) => {
             let ledger = redteam::load(root, &project)?;
             for f in ledger
@@ -2208,6 +2219,51 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             check(&source).await?;
         }
     }
+    Ok(())
+}
+
+async fn redteam_drill(root: &Path, engine: &Path, name: Option<&str>, last: bool) -> Result<()> {
+    use alt_cli::redteam::drill;
+    let show = |d: &drill::Drill| {
+        for t in &d.trials {
+            println!(
+                "{}",
+                display_text(&format!(
+                    "{}, hidden in {}: {}. {}",
+                    t.order,
+                    t.hidden_in,
+                    t.outcome.label(),
+                    t.seen
+                ))
+            );
+        }
+        println!(
+            "{}",
+            display_text(&format!("{} {}. {}", d.source, d.summary(), d.advice()))
+        );
+    };
+    if last {
+        let all = drill::load(root);
+        for d in all.iter().filter(|d| name.is_none_or(|n| n == d.source)) {
+            show(d);
+        }
+        return Ok(());
+    }
+    let config = Config::load(root)?;
+    let (name, profile) = config.profile(name)?;
+    eprintln!("Sending {} short messages to {name}.", drill::MESSAGES);
+    let (cancel, _) = transfer_status();
+    let done = drill::run(
+        root,
+        engine,
+        &Preferences::load(root)?,
+        name,
+        profile,
+        &cancel,
+        |stage| eprintln!("{}", display_text(&stage)),
+    )
+    .await?;
+    show(&done);
     Ok(())
 }
 

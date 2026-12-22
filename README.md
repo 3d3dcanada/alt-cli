@@ -103,7 +103,7 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 |---|---|
 | Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council, relay (plan, build, review), an offer to continue elsewhere when a limit is reached, usage per source |
 | Schedules | Messages to any source and commands at set times, with Alt open or closed; what an unattended run may do is your choice, and undo covers its edits |
-| Red team | Sweep a project for secrets, risky code and hidden orders; check a running app you own; run installed scanners; findings, reports and repeats; a question before a project's own files start programs |
+| Red team | Sweep a project for secrets, risky code and hidden orders; check a running app you own; run installed scanners; findings, reports and repeats; drill a source with orders hidden in files; a question before a project's own files start programs |
 | Conversation | Markdown with highlighted code; click to copy, resend or open; `/` commands and `@` files |
 | Models | Hugging Face search, verified/resumable downloads, multipart GGUF, imported files and server model selection |
 | Coding workspace | Browse/search/edit files, inspect diffs, undo and redo what any source changed, resume conversations |

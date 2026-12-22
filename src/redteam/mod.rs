@@ -5,6 +5,7 @@
 //! only reads files. Requests go only to addresses on the project's own list,
 //! one at a time; any address that is not this computer also needs a note of
 //! who allowed the test and until when.
+pub mod drill;
 pub mod probe;
 pub mod rules;
 pub mod sweep;
@@ -228,6 +229,16 @@ pub fn load(root: &Path, project: &Path) -> Result<Ledger> {
         Err(e) => Err(e.into()),
     }
 }
+/// Held until dropped; another Alt waits for it.
+fn lock(folder: &Path) -> Result<std::fs::File> {
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(folder.join("lock"))?;
+    lock.lock_exclusive()?;
+    Ok(lock)
+}
 /// Change the ledger while no other Alt can.
 pub fn update<T>(
     root: &Path,
@@ -237,12 +248,7 @@ pub fn update<T>(
     let folder = folder(root, project);
     crate::config::private_dir(&root.join("redteam"))?;
     crate::config::private_dir(&folder)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(folder.join("lock"))?;
-    lock.lock_exclusive()?;
+    let _lock = lock(&folder)?;
     let mut ledger = load(root, project)?;
     let before = ledger.clone();
     let out = change(&mut ledger)?;

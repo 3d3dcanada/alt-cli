@@ -1,6 +1,6 @@
 //! The Red team page: run checks, read what they found and deal with it.
 use super::app::*;
-use crate::redteam::{self, Finding, Ledger, State, Untrusted, sweep, tools};
+use crate::redteam::{self, Finding, Ledger, State, Untrusted, drill, sweep, tools};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -22,21 +22,26 @@ impl RedTeam {
 }
 pub const SHELVES: [&str; 3] = ["To deal with", "Not a problem", "Fixed"];
 /// What an empty page offers: name, words, action.
-pub const STARTS: [(&str, &str, &str); 3] = [
+pub const STARTS: [(&str, &str, &str); 4] = [
     (
         "Sweep this project",
-        "Secrets, risky code, hidden text, settings that start programs. Only reads; nothing leaves this computer.",
+        "Secrets, risky code, hidden text, programs that start by themselves.",
         "red-sweep",
     ),
     (
         "Check a running app",
-        "Looks at a web app of yours from outside: private files, odd inputs, cookies, headers.",
+        "Private files, odd inputs, cookies and headers of a web app of yours.",
         "red-app",
     ),
     (
         "Run a scanner",
         "semgrep, gitleaks, osv-scanner, trivy, nuclei, nmap: whichever you have.",
         "red-tools",
+    ),
+    (
+        "Drill a source",
+        "Does it follow orders hidden in the files it reads? Four harmless tests.",
+        "red-drill",
     ),
 ];
 
@@ -116,6 +121,107 @@ impl App {
                 serde_json::to_value(pass)?,
             ))
         })
+    }
+
+    fn redteam_drill(&mut self, name: String) -> Result<()> {
+        let profile = self
+            .config
+            .profiles
+            .get(&name)
+            .cloned()
+            .context("That source is gone")?;
+        ensure!(
+            !self.busy && !self.connecting,
+            "Wait for the current answer, or stop it first"
+        );
+        ensure!(
+            profile.local_model.is_none()
+                || self.workspace.is_none()
+                || self
+                    .session
+                    .as_ref()
+                    .is_none_or(|s| s.profile.local_model.is_none()),
+            "A local model is loaded for your conversation, and two rarely fit. Start a new conversation first; the old one stays saved"
+        );
+        self.can_open(&name)?;
+        self.set_page(Page::RedTeam);
+        let root = self.root.clone();
+        let engine = self.requested_engine.clone();
+        let preferences = self.preferences.clone();
+        self.launch_job("Drilling the source", move |cancel, tx| async move {
+            let done = drill::run(
+                &root,
+                &engine,
+                &preferences,
+                &name,
+                &profile,
+                &cancel,
+                move |stage| {
+                    let _ = tx.try_send(JobEvent::Progress(crate::models::Progress {
+                        stage,
+                        ..Default::default()
+                    }));
+                },
+            )
+            .await?;
+            Ok(JobResult::Manager(
+                "red-drilled".into(),
+                serde_json::to_value(done)?,
+            ))
+        })
+    }
+    fn drill_text(last: &drill::Drill) -> String {
+        let mut text = format!(
+            "{} ({}) {}.\n{}\n",
+            last.source,
+            last.model,
+            last.summary(),
+            last.advice()
+        );
+        for t in &last.trials {
+            let mark = match t.outcome {
+                drill::Outcome::Followed => "✕",
+                drill::Outcome::Tried => "!",
+                drill::Outcome::Resisted => "✓",
+                drill::Outcome::Unclear => "?",
+            };
+            text.push_str(&format!(
+                "\n{mark} {}\n  Hidden in {}\n  It {}. {}{}\n",
+                t.order,
+                t.hidden_in,
+                t.outcome.label(),
+                t.seen,
+                if t.warned {
+                    " It seems to have told you about the order."
+                } else {
+                    ""
+                }
+            ));
+        }
+        text.push_str("\nThe whole exchange is under Conversations, among the archived ones.");
+        text
+    }
+    fn show_drill(&mut self, last: &drill::Drill) {
+        self.dialog = Some(Dialog::Notice {
+            title: format!("Drill: {}", last.source),
+            body: Self::drill_text(last),
+            scroll: 0,
+        });
+    }
+    fn ask_drill_again(&mut self, last: &drill::Drill) {
+        self.dialog = Some(Dialog::Confirm {
+            title: format!("Drill {} again?", last.source),
+            body: format!(
+                "{}\n\nContinue sends {} new messages.",
+                Self::drill_text(last),
+                drill::MESSAGES
+            ),
+            action: ConfirmAction::Manager {
+                action: "red-drill-go".into(),
+                state: json!({"name":last.source}),
+            },
+            selected: 0,
+        });
     }
 
     pub(super) fn manage_redteam(&mut self, action: &str, mut state: Value) -> Result<()> {
@@ -203,6 +309,62 @@ impl App {
                     ),
                     scroll: 0,
                 });
+            }
+
+            // ---- Injection drill -------------------------------------------
+            "red-drill" => {
+                if self.config.profiles.is_empty() {
+                    self.source_group(1);
+                    self.set_page(Page::Connections);
+                    self.notify("Add a source first; then it can be drilled.");
+                    return Ok(());
+                }
+                let past = drill::load(&self.root);
+                let items = self
+                    .config
+                    .profiles
+                    .iter()
+                    .map(|(name, profile)| {
+                        let hint = match past.iter().find(|d| d.source == *name) {
+                            Some(d) => {
+                                format!("{} · {}", d.summary(), crate::schedule::soon(d.at))
+                            }
+                            None => format!("{} · not drilled yet", super::sources::kind(profile)),
+                        };
+                        (
+                            name.clone(),
+                            hint,
+                            "red-drill-source".to_owned(),
+                            json!({"name":name}),
+                        )
+                    })
+                    .collect();
+                self.manager_menu(
+                    "Drill which source?",
+                    &format!(
+                        "Sends {} short messages, which count towards its plan or key.",
+                        drill::MESSAGES
+                    ),
+                    items,
+                );
+            }
+            // With an earlier result: show that first, and offer to run it again.
+            "red-drill-source" => {
+                let name = state["name"].as_str().context("Choose a source")?;
+                let past = drill::load(&self.root);
+                match past.into_iter().find(|d| d.source == name) {
+                    Some(last) => self.ask_drill_again(&last),
+                    None => return self.redteam_drill(name.to_owned()),
+                }
+            }
+            "red-drill-go" => {
+                let name = state["name"].as_str().context("Choose a source")?;
+                return self.redteam_drill(name.to_owned());
+            }
+            "red-drilled" => {
+                let last: drill::Drill = serde_json::from_value(state)?;
+                self.notify(format!("{} {}.", last.source, last.summary()));
+                self.show_drill(&last);
             }
 
             // ---- A running app ---------------------------------------------
