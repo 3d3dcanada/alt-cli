@@ -82,6 +82,10 @@ impl Store {
         rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
     }
 
+    pub(crate) fn connection(&self) -> &Connection {
+        &self.0
+    }
+
     pub fn create(&self, session: &Session) -> Result<()> {
         let tx = self.write()?;
         tx.execute("INSERT INTO sessions(id, engine_id, cwd, profile_name, profile) VALUES (?1,?2,?3,?4,?5)",

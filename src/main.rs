@@ -19,7 +19,7 @@ use std::{
 #[command(
     name = "alt",
     version,
-    about = "A terminal workspace for your local models"
+    about = "One terminal workspace for your subscriptions, API keys and local models"
 )]
 struct Args {
     #[arg(long, global = true)]
@@ -77,6 +77,8 @@ enum Action {
         #[command(subcommand)]
         command: Option<KeyAction>,
     },
+    /// Messages and reported cost per source over the last 7 days.
+    Usage,
     /// Create a fresh practice project with a failing seed, real checks and undo.
     Practice {
         /// Prepare a new test state using the exact selected profile, without copying weights or changing normal settings.
@@ -1337,6 +1339,13 @@ async fn run() -> Result<()> {
                     );
                 }
             }
+            return Ok(());
+        }
+        Action::Usage => {
+            println!(
+                "{}",
+                alt_cli::usage::table(&alt_cli::store::Store::open(&root)?.usage()?)
+            );
             return Ok(());
         }
         Action::Keys { command } => {

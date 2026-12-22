@@ -76,6 +76,23 @@ impl App {
         ) {
             return self.manage_chat(action, state);
         }
+        if action == "usage-open" {
+            let title = "Usage by source".to_owned();
+            if self.job.is_none() {
+                let root = self.root.clone();
+                return self.launch_io("Counting messages", move || {
+                    let usage = crate::store::Store::open(&root)?.usage()?;
+                    Ok(JobResult::Notice(title, crate::usage::table(&usage)))
+                });
+            }
+            // Something else is running; the last count is close enough.
+            self.dialog = Some(Dialog::Notice {
+                title,
+                body: crate::usage::table(&self.usage),
+                scroll: 0,
+            });
+            return Ok(());
+        }
         if action.starts_with("relay-") {
             return self.manage_relay(action, state);
         }

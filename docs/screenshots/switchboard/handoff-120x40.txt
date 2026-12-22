@@ -1,40 +1,40 @@
-  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source 377c11e modified  
+  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source 4abd05f modified  
   Workspace                                                                                  Connected · saved locally  
   ◇ greeter ━━━ ◆ Codex ━━━ ◆ Fixture Large ━━━ ◆ High effort ━━━ ◆ Manual mode                                         
     1 Home          │ ╭ Conversation · Codex ────────────────────────────────────────╮ ACTIVITY & CONTEXT               
-                    │ │ ↺ edit and resend                                            │ Context: 200000 tokens           
+                    │ │ 3. Check it                                                  │ Context: 200000 tokens           
   ▸ 2 Workspace     │ │                                                              │ configured                       
-                    │ │ ● CLAUDE AGENT                                               │ Project brief: 0 chars           
-    3 Models        │ │ Answer from default                                          ┃╭ Tools ────────────────────────╮ 
-                    │ │                                                              ┃│No tool actions yet.           │ 
-    4 Sources       │ │ Your message came alone. It works in three steps:            ┃│                               │ 
-                    │ │                                                              ┃│Commands, file changes, and    │ 
-    5 Conversations │ │ 1. Read note.txt                                             ┃│results will appear here.      │ 
-                    │ │ 2. Change it                                                 ┃│                               │ 
-    6 Settings      │ │ 3. Check it                                                  ┃│                               │ 
+                    │ │ ╭ python ─────────────────────────────────────────── ▪ copy  │ Project brief: 0 chars           
+    3 Models        │ │ │ print("hello")  # copy me                                  │╭ Tools ────────────────────────╮ 
+                    │ │ ╰─────────────────────────────────────────────────────────── ││No tool actions yet.           │ 
+    4 Sources       │ │                                                              ││                               │ 
+                    │ │ ● YOU                                                        ││Commands, file changes, and    │ 
+    5 Conversations │ │ Please edit the note                                         ││results will appear here.      │ 
+                    │ │ ↺ edit and resend                                            ││                               │ 
+    6 Settings      │ │                                                              ┃│                               │ 
+                    │ │ ● CLAUDE AGENT                                               ┃│                               │ 
+    7 Help          │ │ Permission: once.                                            ┃│                               │ 
+                    │ │ ▪ copy answer                                                ┃│                               │ 
+    8 Task progress │ │                                                              ┃│                               │ 
+                    │ │ ± 1 file +1 −1 · review all                                  ┃│                               │ 
+    9 Project files │ │   ~ note.txt  +1 −1                                          ┃│                               │ 
+                    │ │ ▷ run this project's checks                                  ┃│                               │ 
+    0 Terminal jobs │ │ ↶ undo this turn                                             ┃│                               │ 
                     │ │                                                              ┃│                               │ 
-    7 Help          │ │ ╭ python ─────────────────────────────────────────── ▪ copy  ┃│                               │ 
-                    │ │ │ print("hello")  # copy me                                  ┃│                               │ 
-    8 Task progress │ │ ╰─────────────────────────────────────────────────────────── ┃│                               │ 
+    · Context & mem │ │ ● YOU                                                        ┃│                               │ 
+                    │ │ Is this too much for one day?                                ┃│                               │ 
+    · Council       │ │ ↺ edit and resend                                            ┃│                               │ 
                     │ │                                                              ┃│                               │ 
-    9 Project files │ │ ● YOU                                                        ┃│                               │ 
-                    │ │ Please edit the note                                         ┃│                               │ 
-    0 Terminal jobs │ │ ↺ edit and resend                                            ┃│                               │ 
-                    │ │                                                              ┃│                               │ 
-    · Context & mem │ │ ● CLAUDE AGENT                                               ┃│                               │ 
-                    │ │ Permission: once.                                            ┃│                               │ 
-    · Council       │ │ ▪ copy answer                                                ┃│                               │ 
-                    │ │                                                              ┃│                               │ 
-                    │ │ ● NOTICE                                                     ┃╰───────────────────────────────╯ 
+    · Relay         │ │ ● NOTICE                                                     ┃╰───────────────────────────────╯ 
                     │ │ Continued from Claude Agent. Your next message carries this  ┃                                  
                     │ │ transcript.                                                  ┃  Evidence   Task                 
                     │ ╰──────────────────────────────────────────────────────────────╯                                  
                     │ ╭ Describe what you want · Enter sends ─────────────────────────────────────────────────────────╮ 
- ON THIS COMPUTER   │ │                                                                                               │ 
- 15.7 GiB RAM       │ │                                                                                               │ 
- 4 CPU threads      │ │                                                                                               │ 
+ YOUR PLAN          │ │                                                                                               │ 
+ 0 sent today       │ │                                                                                               │ 
+ 0 this week        │ │                                                                                               │ 
  Ctrl+P  Actions    │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
- F1      Help       │  Send   New   Reconnect   Allowance   Task progress   Starting tasks   Export                     
+ F1      Help       │  Send   New   Reconnect   Switch source   Task progress   Relay   Export                          
   Ready. Describe what you want to do.                                                                                  
   Enter Send   Alt+Enter / Ctrl+J New line   Esc Stop   Ctrl+T Activity   Ctrl+B Brief                                  
                                                                                                                         

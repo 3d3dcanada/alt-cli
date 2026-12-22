@@ -1146,6 +1146,31 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
             .style(style(MUTED())),
         inset(rows[3], 1, 0),
     );
+    let room = Rect::new(
+        rows[3].x + 1,
+        rows[3].y + 5,
+        rows[3].width.saturating_sub(2),
+        rows[3].height.saturating_sub(5),
+    );
+    if room.height >= 5 && app.relay_editor.text.is_empty() {
+        let mut lines = vec![line("Examples · click one to start with it", ACCENT())];
+        for (n, text) in [
+            "Find a bug in this project, fix it and add a check for it.",
+            "Add a small feature I describe, with its test.",
+            "Make the slowest part of this project faster, and show the numbers.",
+            "Rewrite the README so a newcomer can start in five minutes.",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            lines.push(line(fit(&format!("• {text}"), room.width as usize), TEXT()));
+            app.hits.push((
+                Rect::new(room.x, room.y + 1 + n as u16, room.width, 1),
+                Hit::Manage("relay-example".into(), json!({"text":text})),
+            ));
+        }
+        frame.render_widget(Paragraph::new(lines), room);
+    }
     let mut actions = vec![(
         "Start".to_owned(),
         Hit::Manage("relay-start".into(), json!({})),

@@ -220,6 +220,13 @@ def journey(columns, lines):
             assert note.read_text() == before, "a council member changed a file"
             modes = [m["params"]["modeId"] for m in trace(desk, "Antigravity") if m.get("method") == "session/set_mode"]
             assert set(modes) == {"plan"}, modes
+            # The week's use, per source, from the saved conversations.
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("usage by\r")
+            desk.wait("Usage by source")
+            desk.wait("USD")
+            desk.send("\r")
             desk.click("Continue with this")
             desk.wait("Continued from the council")
             desk.send("\x11")

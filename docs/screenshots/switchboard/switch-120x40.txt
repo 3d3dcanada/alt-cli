@@ -2,10 +2,10 @@
   Workspace                                                        Connected · saved locally ctx ▕█▎········▏ 24K/200K  
   ◇ greeter ━━━ ◆ Claude Agent ━━━ ◆ Fixture Large ━━━ ◆ High effort ━━━ ◆ Manual mode                                  
     1 Home          │ ╭ Conversation · Claude Agent ─────────────────────────────────╮ ACTIVITY & CONTEXT               
-                    │ │ ↺ edit and resend                                            │ Context: 24000 / 200000 tokens   
-  ▸ 2 Workspace     │ │ ▸ thinking · 4 words                                         │ Project brief: 0 chars           
-                    │ │                                                              │ Tool actions request approval    
-    3 Models        │ │ ● CLAUDE AGENT                                               ┃╭ Tools · Enter for evidence ───╮ 
+                    │ │ ● YOU                                                        │ Context: 24000 / 200000 tokens   
+  ▸ 2 Workspace     │ │ Please edit the note                                         │ Project brief: 0 chars           
+                    │ │ ↺ edit and resend                                            │ Tool actions request approval    
+    3 Models        │ │ ▸ thinking · 4 words                                         │╭ Tools · Enter for evidence ───╮ 
                   ╭ Switch source ───────────────────────────────────────────────────────────────────╮                │ 
     4 Sources     │ Your conversation continues with the source you pick.                            │                │ 
                   │                                                                                  │                │ 
@@ -14,7 +14,7 @@
     6 Settings    │ │› Antigravity                                                                 │ │                │ 
                   │ │  agent · your subscription                                                   │ │                │ 
     7 Help        │ │  Claude Agent  · now                                                         │ │                │ 
-                  │ │  agent · your subscription                                                   │ │                │ 
+                  │ │  plan limit reached, resets in 2 hours · agent · your subscription           │ │                │ 
     8 Task progres│ │  Codex                                                                       │ │                │ 
                   │ │  agent · your subscription                                                   │ │                │ 
     9 Project file│ │  Open the Switchboard…                                                       │ │                │ 
@@ -25,16 +25,16 @@
                   │ │                                                                              │ │                │ 
     · Council     │ │                                                                              │ │                │ 
                   │ │                                                                              │ │                │ 
-                  │ │                                                                              │ │────────────────╯ 
+    · Relay       │ │                                                                              │ │────────────────╯ 
                   │ │                                                                              │ │                  
                   │ ╰──────────────────────────────────────────────────────────────────────────────╯ │k                 
                   │  Choose   Cancel                                                                 │                  
                   ╰──────────────────────────────────────────────────────────────────────────────────╯────────────────╮ 
- ON THIS COMPUTER   │ │                                                                                               │ 
- 15.7 GiB RAM       │ │                                                                                               │ 
- 4 CPU threads      │ │                                                                                               │ 
+ YOUR PLAN          │ │                                                                                               │ 
+ 2 sent today       │ │                                                                                               │ 
+ plan limit reached │ │                                                                                               │ 
  Ctrl+P  Actions    │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
- F1      Help       │  Send   New   Reconnect   Allowance   Task progress   Starting tasks   Export                     
-  Response ready. 1 tool action(s) observed; review their results.                                                      
+ F1      Help       │  Send   New   Reconnect   Switch source   Task progress   Relay   Export                          
+  Your message is back in the composer. Pick another source, or wait.                                                   
   Enter Send   Alt+Enter / Ctrl+J New line   Esc Stop   Ctrl+T Activity   Ctrl+B Brief                                  
                                                                                                                         

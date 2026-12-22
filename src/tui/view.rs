@@ -865,18 +865,68 @@ fn nav(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     if inner.height > 22 {
         let start = inner.bottom().saturating_sub(5);
-        paragraph(
-            frame,
-            Rect::new(inner.x, start, inner.width, 5),
-            vec![
-                line("ON THIS COMPUTER", MUTED()),
-                line(format!("{} RAM", human_bytes(app.hardware.ram)), TEXT()),
-                line(format!("{} CPU threads", app.hardware.threads), TEXT()),
-                line("Ctrl+P  Actions", MUTED()),
-                line("F1      Help", MUTED()),
-            ],
-        );
+        let rect = Rect::new(inner.x, start, inner.width, 5);
+        let mut rows = source_facts(app, inner.width as usize);
+        rows.extend([
+            line("Ctrl+P  Actions", MUTED()),
+            line("F1      Help", MUTED()),
+        ]);
+        paragraph(frame, rect, rows);
+        app.hits.push((
+            Rect::new(rect.x, rect.y, rect.width, 3),
+            Hit::Manage("usage-open".into(), serde_json::json!({})),
+        ));
     }
+}
+
+/// Three lines about the source in use: a computer's memory matters to a local
+/// model, a plan's use to a subscription, the bill to an API key.
+fn source_facts(app: &App, width: usize) -> Vec<Line<'static>> {
+    let name = app.active_name();
+    let profile = app
+        .session
+        .as_ref()
+        .map(|s| &s.profile)
+        .or_else(|| app.current_profile().map(|(_, p)| p));
+    let (Some(name), Some(profile)) = (name, profile) else {
+        return vec![
+            line("NO SOURCE YET", MUTED()),
+            line("4 Sources adds one", TEXT()),
+            line("", TEXT()),
+        ];
+    };
+    let usage = app.usage.get(&name).cloned().unwrap_or_default();
+    let today = format!("{} sent today", usage.today());
+    let fit = |t: String| board::fit(&t, width);
+    if super::sources::here(profile) {
+        return vec![
+            line("ON THIS COMPUTER", MUTED()),
+            line(
+                fit(format!(
+                    "{} RAM · {} CPU",
+                    human_bytes(app.hardware.ram),
+                    app.hardware.threads
+                )),
+                TEXT(),
+            ),
+            line(fit(today), TEXT()),
+        ];
+    }
+    let title =
+        if profile.provider == crate::config::Provider::Agent && profile.api_key_env.is_none() {
+            "YOUR PLAN"
+        } else {
+            "YOUR API KEY"
+        };
+    let last = match app.limits.get(&name) {
+        Some(limit) => line(fit(limit.label().into()), WARN()),
+        None if !usage.currency.is_empty() => line(
+            fit(format!("{:.2} {} today", usage.cost_today, usage.currency)),
+            TEXT(),
+        ),
+        None => line(fit(format!("{} this week", usage.week())), TEXT()),
+    };
+    vec![line(title, MUTED()), line(fit(today), TEXT()), last]
 }
 
 fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1061,13 +1111,27 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
     let choices = if app.busy || app.connecting {
         vec![("Stop", "stop"), ("Brief", "brief"), ("Export", "export")]
     } else {
+        // A vendor's agent has its own limits; Alt's allowance is not among them.
+        let agent = app.agent_session()
+            || app.session.is_none()
+                && app
+                    .current_profile()
+                    .is_some_and(|(_, p)| p.provider == crate::config::Provider::Agent);
         vec![
             ("Send", "send"),
             ("New", "new"),
             ("Reconnect", "reconnect"),
-            ("Allowance", "allowance"),
+            if agent {
+                ("Switch source", "switch-source")
+            } else {
+                ("Allowance", "allowance")
+            },
             ("Task progress", "task"),
-            ("Starting tasks", "templates"),
+            if agent {
+                ("Relay", "relay")
+            } else {
+                ("Starting tasks", "templates")
+            },
             ("Export", "export"),
         ]
     };

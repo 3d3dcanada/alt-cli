@@ -520,6 +520,7 @@ impl App {
             }
             "council" => self.set_page(Page::Council),
             "relay" => self.set_page(Page::Relay),
+            "switch-source" => self.source_switcher()?,
             "palette" => {
                 self.dialog = Some(Dialog::Palette {
                     query: Editor::default(),
@@ -789,6 +790,7 @@ impl App {
                 self.set_page(Page::Council);
                 return Ok(());
             }
+            28 => return self.manager_action("usage-open", serde_json::json!({})),
             27 => {
                 self.set_page(Page::Relay);
                 return Ok(());

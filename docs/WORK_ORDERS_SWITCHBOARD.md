@@ -15,6 +15,7 @@ interface that works with any subscription and any API. Built on
 | S07 | Undo for every source | `turns.rs`, `tui/turns.rs` |
 | S08 | Continue elsewhere when a plan or key runs out | `limits.rs`, `tui/limit.rs` |
 | S09 | Relay: plan, build and review by different sources | `tui/relay.rs` |
+| S10 | Interface that fits the source in use; usage per source | `usage.rs`, `tui/view.rs` |
 
 ## How it was checked
 

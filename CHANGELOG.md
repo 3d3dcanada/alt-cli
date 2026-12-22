@@ -20,6 +20,10 @@
 - **When a plan or key runs out**, your message goes back to the composer and Alt offers
   your other sources, says when the limit resets if the vendor does, and marks that source
   until it answers again. It never switches or sends by itself.
+- **Usage by source** (`Ctrl+P`, `/usage`, `alt usage`): messages per day and the cost each
+  source reported, over seven days.
+- The sidebar and buttons follow the source in use: a plan's or key's use today, or this
+  computer's memory for a local model.
 - **Home** starts with a message box; typing anywhere on it begins a message.
 - Approvals show the change first, in colour, and offer an agent's own "always".
 - Fixed: several workspaces writing at once could fail with "database is locked".

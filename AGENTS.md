@@ -1,7 +1,8 @@
 # Working on Alt
 
-Alt is a Rust terminal workspace for people using small local models, including
-people unfamiliar with programming. Keep the first-run UI useful without a
+Alt is a Rust terminal workspace for every model a person can use: their
+subscriptions, their API keys and small local models. It is also for people
+unfamiliar with programming. Keep the first-run UI useful without a
 configuration file. Prefer labelled choices and recoverable errors over requiring
 shell commands or TOML edits. Never lose an unsent message after a connection error.
 

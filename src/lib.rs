@@ -22,6 +22,7 @@ pub mod store;
 pub mod toolbox;
 pub mod tui;
 pub mod turns;
+pub mod usage;
 pub mod verification;
 pub const BUILD_INFO: &str = include_str!(concat!(env!("OUT_DIR"), "/build-info.json"));
 pub const BUILD_LABEL: &str = env!("ALT_BUILD_LABEL");

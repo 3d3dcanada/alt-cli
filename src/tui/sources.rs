@@ -45,6 +45,14 @@ pub struct Source {
     pub group: usize,
 }
 
+/// Runs on this machine, so its memory and processor matter.
+pub fn here(profile: &Profile) -> bool {
+    matches!(
+        kind(profile),
+        "model file on this computer" | "Ollama" | "local server"
+    )
+}
+
 /// What a connection is, in the user's words.
 pub fn kind(profile: &Profile) -> &'static str {
     if profile.local_model.is_some() {
@@ -95,12 +103,20 @@ impl App {
                 state: match (&live, missing) {
                     (Some(live), _) if live == name => "live in this conversation".into(),
                     (_, Some(key)) => format!("needs {key}"),
+                    _ if self.limits.contains_key(name) => {
+                        let limit = &self.limits[name];
+                        match &limit.resets {
+                            Some(when) => format!("{} · {when}", limit.label()),
+                            None => limit.label().into(),
+                        }
+                    }
                     _ if chosen => "next conversation uses this".into(),
                     _ => "saved".into(),
                 },
                 light: match (&live, missing) {
                     (Some(live), _) if live == name => Light::Live,
                     (_, Some(_)) => Light::Needs,
+                    _ if self.limits.contains_key(name) => Light::Needs,
                     _ => Light::Ready,
                 },
                 group: 0,
@@ -945,6 +961,7 @@ const ALT_COMMANDS: &[(&str, &str)] = &[
     ("/mode", "Change what it may do without asking"),
     ("/council", "Ask several sources the same question"),
     ("/relay", "One source plans, one builds, one reviews"),
+    ("/usage", "Messages and cost per source this week"),
     ("/new", "Start a new conversation"),
     ("/files", "Browse project files"),
 ];
@@ -1027,6 +1044,7 @@ impl App {
                 "/mode" => self.control_menu(ControlKind::Mode),
                 "/council" => self.action("council"),
                 "/relay" => self.manager_action("relay-open", json!({})),
+                "/usage" => self.manager_action("usage-open", json!({})),
                 "/new" => self.new_conversation(),
                 _ => {
                     self.set_page(Page::Files);

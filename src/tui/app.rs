@@ -320,6 +320,7 @@ pub enum Dialog {
     },
 }
 
+type UsageBySource = std::collections::BTreeMap<String, crate::usage::Usage>;
 pub enum JobResult {
     Practice(crate::practice::Practice),
     Resume(Session),
@@ -327,7 +328,7 @@ pub enum JobResult {
     Brief(String),
     Dialog(Dialog),
     Context(String),
-    Sessions(String, bool, Vec<SessionSummary>),
+    Sessions(String, bool, Vec<SessionSummary>, UsageBySource),
     Jobs(Vec<crate::jobs::Record>),
     Saved(String),
     Manager(String, Value),
@@ -411,6 +412,7 @@ pub struct App {
     pub pending_terminal: Option<TerminalVisit>,
     pub council: super::council::Council,
     pub council_editor: Editor,
+    pub usage: UsageBySource,
     pub relay: super::relay::Relay,
     pub relay_editor: Editor,
     /// Text for the terminal's clipboard, sent after the next frame.
@@ -571,6 +573,7 @@ impl App {
             pending_terminal: None,
             council: Default::default(),
             council_editor: Editor::default(),
+            usage: Default::default(),
             relay: super::relay::Relay {
                 focus: 3,
                 ..Default::default()
@@ -669,7 +672,7 @@ impl App {
     pub fn settings_tab_indexes(tab: usize) -> &'static [usize] {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
-            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27],
+            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27, 28],
             &[8, 17, 12],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
@@ -846,6 +849,10 @@ impl App {
                 "Run a relay".into(),
                 "One source plans, one builds, one reviews.".into(),
             ),
+            (
+                "Usage by source".into(),
+                "Messages and reported cost over the last 7 days.".into(),
+            ),
         ]
     }
 
@@ -873,6 +880,14 @@ impl App {
                 "Move this conversation to another subscription, API or model".into(),
                 MenuAction::Manager {
                     action: "source-switch".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Usage by source".into(),
+                "Messages and reported cost over the last 7 days".into(),
+                MenuAction::Manager {
+                    action: "usage-open".into(),
                     state: serde_json::json!({}),
                 },
             ),
@@ -1127,6 +1142,8 @@ impl App {
                 let hay = format!("{} {}", item.0, item.1).to_lowercase();
                 let score = if query.is_empty() {
                     1
+                } else if hay.starts_with(&query) {
+                    4
                 } else if hay.contains(&query) {
                     3
                 } else {
@@ -1287,8 +1304,9 @@ impl App {
         let query = self.session_search.text.clone();
         let archived = self.archived;
         self.launch_io("Reading saved conversations", move || {
-            let rows = Store::open(&root)?.summaries(&query, archived)?;
-            Ok(JobResult::Sessions(query, archived, rows))
+            let store = Store::open(&root)?;
+            let rows = store.summaries(&query, archived)?;
+            Ok(JobResult::Sessions(query, archived, rows, store.usage()?))
         })?;
         if let Some(job) = &mut self.job {
             job.replaceable = true;
@@ -2027,7 +2045,8 @@ impl App {
                             self.notify("Background operation completed. Your open form was preserved; reopen the result when ready.");
                         }
                     }
-                    Ok(JobResult::Sessions(query, archived, rows)) => {
+                    Ok(JobResult::Sessions(query, archived, rows, usage)) => {
+                        self.usage = usage;
                         if self.session_search.text == query && self.archived == archived {
                             self.sessions = rows;
                             self.session_selected = self

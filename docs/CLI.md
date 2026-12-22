@@ -37,6 +37,7 @@ alt agents                                  # what is available, and how it woul
 alt agents install antigravity-acp          # only builds with a published checksum
 alt agents use claude-acp                   # save it as a source
 alt agents add my-agent 'my-agent --acp'    # any Agent Client Protocol program
+alt usage                                   # messages and reported cost per source, 7 days
 alt agents refresh                          # fetch the public registry again
 alt keys                                    # saved names, never values
 alt keys set NVIDIA_API_KEY < key.txt       # or type it at the hidden prompt

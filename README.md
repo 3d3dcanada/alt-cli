@@ -9,7 +9,8 @@ Alt runs a full coding workspace (files, real terminal, checks, undo) around any
 model you bring: a Claude, ChatGPT, Antigravity or Copilot plan through that
 company's own agent; an API such as NVIDIA NIM, Claude or OpenRouter; or a GGUF
 file, Ollama, LM Studio, llama.cpp or vLLM. Click to switch between them in the
-middle of a conversation, or ask several at once. Uncensored, abliterated and standard checkpoints
+middle of a conversation, ask several at once, or let one plan, another build
+and a third review. Uncensored, abliterated and standard checkpoints
 are all first-class. Alt never swaps your model behind your back, and it shows
 what actually changed instead of trusting the model's word.
 

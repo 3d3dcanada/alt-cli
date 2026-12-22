@@ -80,6 +80,13 @@ unanswered message returns to the composer and Alt lists your other sources. Pic
 the conversation continues there. Alt never switches or sends on its own. It recognises
 the usual wordings; a notice it does not recognise shows as an ordinary error or answer.
 
+## Usage
+
+**Ctrl+P → Usage by source**, `/usage`, a click on the sidebar's lower corner, or
+`alt usage`. Alt counts the messages it sent to each source over seven days, council and
+relay included, and adds the cost the source reported. On a subscription that cost is
+usually an estimate, not a charge, and use outside Alt is not included.
+
 ## Relay
 
 **Ctrl+P → Relay**, `/relay`, or Relay in the page list. Say what you want, choose who

@@ -119,6 +119,15 @@ impl App {
         match action {
             "relay-open" => self.set_page(Page::Relay),
             "relay-focus" => self.relay.focus = 3,
+            "relay-example" => {
+                ensure!(
+                    self.relay_editor.text.trim().is_empty(),
+                    "Your request is still in the box; clear it first"
+                );
+                self.relay_editor
+                    .replace(state["text"].as_str().unwrap_or_default());
+                self.relay.focus = 3;
+            }
             "relay-pick" => {
                 let step = state["step"].as_u64().unwrap_or(0) as usize;
                 self.relay.focus = step;
