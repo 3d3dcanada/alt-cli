@@ -988,6 +988,22 @@ impl App {
                 },
             ),
             (
+                "Tools for every source…".into(),
+                "Connect a browser, documentation, GitHub or any MCP server once".into(),
+                MenuAction::Manager {
+                    action: "extensions".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Attach the picture you copied".into(),
+                "Ctrl+V does it too; or drop a picture file on this window, or type @".into(),
+                MenuAction::Manager {
+                    action: "picture-paste".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
                 "Red team: let models hunt…".into(),
                 "One looks for holes, another tries to prove each one wrong".into(),
                 MenuAction::Manager {
@@ -1771,10 +1787,11 @@ impl App {
         if self.composer.text.trim().is_empty() {
             return Ok(());
         }
-        ensure!(
-            !self.busy && !self.connecting,
-            "A task is already running. Stop it or wait before sending another message"
-        );
+        // Say what is wrong with a picture while the message is still here.
+        crate::pictures::load(&self.composer.text, &self.preferences.project)?;
+        if self.busy || self.connecting {
+            return self.wait_in_line();
+        }
         if self.current_profile().is_none() && self.session.is_none() {
             self.source_group(1);
             self.set_page(Page::Connections);
@@ -1802,6 +1819,24 @@ impl App {
         let text = self.composer.text.clone();
         self.composer.clear();
         self.send_text(text)
+    }
+
+    /// Keep a message until the source is done with the one before it.
+    fn wait_in_line(&mut self) -> Result<()> {
+        ensure!(
+            !self.relay_working(),
+            "{} is at work and writes its own messages. Yours is kept; send it when it is done",
+            self.relay.kind.name()
+        );
+        let text = std::mem::take(&mut self.composer.text);
+        self.composer.clear();
+        match &mut self.pending_prompt {
+            Some(waiting) => waiting.push_str(&format!("\n\n{text}")),
+            None => self.pending_prompt = Some(text),
+        }
+        self.chat_scroll = 0;
+        self.notify("It goes out as soon as this answer is done. Esc stops the answer and gives you the message back.");
+        Ok(())
     }
 
     fn send_text(&mut self, text: String) -> Result<()> {
@@ -1946,13 +1981,30 @@ impl App {
                 } else if self.limit.is_none() {
                     self.relay_done()?;
                 }
+                // After a stop, a limit or a cut-off the user decides what is next.
+                if reason == "cancelled" || self.limit.is_some() || self.cutoff_pending {
+                    self.restore_pending();
+                }
                 if self.cutoff_pending && reason != "cancelled" {
                     self.cutoff_pending = false;
                     self.add_message("Notice", "The model used its whole output allowance on thinking and gave no answer or tool call. Those tokens stay charged. Choose a recovery; nothing is resent automatically.");
                     self.cutoff_recovery()?;
                 }
+                if !self.relay_working()
+                    && let Some(next) = self.pending_prompt.take()
+                {
+                    self.send_text(next)?;
+                }
             }
             workspace::Update::Error(error) => {
+                let pictured = self.busy
+                    && self
+                        .messages
+                        .iter()
+                        .rfind(|m| m.role == "You")
+                        .is_some_and(|m| {
+                            !crate::pictures::named(&m.text, &self.preferences.project).is_empty()
+                        });
                 let limit = crate::limits::in_error(&error);
                 if limit.is_none() {
                     self.return_unanswered();
@@ -1965,6 +2017,9 @@ impl App {
                 self.permissions.clear();
                 self.restore_pending();
                 self.add_message("Notice", &error);
+                if pictured && limit.is_none() {
+                    self.add_message("Notice", "Your message has a picture. Not every model can see: if that is the reason, take the picture out or choose another source.");
+                }
                 match limit {
                     Some(limit) => self.stopped_by_limit(limit),
                     None => self.error(error),
@@ -3543,7 +3598,7 @@ pub async fn run(
             use std::io::Write;
             // OSC 52: the terminal owns the clipboard, so this works over SSH too.
             let mut out = std::io::stdout();
-            write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+            write!(out, "\x1b]52;c;{}\x07", crate::pictures::base64(text.as_bytes()))?;
             out.flush()?;
         }
         if let Some(visit) = app.pending_terminal.take() {
@@ -3603,24 +3658,6 @@ pub async fn run(
     crate::jobs::stop_owned(&app.root).await?;
     hardware.abort();
     ended.and(saved)
-}
-
-fn base64(bytes: &[u8]) -> String {
-    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let n = u32::from(chunk[0]) << 16
-            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
-            | u32::from(*chunk.get(2).unwrap_or(&0));
-        for i in 0..4 {
-            out.push(if i <= chunk.len() {
-                SET[(n >> (18 - 6 * i) & 63) as usize] as char
-            } else {
-                '='
-            });
-        }
-    }
-    out
 }
 
 /// Leave Alt's screen, run the vendor's own sign-in with the real terminal, and

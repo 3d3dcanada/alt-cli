@@ -261,6 +261,55 @@ mod tests {
         assert!(app.pending_prompt.is_none());
     }
 
+    #[tokio::test]
+    async fn a_message_written_while_a_source_works_waits_its_turn() {
+        let (mut app, ..) = app();
+        let ended =
+            |reason: &str| crate::workspace::Update::Done(serde_json::json!({"stopReason":reason}));
+        app.connected = true;
+        app.busy = true;
+        app.composer.replace("then run the checks");
+        app.send_prompt().unwrap();
+        app.composer.replace("and tell me");
+        app.send_prompt().unwrap();
+        assert_eq!(
+            app.pending_prompt.as_deref(),
+            Some("then run the checks\n\nand tell me")
+        );
+        assert!(app.composer.text.is_empty() && app.messages.is_empty());
+        // It is on disk like any unsent text.
+        app.save_draft().unwrap();
+        // A stopped answer hands it back instead of sending it.
+        app.workspace_update(ended("cancelled")).unwrap();
+        assert_eq!(app.composer.text, "then run the checks\n\nand tell me");
+        assert!(app.pending_prompt.is_none());
+        // Taking it back does too, above what was typed since.
+        app.busy = true;
+        app.send_prompt().unwrap();
+        app.composer.replace("new thought");
+        app.manager_action("unqueue", serde_json::json!({}))
+            .unwrap();
+        assert_eq!(
+            app.composer.text,
+            "then run the checks\n\nand tell me\n\nnew thought"
+        );
+        // A finished answer sends it; here no source is there to take it, so it
+        // is back in the box rather than gone.
+        app.send_prompt().unwrap();
+        assert!(app.workspace_update(ended("end_turn")).is_err());
+        assert!(app.composer.text.starts_with("then run the checks"));
+        assert!(app.pending_prompt.is_none());
+        // A relay writes its own messages.
+        app.busy = false;
+        let project = app.preferences.project.clone();
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::write(project.join("big.png"), vec![0; crate::pictures::LIMIT + 1]).unwrap();
+        app.composer.replace("look at @big.png");
+        let error = app.send_prompt().unwrap_err().to_string();
+        assert!(error.contains("too big"), "{error}");
+        assert_eq!(app.composer.text, "look at @big.png");
+    }
+
     #[test]
     fn an_unsent_message_survives_the_end_of_alt() {
         let (mut app, data, project) = app();

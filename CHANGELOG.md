@@ -17,6 +17,12 @@
 - **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
   text and settings that start programs; check a running web app you own; run installed
   scanners; keep every finding in one list with reports and repeats on a schedule.
+- **Messages wait their turn.** Send the next one while a source works; it goes out when the
+  answer is done, and comes back to you if you stop it.
+- **Pictures.** Drop one on the window, press Ctrl+V or write `@shot.png`. It reaches
+  subscriptions, API models and local vision models alike.
+- **Tools for every source.** Connect a browser, documentation, GitHub or any MCP server once;
+  subscriptions now get the tools you ticked too, in Full access and without seeing the key.
 - **Let models hunt**: one source looks for security mistakes, a second tries to prove each one
   wrong, a third may fix what is left. Claims stay claims until you decide; a single source can
   also hunt on a schedule.

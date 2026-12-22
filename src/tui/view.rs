@@ -1194,14 +1194,14 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(activity) = activity {
         activity_column(frame, app, activity);
     }
-    let composer_block = block(
-        if app.busy {
-            " Next message · send after this task finishes "
-        } else {
-            " Describe what you want · Enter sends "
-        },
-        !app.tools_focus && !app.nav_focus,
-    );
+    let pictures = crate::pictures::named(&app.composer.text, &app.preferences.project).len();
+    let title = match (pictures, app.busy || app.connecting) {
+        (0, true) => " Next message · Enter puts it in line ".into(),
+        (0, false) => " Describe what you want · Enter sends ".into(),
+        (1, _) => " One picture goes along · Enter sends ".into(),
+        (n, _) => format!(" {n} pictures go along · Enter sends "),
+    };
+    let composer_block = block(title, !app.tools_focus && !app.nav_focus);
     frame.render_widget(composer_block, rows[1]);
     let input = inset(rows[1], 1, 1);
     editor(
@@ -1213,7 +1213,12 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     app.hits.push((rows[1], Hit::Composer));
     let choices = if app.busy || app.connecting {
-        vec![("Stop", "stop"), ("Brief", "brief"), ("Export", "export")]
+        vec![
+            ("Stop", "stop"),
+            ("Send next", "send"),
+            ("Brief", "brief"),
+            ("Export", "export"),
+        ]
     } else {
         // A vendor's agent has its own limits; Alt's allowance is not among them.
         let agent = app.agent_session()
@@ -1661,7 +1666,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("FIND YOUR WAY", ACCENT()),
         line(
-            "Click anything, or press Alt+1…9 and Alt+0 for pages. On Home, just type. In a message, / lists commands and @ picks a file. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
+            "Click anything, or press Alt+1…9 and Alt+0 for pages. On Home, just type. In a message, / lists commands and @ picks a file; drop a picture on the window, or press Ctrl+V for one you copied, to show it. A message sent while a source works waits its turn. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
             TEXT(),
         ),
         line("", TEXT()),

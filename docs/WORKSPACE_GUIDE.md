@@ -180,7 +180,7 @@ real evidence record, reproduction input, proposed fix and linked retests. Setti
 can inspect, retest and export them as JSON, Markdown or SARIF. A retest records a
 new execution using the original workflow inputs; it does not rewrite old evidence.
 
-**External MCP connections** supports stdio commands and Streamable HTTP with
+**Tools for every source (MCP)** supports stdio commands and Streamable HTTP with
 JSON/SSE responses and session IDs. Add a connection, probe it, and select the
 small tool inventory to expose. Credentials are environment references. Stdio
 inherits your launch environment; remote bearer tokens stay on the configured

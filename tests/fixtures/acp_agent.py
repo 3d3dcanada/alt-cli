@@ -13,6 +13,7 @@ State lives in $ALT_AGENT_HOME; every received message is appended to its trace.
 import json
 import os
 import re
+import subprocess
 import sys
 import threading
 import time
@@ -84,6 +85,25 @@ def turn(key, session, parts, state):
         say("Working on something long")
         cancelled.wait(30)
         return send({"id": key, "result": {"stopReason": "cancelled" if cancelled.is_set() else "end_turn"}})
+    if "use the tool" in text:
+        # Start the first server Alt offered, as a vendor's agent would.
+        if not state["servers"]:
+            say("I have no such tool.")
+            return send({"id": key, "result": {"stopReason": "end_turn"}})
+        server = state["servers"][0]
+        child = subprocess.Popen([server["command"], *server["args"]], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        def call(method, params):
+            child.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n")
+            child.stdin.flush()
+            return json.loads(child.stdout.readline())
+        call("initialize", {})
+        tools = call("tools/list", {})["result"]["tools"]
+        (home / "tools.json").write_text(json.dumps(tools))
+        said = call("tools/call", {"name": tools[0]["name"], "arguments": {}})["result"]["content"][0]["text"]
+        child.stdin.close()
+        child.wait()
+        say(f"The tool says: {said}")
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
     if "expired" in text:
         signed_in.unlink(missing_ok=True)
         return send({"id": key, "error": {"code": -32000, "message": "Authentication required"}})
@@ -174,14 +194,15 @@ for line in sys.stdin:
         send({"id": key, "result": {
             "protocolVersion": 1,
             "agentInfo": {"name": "fixture", "title": "Fixture Agent", "version": "1"},
-            "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}},
+            "agentCapabilities": {"loadSession": True, "promptCapabilities": {"image": not (home / "blind").exists()},
+                                  "sessionCapabilities": {"resume": {}}},
             "authMethods": [{"id": "login", "name": "Log in with Fixture", "description": "Opens the fixture sign-in",
                              "type": "terminal", "args": ["--login"]}]}})
     elif method in ("session/new", "session/resume") and not signed_in.exists():
         send({"id": key, "error": {"code": -32000, "message": "Authentication required"}})
     elif method == "session/new":
         session = f"fixture-{os.getpid()}-{len(sessions)}"
-        sessions[session] = {"model": "default", "effort": "high", "mode": "auto", "cwd": params["cwd"]}
+        sessions[session] = {"model": "default", "effort": "high", "mode": "auto", "cwd": params["cwd"], "servers": params["mcpServers"]}
         send({"id": key, "result": opened(session, sessions[session])})
         update(session, {"sessionUpdate": "available_commands_update", "availableCommands": [
             {"name": "review", "description": "Review the current changes"}]})
@@ -189,7 +210,7 @@ for line in sys.stdin:
         if (home / "forget-sessions").exists():
             send({"id": key, "error": {"code": -32002, "message": "Resource not found"}})
             continue
-        sessions[session] = {"model": "small", "effort": "high", "mode": "auto", "cwd": params["cwd"]}
+        sessions[session] = {"model": "small", "effort": "high", "mode": "auto", "cwd": params["cwd"], "servers": params["mcpServers"]}
         send({"id": key, "result": opened(session, sessions[session])})
     elif method == "session/set_mode":
         sessions[session]["mode"] = params["modeId"]
@@ -199,7 +220,7 @@ for line in sys.stdin:
         send({"id": key, "result": {"configOptions": config(sessions[session])}})
     elif method == "session/prompt":
         cancelled.clear()
-        parts = [p.get("text", "") for p in params["prompt"]]
+        parts = [p["text"] for p in params["prompt"] if p["type"] == "text"]
         threading.Thread(target=turn, args=(key, session, parts, sessions[session]), daemon=True).start()
     elif method == "session/cancel":
         cancelled.set()

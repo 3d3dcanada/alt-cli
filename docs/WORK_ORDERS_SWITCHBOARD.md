@@ -21,6 +21,7 @@ interface that works with any subscription and any API. Built on
 | S13 | Injection drill: does a source follow orders hidden in files | `redteam/drill.rs`, [Red team](RED_TEAM.md#drill-a-source) |
 | S14 | Hunt: look, challenge and fix across sources; also on a schedule | `redteam/claims.rs`, `tui/relay.rs`, [Red team](RED_TEAM.md#let-models-hunt) |
 | S15 | Defects found by three independent reviews | `tui/draft.rs`, `workspace.rs`, `turns.rs`, `project.rs`, `config.rs`, `inference.rs`; [changelog](../CHANGELOG.md) |
+| S16 | Messages that wait their turn, pictures, MCP tools for subscriptions too | `pictures.rs`, `extensions.rs`, `tui/draft.rs`, [Sources](SOURCES.md#messages-pictures-and-tools) |
 
 ## How it was checked
 

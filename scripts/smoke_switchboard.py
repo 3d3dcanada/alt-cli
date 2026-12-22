@@ -20,8 +20,14 @@ def trace(desk, name):
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
 
 
+def pictured(desk, name):
+    """The parts of the last message that had a picture."""
+    sent = [t["params"]["prompt"] for t in trace(desk, name) if t.get("method") == "session/prompt"]
+    return [p for p in sent if any(x["type"] == "image" for x in p)][-1]
+
+
 def prompts(desk, name):
-    return ["\n".join(p["text"] for p in m["params"]["prompt"]) for m in trace(desk, name) if m.get("method") == "session/prompt"]
+    return ["\n".join(p.get("text", "") for p in m["params"]["prompt"]) for m in trace(desk, name) if m.get("method") == "session/prompt"]
 
 
 def journey(columns, lines):
@@ -61,6 +67,34 @@ def journey(columns, lines):
             desk.wait("Response ready")
             desk.wheel_to("Answer from small")
             assert 'model = "small"' in (desk.state / "config.toml").read_text(), "the choice was not remembered"
+
+            # A message sent while a source works waits its turn, and can be taken back.
+            before = len(prompts(desk, "Claude Agent"))
+            desk.send("something slow\r")
+            desk.wait("Next message")
+            desk.send("and then this\r")
+            desk.wait("next in line · and then this")
+            desk.click("next in line")
+            desk.wait("back in the box")
+            desk.pump(0.3)
+            assert "next in line" not in desk.text
+            desk.send(" please\r")
+            desk.wait("next in line · and then this please")
+            assert len(prompts(desk, "Claude Agent")) == before + 1, "it did not wait"
+            desk.send("\x1b")
+            desk.wait("Task stopped")
+            assert len(prompts(desk, "Claude Agent")) == before + 1, "a stop sent the next message"
+            # A picture dropped on the window goes along as a picture.
+            picture = desk.project / "a shot.png"
+            picture.write_bytes(b"\x89PNG\r\n\x1a\nfixture")
+            desk.send(f"\x1b[200~'{picture}'\x1b[201~")
+            desk.wait("One picture goes along")
+            desk.send("\r")
+            desk.wait("Response ready")
+            [shown, said] = pictured(desk, "Claude Agent")
+            assert base64.b64decode(shown["data"]) == picture.read_bytes() and shown["mimeType"] == "image/png", shown
+            assert said["text"].startswith("and then this please"), said
+            picture.unlink()
 
             # Reject, then allow, by mouse.
             note = desk.project / "note.txt"
@@ -236,6 +270,51 @@ def journey(columns, lines):
     print(f"PASS: {columns}x{lines} sign-in, copy, model switch, approvals, handoff, commands, key privacy, undo, limits, relay and council")
 
 
+def tools():
+    """A tool connected once reaches a subscription: only what was ticked, only with Full access."""
+    import subprocess
+    from capture_switchboard import binary, repo
+    with tempfile.TemporaryDirectory(prefix="alt-tools-") as root:
+        desk = Desk(root, 80, 24)
+        try:
+            server = Path(root) / "server.json"
+            server.write_text(json.dumps({"name": "bench", "enabled": False, "selected_tools": [], "transport": {
+                "type": "stdio", "command": "python3", "args": [str(repo / "tests/fixtures/mcp_server.py")], "env_names": ["TOOL_KEY"]}}))
+            run = lambda *a, **k: subprocess.run([str(binary), "--data-dir", str(desk.state), "--access", "trusted", *a],
+                                                 capture_output=True, text=True, **k)
+            assert run("extensions", "add", str(server)).returncode == 0
+            refused = run("extensions", "check", "bench")
+            assert refused.returncode != 0 and "TOOL_KEY" in refused.stderr, refused
+            assert run("keys", "set", "TOOL_KEY", input="tool-secret").returncode == 0
+            done = run("extensions", "check", "bench")
+            assert done.returncode == 0, done.stderr
+            assert run("extensions", "select", "bench", "counter").returncode == 0
+
+            desk.wait("Home")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("tools for every\r")
+            desk.wait("Add a tool")
+            desk.wait("bench")
+            desk.click("Add a tool")
+            desk.wait("A web browser (Playwright)")
+            desk.send("\x1b")
+            desk.pump(0.3)
+            desk.send("\x1b2use the tool\r")
+            desk.wait("I have no such tool.", 30)
+
+            # Full access is what these programs run with.
+            assert run("--profile", "Claude Agent", "run", "--allow-tools", "use the tool").stdout.count("The tool says: 1") == 1
+            [offered] = [t["params"]["mcpServers"] for t in trace(desk, "Claude Agent")
+                         if t.get("method") == "session/new" and t["params"]["mcpServers"]]
+            assert [s["name"] for s in offered] == ["bench"] and "tool-secret" not in json.dumps(offered), offered
+            [tool] = json.loads((desk.homes["Claude Agent"] / "tools.json").read_text())
+            assert tool["name"] == "counter" and "annotations" not in tool, "Alt changed how a tool describes itself"
+        finally:
+            desk.close()
+    print("PASS: a tool connected once reaches a subscription, as ticked, without its key")
+
+
 def saved_key():
     """`alt keys` stores a piped value privately and never prints it."""
     import subprocess
@@ -264,4 +343,6 @@ if __name__ == "__main__":
     from concurrent.futures import ThreadPoolExecutor
     saved_key()
     with ThreadPoolExecutor() as pool:
+        extra = pool.submit(tools)
         list(pool.map(lambda size: journey(*size), [(120, 40), (80, 24)]))
+        extra.result()

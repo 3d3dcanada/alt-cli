@@ -266,7 +266,7 @@ enum Action {
         #[arg(long)]
         name: String,
         #[arg(long)]
-        socket: PathBuf,
+        socket: Option<PathBuf>,
     },
     /// Backups, restore, storage usage and redacted diagnostics.
     State {
@@ -1366,7 +1366,7 @@ async fn run() -> Result<()> {
             tool_profile,
         } => return alt_cli::toolbox::stdio(&socket, tool_profile).await,
         Action::ExternalServer { name, socket } => {
-            return alt_cli::extensions::proxy(&root, &name, &socket).await;
+            return alt_cli::extensions::proxy(&root, &name, socket.as_deref()).await;
         }
         Action::Extensions { command } => {
             let value = match command {
@@ -2818,6 +2818,9 @@ async fn headless_turn(
     }
     let brief = store.brief(std::path::Path::new(&session.cwd))?;
     let cutoffs_before = engine.inference_status().map_or(0, |s| s.reasoning_cutoffs);
+    if !engine.show(prompt, std::path::Path::new(&session.cwd))? {
+        eprintln!("This source takes no pictures; it gets only their names.");
+    }
     let mut response = engine
         .prompt_with_brief(&session.engine_id, prompt, &brief)
         .await?;

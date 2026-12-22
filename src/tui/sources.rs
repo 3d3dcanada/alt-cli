@@ -1089,6 +1089,20 @@ impl App {
         }
     }
 
+    /// Put a picture's name where the cursor is, apart from the word before it.
+    pub(super) fn name_picture(&mut self, path: &str) {
+        let project = self.preferences.project.join("");
+        let short = project.to_str().and_then(|p| path.strip_prefix(p));
+        let mention = crate::pictures::mention(short.unwrap_or(path));
+        self.set_page(Page::Chat);
+        self.tools_focus = false;
+        let before = &self.composer.text[..self.composer.cursor];
+        let gap = !before.is_empty() && !before.ends_with(char::is_whitespace);
+        self.composer
+            .insert(&format!("{}{mention}", if gap { " " } else { "" }), true);
+        self.notify("The picture goes along with your message.");
+    }
+
     pub(super) fn manage_chat(&mut self, action: &str, state: Value) -> Result<()> {
         let message = || {
             state["index"]
@@ -1112,6 +1126,29 @@ impl App {
                 self.composer.replace(text);
                 self.tools_focus = false;
                 self.notify("Edit the message, then press Enter to send it again.");
+            }
+            "unqueue" => {
+                self.restore_pending();
+                self.tools_focus = false;
+                self.notify("Your message is back in the box.");
+            }
+            "picture-paste" => {
+                self.set_page(Page::Chat);
+                let root = self.root.clone();
+                self.launch_job("Reading the clipboard", |cancel, _| async move {
+                    let path = tokio::select! {
+                        path = crate::pictures::from_clipboard(&root) => path?,
+                        _ = crate::models::cancelled(&cancel) => anyhow::bail!("Stopped"),
+                    };
+                    Ok(JobResult::Manager(
+                        "picture-add".into(),
+                        json!({"path":path}),
+                    ))
+                })?;
+            }
+            "picture-add" => {
+                let path = state["path"].as_str().context("Which picture?")?;
+                self.name_picture(path);
             }
             "compose" => {
                 self.offer(state["text"].as_str().unwrap_or_default());

@@ -1072,6 +1072,7 @@ pub async fn open(
                 launch.describe()
             )
         })?;
+    engine.sees = crate::engine::sees(&init);
     ensure!(
         init["protocolVersion"] == 1,
         "{} speaks a newer protocol than Alt; update Alt or choose an older version",
@@ -1101,6 +1102,7 @@ pub async fn open(
                 })
             })?;
     }
+    let servers = crate::extensions::for_agent(root, policy)?;
     let capabilities = &init["agentCapabilities"];
     let mut reopened = None;
     if let Some(saved) = resume {
@@ -1115,7 +1117,7 @@ pub async fn open(
             match engine
                 .call_within(
                     method,
-                    json!({"sessionId":saved,"cwd":cwd,"mcpServers":[]}),
+                    json!({"sessionId":saved,"cwd":cwd,"mcpServers":servers}),
                     Duration::from_secs(120),
                 )
                 .await
@@ -1136,7 +1138,7 @@ pub async fn open(
             let value = engine
                 .call_within(
                     "session/new",
-                    json!({"cwd":cwd,"mcpServers":[]}),
+                    json!({"cwd":cwd,"mcpServers":servers}),
                     Duration::from_secs(120),
                 )
                 .await

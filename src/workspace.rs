@@ -467,6 +467,11 @@ async fn worker(
             }
             command=commands.recv()=> match command {
                 Some(Command::Prompt{text,brief}) if response.is_none()=>{
+                    match engine.show(&text,&cwd) {
+                        Ok(true)=>{}
+                        Ok(false)=>updates.send(Update::Progress(Progress{stage:"This source takes no pictures; it got only their names".into(),..Progress::default()})).await?,
+                        Err(error)=>{updates.send(Update::Error(format!("{error:#}"))).await?;continue;}
+                    }
                     if journal {before=Some(begin_turn(&root,&cwd,&session,&text).await);}
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
@@ -722,6 +727,11 @@ async fn agent_worker(
             }
             command=commands.recv()=>match command {
                 Some(Command::Prompt{text,brief}) if response.is_none()=>{
+                    match engine.show(&text,&cwd) {
+                        Ok(true)=>{}
+                        Ok(false)=>updates.send(Update::Progress(Progress{stage:"This source takes no pictures; it got only their names".into(),..Progress::default()})).await?,
+                        Err(error)=>{updates.send(Update::Error(format!("{error:#}"))).await?;continue;}
+                    }
                     if journal {before=Some(begin_turn(&root,&cwd,&session,&text).await);}
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}

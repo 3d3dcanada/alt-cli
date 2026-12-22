@@ -54,6 +54,14 @@ pub struct Engine {
     /// Lasting facts an agent sent during setup calls (its commands, usage),
     /// kept for the interface while replayed history is dropped.
     setup: Vec<Value>,
+    /// The other end said that it can take pictures.
+    pub(crate) sees: bool,
+    /// Pictures for the next message only.
+    pictures: Vec<crate::pictures::Picture>,
+}
+
+pub(crate) fn sees(init: &Value) -> bool {
+    init["agentCapabilities"]["promptCapabilities"]["image"] == true
 }
 
 /// Read one newline-delimited frame without allowing unbounded allocation.
@@ -380,12 +388,19 @@ impl Engine {
             program,
             agent: false,
             setup: Vec::new(),
+            sees: false,
+            pictures: Vec::new(),
         })
     }
 
     async fn send(&mut self, message: Value) -> Result<()> {
         let mut bytes = serde_json::to_vec(&message)?;
-        ensure!(bytes.len() < MAX_FRAME, "Request exceeds 1 MiB");
+        let most = if message["method"] == "session/prompt" {
+            MAX_FRAME + 2 * crate::pictures::LIMIT
+        } else {
+            MAX_FRAME
+        };
+        ensure!(bytes.len() < most, "Request exceeds {} MiB", most >> 20);
         bytes.push(b'\n');
         tokio::time::timeout(Duration::from_secs(5), self.stdin.write_all(&bytes))
             .await
@@ -469,6 +484,7 @@ impl Engine {
             value["protocolVersion"] == 1,
             "Engine did not negotiate ACP v1"
         );
+        self.sees = sees(&value);
         Ok(value)
     }
 
@@ -611,6 +627,20 @@ impl Engine {
         event
     }
 
+    /// Send the pictures a message names along with it. False when this source
+    /// cannot take them; it then gets only the message.
+    pub fn show(&mut self, text: &str, cwd: &Path) -> Result<bool> {
+        let found = crate::pictures::load(text, cwd)?;
+        let mut sees = self.sees;
+        if let Some(relay) = &self.relay {
+            relay.show(found.clone());
+            sees = true;
+        }
+        let seen = found.is_empty() || sees;
+        self.pictures = if sees { found } else { Vec::new() };
+        Ok(seen)
+    }
+
     pub async fn prompt(&mut self, session: &str, text: &str) -> Result<Response> {
         self.prompt_with_brief(session, text, "").await
     }
@@ -621,11 +651,20 @@ impl Engine {
         text: &str,
         brief: &str,
     ) -> Result<Response> {
+        // The words stay last: they are what a source answers.
+        let mut pictures: Vec<_> = std::mem::take(&mut self.pictures)
+            .iter()
+            .map(|p| match &self.relay {
+                Some(_) => json!({"type":"text","text":p.mark()}),
+                None => p.part(),
+            })
+            .collect();
         if self.agent {
             let mut parts = Vec::new();
             if !brief.trim().is_empty() {
                 parts.push(json!({"type":"text","text":format!("Project brief:\n{brief}")}));
             }
+            parts.append(&mut pictures);
             parts.push(json!({"type":"text","text":text}));
             return self.agent_prompt(session, parts).await;
         }
@@ -768,6 +807,7 @@ impl Engine {
         if !available_actions.is_empty() {
             prompt.push(json!({"type":"text","text":available_actions}));
         }
+        prompt.append(&mut pictures);
         prompt.push(json!({"type":"text","text":text}));
         self.request(
             "session/prompt",

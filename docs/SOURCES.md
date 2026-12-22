@@ -80,6 +80,29 @@ unanswered message returns to the composer and Alt lists your other sources. Pic
 the conversation continues there. Alt never switches or sends on its own. It recognises
 the usual wordings; a notice it does not recognise shows as an ordinary error or answer.
 
+## Messages, pictures and tools
+
+**Keep typing.** A message you send while a source works waits its turn and goes out when the
+answer is done. Click it to take it back. Esc stops the answer and gives you the waiting
+message back instead of sending it.
+
+![A message in line](screenshots/switchboard/waiting-120x40.png)
+
+**Show it something.** Drop a picture on the window, press `Ctrl+V` for one you copied, or name
+one with `@shot.png` (`@"with spaces.png"`). PNG, JPEG, GIF and WebP work, up to 5 MB together.
+Every source that takes pictures gets the picture itself. For API and local models Alt puts it
+into the request on its way out, so it works for models Alt has never heard of; whether the
+model can see is up to the model, and its error is shown if not. `Ctrl+V` needs `wl-paste`
+(Wayland), `xclip` (X11) or `pngpaste` (macOS).
+
+**Share your tools.** `Ctrl+P`, "Tools for every source…" connects a program that speaks MCP once:
+a web browser, current library documentation, web pages, GitHub or any other. Check it, tick
+the tools you want, and every source gets exactly those. These programs run with your
+permissions, so they are offered only with **Full access**. A subscription's agent starts Alt
+instead of the program: it sees only the ticked tools and never the key, which you save with
+`alt keys set NAME`. For your API and local models Alt asks before each call; a subscription's
+agent asks by its own rules.
+
 ## Usage
 
 **Ctrl+P → Usage by source**, `/usage`, a click on the sidebar's lower corner, or

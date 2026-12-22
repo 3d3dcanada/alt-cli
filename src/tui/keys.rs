@@ -205,6 +205,9 @@ impl App {
                 KeyCode::Enter => {
                     self.send_prompt()?;
                 }
+                KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.manager_action("picture-paste", serde_json::json!({}))?
+                }
                 KeyCode::PageUp => self.chat_scroll = self.chat_scroll.saturating_add(8),
                 KeyCode::PageDown => self.chat_scroll = self.chat_scroll.saturating_sub(8),
                 KeyCode::Up if self.tools_focus => {
@@ -1178,6 +1181,13 @@ impl App {
         }
 
         if !self.permissions.is_empty() {
+            return;
+        }
+        if self.dialog.is_none()
+            && matches!(self.page, Page::Chat | Page::Home)
+            && let Some(path) = crate::pictures::dropped(text)
+        {
+            self.name_picture(&path);
             return;
         }
         let accepted = match &mut self.dialog {

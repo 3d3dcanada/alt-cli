@@ -1636,6 +1636,21 @@ pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
     if let Some(run) = &app.relay.run {
         relay_card(app, run, width, &mut rows);
     }
+    if let Some(waiting) = &app.pending_prompt
+        && !app.relay_working()
+    {
+        let back = || Some(Hit::Manage("unqueue".into(), json!({})));
+        let first = waiting.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
+        rows.push((line("", TEXT()), None));
+        rows.push((
+            line(fit(&format!("◷ next in line · {first}"), width), ACCENT2()),
+            back(),
+        ));
+        rows.push((
+            line("  click to take it back, or keep typing", MUTED()),
+            back(),
+        ));
+    }
     if let Some(stopped) = app.limit.as_ref().filter(|_| !app.busy) {
         let when = stopped
             .limit

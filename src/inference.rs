@@ -640,6 +640,7 @@ struct Live {
     /// Signed Claude turns, replayed verbatim inside a tool loop.
     turns: crate::anthropic::Turns,
     /// The user pressed Stop; no request may start or continue.
+    pictures: std::sync::Arc<std::sync::Mutex<std::sync::Arc<Vec<crate::pictures::Picture>>>>,
     stopped: tokio::sync::watch::Sender<bool>,
 }
 impl Live {
@@ -763,6 +764,7 @@ impl Relay {
             status,
             thinking: Default::default(),
             turns: Default::default(),
+            pictures: Default::default(),
             stopped: tokio::sync::watch::channel(false).0,
         };
         let service = live.clone();
@@ -802,6 +804,10 @@ impl Relay {
     /// `resume`. What was reserved for it stays charged.
     pub fn stop(&self) {
         self.live.stopped.send_replace(true);
+    }
+    /// The pictures of the message that is sent next, and of no later one.
+    pub fn show(&self, pictures: Vec<crate::pictures::Picture>) {
+        *self.live.pictures.lock().expect("pictures") = std::sync::Arc::new(pictures);
     }
     pub fn resume(&self) {
         self.live.stopped.send_replace(false);
@@ -1287,6 +1293,11 @@ async fn exchange(
             &evidence.join(format!("{id}-messages.json")),
             &serde_json::to_vec(&outgoing)?,
         )?;
+    }
+    // Records above name a picture by its digest instead of repeating it.
+    let pictures = live.pictures.lock().expect("pictures").clone();
+    if !pictures.is_empty() {
+        crate::pictures::place_in(&mut outgoing["messages"], &pictures, native);
     }
     let guarded = settings.guard_active(p);
     let mut retry_log: Vec<Value> = Vec::new();

@@ -9,6 +9,7 @@ pub mod jobs;
 pub mod keys;
 pub mod limits;
 pub mod models;
+pub mod pictures;
 pub mod practice;
 pub mod process;
 pub mod project;
