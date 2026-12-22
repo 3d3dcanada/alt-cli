@@ -118,8 +118,9 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 
 **Full access** uses normal host permissions. **Guided changes** reviews edits and
 uses Bubblewrap for isolated checks; it reports unavailable isolation instead of
-silently running on the host. **Review only** is also available. File checkpoints
-cover Alt edits; they do not undo arbitrary terminal, database or remote effects.
+silently running on the host. **Review only** is also available. Undo
+covers project text files changed during a message, whoever changed them; it does
+not cover databases, remote effects or anything outside the project.
 Tool focus is a separate explicit choice; **All** is the default.
 
 ## Isolation
