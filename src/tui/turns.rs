@@ -101,3 +101,28 @@ impl App {
             .filter(|t| !t.files.is_empty())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{turns::Turn, workspace::Update};
+
+    #[test]
+    fn a_project_without_undo_is_mentioned_once() {
+        let data = tempfile::tempdir().unwrap();
+        let mut app = App::load(data.path().into(), "goose".into(), None).unwrap();
+        let turn = |problem: &str| {
+            Update::Changes(Turn {
+                source: "Claude".into(),
+                problem: Some(problem.into()),
+                ..Turn::default()
+            })
+        };
+        app.workspace_update(turn("too many files")).unwrap();
+        app.workspace_update(turn("too many files")).unwrap();
+        assert_eq!(app.messages.len(), 1);
+        app.workspace_update(turn("storage is full")).unwrap();
+        assert_eq!(app.messages.len(), 2);
+        assert!(app.latest_turn().is_none());
+    }
+}

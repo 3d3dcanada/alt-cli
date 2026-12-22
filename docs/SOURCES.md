@@ -45,9 +45,9 @@ permissions. This differs from models Alt drives itself:
 
 Undo here means: Alt compares the project before and after each message, whichever source
 or command changed it, and lists the files under the answer. Click one for its diff, or
-undo and redo the whole message. If a file changed since, nothing is touched. Not covered:
+undo and redo the whole message. Edits you make yourself while it works are listed too. If a file changed since, nothing is touched. Not covered:
 files outside the project, files over 1 MiB or not text (listed, not restorable), ignored
-folders such as `.git` and `node_modules`, and projects of more than 4,096 files.
+folders such as `.git` and `node_modules`, credential files, and projects of more than 4,096 files.
 
 Alt relies on an agent to ask before acting. An agent that does not ask is not contained
 by Alt.

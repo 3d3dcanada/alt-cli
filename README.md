@@ -101,10 +101,10 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 
 | Area | Included |
 |---|---|
-| Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council |
+| Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council, relay (plan, build, review), an offer to continue elsewhere when a limit is reached, usage per source |
 | Conversation | Markdown with highlighted code; click to copy, resend or open; `/` commands and `@` files |
 | Models | Hugging Face search, verified/resumable downloads, multipart GGUF, imported files and server model selection |
-| Coding workspace | Browse/search/edit files, inspect diffs, checkpoint Alt edits, undo and resume conversations |
+| Coding workspace | Browse/search/edit files, inspect diffs, undo and redo what any source changed, resume conversations |
 | Terminal | Real PTY sessions, interactive input, resize, attach/detach, persistent jobs, stop/restart and health checks |
 | Tools | Native project tools; optional build, Git, HTTP, browser and security workflows; selected external MCP tools |
 | Project memory | Saved goals and decisions, pinned notes, incremental source indexing, retrieved context and a visible Context page |

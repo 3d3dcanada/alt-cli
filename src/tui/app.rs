@@ -1574,6 +1574,15 @@ impl App {
         let Ok(turn) = serde_json::from_value::<crate::turns::Turn>(data) else {
             return;
         };
+        // A project Alt cannot survey stays that way; say so once.
+        if turn.problem.is_some()
+            && self
+                .turns
+                .get(&turn.id)
+                .is_some_and(|t| t.problem == turn.problem)
+        {
+            return;
+        }
         self.add_message("Changes", turn.id.clone());
         self.turns.insert(turn.id.clone(), turn);
     }
