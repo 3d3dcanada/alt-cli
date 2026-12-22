@@ -20,6 +20,7 @@ fn profile(endpoint: &str, provider: Provider, settings: Settings) -> Profile {
         api_key_env: None,
         local_model: None,
         inference: Some(settings),
+        agent_options: Default::default(),
         runtime_key: None,
     }
 }

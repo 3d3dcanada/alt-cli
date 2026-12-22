@@ -19,6 +19,8 @@ use tokio::{
 pub type Response = oneshot::Receiver<std::result::Result<Value, String>>;
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<std::result::Result<Value, String>>>>>;
 pub const MAX_FRAME: usize = 1024 * 1024;
+/// Vendors' agents put whole files and diffs in one message.
+pub const MAX_AGENT_FRAME: usize = 32 * 1024 * 1024;
 
 #[derive(Debug)]
 pub enum Event {
@@ -44,10 +46,22 @@ pub struct Engine {
     relay: Option<crate::inference::Relay>,
     instruction_draft: Option<String>,
     program: PathBuf,
+    /// A vendor's own agent: it has its own tools, prompt and history, so Alt
+    /// adds none of the operator text, memory or limits it gives Goose.
+    agent: bool,
+    /// Lasting facts an agent sent during setup calls (its commands, usage),
+    /// kept for the interface while replayed history is dropped.
+    setup: Vec<Value>,
 }
 
 /// Read one newline-delimited frame without allowing unbounded allocation.
 async fn frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>>> {
+    frame_within(reader, MAX_FRAME).await
+}
+async fn frame_within<R: AsyncBufRead + Unpin>(
+    reader: &mut R,
+    limit: usize,
+) -> Result<Option<Vec<u8>>> {
     let mut out = Vec::new();
     loop {
         let bytes = reader.fill_buf().await?;
@@ -59,7 +73,11 @@ async fn frame<R: AsyncBufRead + Unpin>(reader: &mut R) -> Result<Option<Vec<u8>
         }
         let end = bytes.iter().position(|b| *b == b'\n').map(|i| i + 1);
         let count = end.unwrap_or(bytes.len());
-        ensure!(out.len() + count <= MAX_FRAME, "Engine frame exceeds 1 MiB");
+        ensure!(
+            out.len() + count <= limit,
+            "Engine frame exceeds {} MiB",
+            limit / 1024 / 1024
+        );
         out.extend_from_slice(&bytes[..count]);
         reader.consume(count);
         if end.is_some() {
@@ -194,7 +212,10 @@ impl Engine {
         // Explicit endpoint and credentials prevent inherited OpenAI settings from
         // silently routing a local profile to a different account/server.
         match profile.provider {
-            Provider::Openai => {
+            Provider::Agent => bail!("An agent connection starts the vendor's program, not Goose"),
+            // The relay speaks chat completions to the engine and the Messages
+            // API to Anthropic.
+            Provider::Openai | Provider::Anthropic => {
                 command
                     .env("GOOSE_PROVIDER", "openai")
                     .env("OPENAI_BASE_URL", &relay.endpoint);
@@ -225,8 +246,21 @@ impl Engine {
         self.bridge.as_ref().map(|bridge| bridge.cancel.clone())
     }
 
+    /// Start a vendor's agent program (see `agents.rs`).
+    pub async fn agent(launch: &crate::agents::Launch, cwd: &Path) -> Result<Self> {
+        let mut engine = Self::spawn_within(launch.command(cwd), MAX_AGENT_FRAME)
+            .await
+            .with_context(|| format!("Cannot start {}", launch.describe()))?;
+        engine.agent = true;
+        Ok(engine)
+    }
+
     /// Public for alternate ACP engines and deterministic protocol fixtures.
-    pub async fn spawn(mut command: Command) -> Result<Self> {
+    pub async fn spawn(command: Command) -> Result<Self> {
+        Self::spawn_within(command, MAX_FRAME).await
+    }
+
+    async fn spawn_within(mut command: Command, limit: usize) -> Result<Self> {
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -248,7 +282,7 @@ impl Engine {
             let result: Result<()> = async {
                 let mut reader = BufReader::new(stdout);
                 let mut provider_error = None;
-                while let Some(line) = frame(&mut reader).await? {
+                while let Some(line) = frame_within(&mut reader, limit).await? {
                     let message: Value =
                         serde_json::from_slice(&line).context("Malformed ACP JSON")?;
                     ensure!(message["jsonrpc"] == "2.0", "Invalid ACP JSON-RPC envelope");
@@ -331,6 +365,8 @@ impl Engine {
             relay: None,
             instruction_draft: None,
             program,
+            agent: false,
+            setup: Vec::new(),
         })
     }
 
@@ -369,8 +405,20 @@ impl Engine {
 
     /// Setup calls drain replay notifications; persisted Alt events render history.
     pub async fn call(&mut self, method: &str, params: Value) -> Result<Value> {
+        self.call_within(method, params, Duration::from_secs(45))
+            .await
+    }
+
+    /// `call` with its own limit: a first `npx` start downloads the agent, and
+    /// a browser sign-in waits for a person.
+    pub async fn call_within(
+        &mut self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+    ) -> Result<Value> {
         let mut response = self.request(method, params).await?;
-        let timeout = tokio::time::sleep(Duration::from_secs(45));
+        let timeout = tokio::time::sleep(limit);
         tokio::pin!(timeout);
         loop {
             tokio::select! {
@@ -382,7 +430,8 @@ impl Engine {
                         match event {
                             Event::Permission { id, params } => self.permission(id, &params, false).await?,
                             Event::Disconnected(reason) => bail!("{reason}"),
-                            _ => {},
+                            Event::Update(params) => self.keep_setup(params),
+                            Event::Log(_) => {},
                         }
                     }
                     return response_value(result);
@@ -392,7 +441,8 @@ impl Engine {
                     Some(Event::Permission {id, params}) => self.permission(id, &params, false).await?,
                     Some(Event::Disconnected(reason)) => bail!("{reason}"),
                     None => bail!("Engine event stream closed"),
-                    _ => {},
+                    Some(Event::Update(params)) => self.keep_setup(params),
+                    Some(Event::Log(_)) => {},
                 }
             }
         }
@@ -407,6 +457,30 @@ impl Engine {
             "Engine did not negotiate ACP v1"
         );
         Ok(value)
+    }
+
+    fn keep_setup(&mut self, params: Value) {
+        if self.agent
+            && matches!(
+                params["update"]["sessionUpdate"].as_str(),
+                Some("available_commands_update" | "usage_update")
+            )
+        {
+            self.setup.push(params);
+        }
+    }
+    pub fn take_setup(&mut self) -> Vec<Value> {
+        std::mem::take(&mut self.setup)
+    }
+
+    /// One user turn for a vendor's agent: only what the user wrote, plus an
+    /// optional project brief and handoff text they can see.
+    pub async fn agent_prompt(&mut self, session: &str, parts: Vec<Value>) -> Result<Response> {
+        self.request(
+            "session/prompt",
+            json!({"sessionId":session,"prompt":parts}),
+        )
+        .await
     }
 
     pub async fn next_event(&mut self) -> Option<Event> {
@@ -528,6 +602,14 @@ impl Engine {
         text: &str,
         brief: &str,
     ) -> Result<Response> {
+        if self.agent {
+            let mut parts = Vec::new();
+            if !brief.trim().is_empty() {
+                parts.push(json!({"type":"text","text":format!("Project brief:\n{brief}")}));
+            }
+            parts.push(json!({"type":"text","text":text}));
+            return self.agent_prompt(session, parts).await;
+        }
         self.logical_session = Some(session.into());
         let mut memory = String::new();
         let mut available_actions = String::new();
@@ -678,6 +760,12 @@ impl Engine {
         }
         let active = self.active_session.as_deref().unwrap_or(session);
         self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":active}}))
+            .await
+    }
+
+    /// Answer a permission request with one of the agent's own choices.
+    pub async fn permission_option(&mut self, id: Value, option: &str) -> Result<()> {
+        self.send(json!({"jsonrpc":"2.0","id":id,"result":{"outcome":{"outcome":"selected","optionId":option}}}))
             .await
     }
 

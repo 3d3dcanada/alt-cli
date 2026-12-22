@@ -34,6 +34,17 @@ pub enum Command {
         requests: u32,
         tokens: u32,
     },
+    /// Answer with one of the agent's own permission choices.
+    PermissionOption {
+        id: Value,
+        option: String,
+        allow: bool,
+    },
+    /// Switch an agent's model, effort or mode by its control id.
+    Control {
+        id: String,
+        value: String,
+    },
     /// Explicit thinking choice for the rest of this connection (A01 recovery).
     SetThinking(crate::inference::Thinking),
     Shutdown,
@@ -47,6 +58,10 @@ pub enum Update {
     Error(String),
     Progress(Progress),
     Inference(crate::inference::Status),
+    /// The switches a vendor's agent offers now.
+    Controls(Vec<crate::agents::Control>),
+    /// The vendor's agent needs its owner to sign in; nothing was sent.
+    SignIn(crate::agents::SignInNeeded),
     Closed,
 }
 
@@ -64,6 +79,71 @@ pub struct Options {
     pub profile_name: String,
     pub profile: Profile,
     pub resume: Option<Session>,
+    /// One of the agent's own sign-in methods the user picked.
+    pub sign_in: Option<String>,
+    /// A conversation continuing from another source, oldest first.
+    pub handoff: Option<Handoff>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Handoff {
+    pub from: String,
+    pub messages: Vec<(String, String)>,
+}
+impl Handoff {
+    pub fn event(&self) -> Value {
+        json!({"type":"handoff","from":self.from,"messages":self.messages})
+    }
+    /// The transcript for a source, bounded by what its context can hold.
+    pub fn text(&self, profile: &Profile) -> String {
+        let limit = if profile.provider == crate::config::Provider::Agent {
+            60_000
+        } else {
+            // The brief allows 16,000 bytes; leave room for the user's own.
+            (profile.context_tokens as usize).min(12_000)
+        };
+        crate::agents::handoff(&self.messages, &self.from, limit)
+    }
+}
+
+/// Rebuild the visible transcript from saved events.
+pub fn transcript(events: &[Value]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for event in events {
+        match event["type"].as_str() {
+            Some("user") => out.push((
+                "User".into(),
+                event["text"].as_str().unwrap_or_default().into(),
+            )),
+            Some("handoff") => {
+                for row in event["messages"].as_array().into_iter().flatten() {
+                    out.push((
+                        row[0].as_str().unwrap_or_default().into(),
+                        row[1].as_str().unwrap_or_default().into(),
+                    ));
+                }
+            }
+            Some("update") if event["data"]["update"]["sessionUpdate"] == "agent_message_chunk" => {
+                let text = event["data"]["update"]["content"]["text"]
+                    .as_str()
+                    .unwrap_or_default();
+                match out.last_mut() {
+                    Some((role, body)) if role == "Assistant" => body.push_str(text),
+                    _ => out.push(("Assistant".into(), text.into())),
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+fn with_handoff(brief: &str, handoff: Option<String>) -> String {
+    match handoff.filter(|h| !h.is_empty()) {
+        Some(handoff) if brief.trim().is_empty() => handoff,
+        Some(handoff) => format!("{brief}\n\n{handoff}"),
+        None => brief.to_owned(),
+    }
 }
 
 impl Workspace {
@@ -73,8 +153,17 @@ impl Workspace {
         let cancel = Arc::new(AtomicBool::new(false));
         let cancellation = cancel.clone();
         let task = tokio::spawn(async move {
-            if let Err(error) = worker(options, rx, &tx, cancellation).await {
-                let _ = tx.send(Update::Error(format!("{error:#}"))).await;
+            let result = if options.profile.provider == crate::config::Provider::Agent {
+                agent_worker(options, rx, &tx, cancellation).await
+            } else {
+                worker(options, rx, &tx, cancellation).await
+            };
+            if let Err(error) = result {
+                let update = match error.downcast_ref::<crate::agents::SignInNeeded>() {
+                    Some(needed) => Update::SignIn(needed.clone()),
+                    None => Update::Error(format!("{error:#}")),
+                };
+                let _ = tx.send(update).await;
             }
             let _ = tx.send(Update::Closed).await;
         });
@@ -125,7 +214,10 @@ async fn worker(
         profile_name,
         profile,
         resume,
+        handoff,
+        ..
     } = options;
+    let mut handoff = handoff;
     let mut profile = profile;
     let cwd = resume
         .as_ref()
@@ -156,7 +248,9 @@ async fn worker(
             ..Progress::default()
         }))
         .await;
-    let mut engine = Engine::goose(&binary, &root, &cwd, &profile).await?;
+    let mut engine =
+        Engine::goose_with_policy(&binary, &root, &cwd, &profile, preferences.access_policy)
+            .await?;
     let info = engine.initialize().await?;
     ensure!(!cancel.load(Ordering::Relaxed), "Connection cancelled");
     let session = if let Some(saved) = resume {
@@ -185,6 +279,9 @@ async fn worker(
     let store = Store::open(&root)?;
     if store.get(&session.id).is_err() {
         store.create(&session)?;
+        if let Some(handoff) = &handoff {
+            store.append(&session.id, &handoff.event())?;
+        }
     }
     updates
         .send(Update::Ready(Box::new(session.clone())))
@@ -232,6 +329,7 @@ async fn worker(
                 Some(Command::Prompt{text,brief}) if response.is_none()=>{
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
+                    let brief=with_handoff(&brief,handoff.take().map(|h|h.text(&session.profile)));
                     // Prompt setup (project/memory/tokenizer work) runs before the
                     // engine turn. It must stay cancellable and bounded: an Esc during
                     // this phase raises the bridge's cancel flag and the setup future
@@ -341,4 +439,207 @@ async fn worker(
         runtime.stop().await;
     }
     Ok(())
+}
+
+/// Drive a vendor's own agent. It has its own tools, history and limits, so this
+/// loop only relays messages, approvals and switches, and records everything.
+async fn agent_worker(
+    options: Options,
+    mut commands: mpsc::Receiver<Command>,
+    updates: &mpsc::Sender<Update>,
+    cancel: Cancel,
+) -> Result<()> {
+    let Options {
+        root,
+        preferences,
+        profile_name,
+        profile,
+        resume,
+        sign_in,
+        mut handoff,
+        ..
+    } = options;
+    let cwd = resume
+        .as_ref()
+        .map(|s| PathBuf::from(&s.cwd))
+        .unwrap_or_else(|| preferences.project.clone());
+    ensure!(
+        cwd.is_dir(),
+        "The project folder no longer exists. Choose another folder from Home"
+    );
+    let policy = preferences.access_policy;
+    let agent = crate::agents::find(&root, profile.agent_id().unwrap_or_default())?;
+    updates
+        .send(Update::Progress(Progress {
+            stage: if sign_in.is_some() {
+                format!("Finish signing in to {} in your browser", agent.name)
+            } else {
+                format!("Starting {}. A first start may download it", agent.name)
+            },
+            ..Progress::default()
+        }))
+        .await?;
+    let saved = resume.as_ref().map(|s| s.engine_id.clone());
+    let crate::agents::Opened {
+        mut engine,
+        session_id,
+        mut controls,
+        fresh,
+    } = tokio::select! {
+        opened = crate::agents::open(&root, &cwd, &profile, policy, saved.as_deref(), sign_in.as_deref()) => opened?,
+        _ = crate::models::cancelled(&cancel) => anyhow::bail!("Connection cancelled"),
+    };
+    // `&mut` keeps this future Send: SQLite connections are not Sync.
+    let mut store = Store::open(&root)?;
+    let session = match resume {
+        Some(mut saved) => {
+            if fresh {
+                handoff = Some(Handoff {
+                    from: format!("an earlier {} session", agent.name),
+                    messages: transcript(&store.recent_history(&saved.id)?),
+                });
+                store.rebind_engine(&saved.id, &session_id)?;
+                saved.engine_id = session_id.clone();
+            }
+            saved
+        }
+        None => Session {
+            id: uuid::Uuid::new_v4().to_string(),
+            engine_id: session_id.clone(),
+            cwd: cwd.to_string_lossy().into(),
+            profile_name,
+            profile,
+        },
+    };
+    if store.get(&session.id).is_err() {
+        store.create(&session)?;
+        if let Some(handoff) = &handoff {
+            store.append(&session.id, &handoff.event())?;
+        }
+    }
+    updates
+        .send(Update::Ready(Box::new(session.clone())))
+        .await?;
+    updates.send(Update::Controls(controls.clone())).await?;
+    for params in engine.take_setup() {
+        updates.send(Update::Event(Event::Update(params))).await?;
+    }
+    let mut response: Option<Response> = None;
+    // Only a cancelled turn has a deadline: an agent may rightly work for hours.
+    let mut deadline: Option<tokio::time::Instant> = None;
+    loop {
+        tokio::select! {
+            result=async {response.as_mut().expect("guarded response").await},if response.is_some()=>{
+                while let Some(event)=engine.try_event() {
+                    relay_agent_event(&mut engine,&mut store,&session,policy,updates,&mut controls,event,deadline.is_some()).await?;
+                }
+                match response_value(result) {
+                    Ok(value)=>{store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
+                    Err(error)=>{
+                        let raw=error.to_string();
+                        let text=crate::agents::plain_error(&raw);
+                        store.append(&session.id,&json!({"type":"error","text":text}))?;
+                        if crate::agents::auth_error(&raw) {
+                            engine.shutdown().await;
+                            let launch=agent.launch(&root,None)?;
+                            // Ask again for the sign-in choices; the session is saved.
+                            let mut fresh=Engine::agent(&launch,&cwd).await?;
+                            let init=fresh.call_within("initialize",crate::agents::initialize_params(),Duration::from_secs(120)).await?;
+                            fresh.shutdown().await;
+                            return Err(anyhow::Error::new(crate::agents::SignInNeeded{agent:agent.name.clone(),methods:crate::agents::sign_ins(&init,&launch),reason:text}));
+                        }
+                        updates.send(Update::Error(text)).await?;
+                    },
+                }
+                response=None;deadline=None;
+            }
+            event=engine.next_event()=>{
+                let event=event.context("The agent closed. Your conversation was saved; reconnect to continue")?;
+                if relay_agent_event(&mut engine,&mut store,&session,policy,updates,&mut controls,event,deadline.is_some()).await? {break;}
+            }
+            command=commands.recv()=>match command {
+                Some(Command::Prompt{text,brief}) if response.is_none()=>{
+                    store.append(&session.id,&json!({"type":"user","text":text}))?;
+                    if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
+                    let brief=with_handoff(&brief,handoff.take().map(|h|h.text(&session.profile)));
+                    response=Some(engine.prompt_with_brief(&session_id,&text,&brief).await?);
+                    deadline=None;
+                }
+                Some(Command::Permission{id,params,allow})=>{
+                    let allow=allow&&deadline.is_none();
+                    engine.permission(id.clone(),&params,allow).await?;
+                    store.append(&session.id,&json!({"type":"permission_decision","id":id,"allow":allow}))?;
+                }
+                Some(Command::PermissionOption{id,option,allow})=>{
+                    engine.permission_option(id.clone(),&option).await?;
+                    store.append(&session.id,&json!({"type":"permission_decision","id":id,"allow":allow,"option":option}))?;
+                }
+                Some(Command::Control{id,value})=>{
+                    let Some(control)=controls.iter().find(|c|c.id==id).cloned() else {continue};
+                    match crate::agents::set_control(&mut engine,&session_id,&mut controls,&control,&value).await {
+                        Ok(())=>{
+                            store.append(&session.id,&json!({"type":"control_changed","control":id,"value":value}))?;
+                            updates.send(Update::Controls(controls.clone())).await?;
+                        }
+                        Err(error)=>updates.send(Update::Progress(Progress{stage:format!("{} was not changed: {error:#}",control.name),..Progress::default()})).await?,
+                    }
+                }
+                Some(Command::Cancel) if response.is_some()=>{
+                    engine.cancel(&session_id).await?;
+                    deadline=Some(tokio::time::Instant::now()+Duration::from_secs(15));
+                }
+                Some(Command::AddAllowance{..}|Command::SetThinking(_))=>{
+                    updates.send(Update::Progress(Progress{stage:"This agent manages its own limits; use its Model and Effort switches".into(),..Progress::default()})).await?;
+                }
+                Some(Command::Shutdown)|None=>break,
+                _=>{}
+            },
+            _=async {tokio::time::sleep_until(deadline.expect("guarded deadline")).await},if deadline.is_some()=>{
+                store.append(&session.id,&json!({"type":"error","text":"The agent did not stop; Alt ended its program."}))?;
+                updates.send(Update::Error(format!("{} did not stop in 15 seconds, so Alt ended its program. Your conversation is saved; reconnect to continue.",agent.name))).await?;
+                break;
+            }
+        }
+    }
+    engine.shutdown().await;
+    Ok(())
+}
+
+/// Record and forward one agent event. Returns true when the agent has gone.
+#[allow(clippy::too_many_arguments)]
+async fn relay_agent_event(
+    engine: &mut Engine,
+    store: &mut Store,
+    session: &Session,
+    policy: crate::project::Policy,
+    updates: &mpsc::Sender<Update>,
+    controls: &mut Vec<crate::agents::Control>,
+    event: Event,
+    cancelling: bool,
+) -> Result<bool> {
+    store.append(&session.id, &crate::tui::record(&event))?;
+    match &event {
+        Event::Permission { id, params } => {
+            let foreign = params["sessionId"] != session.engine_id;
+            // Review only holds even if the agent has no read-only mode.
+            let kind = params["toolCall"]["kind"].as_str().unwrap_or("other");
+            let reads = matches!(kind, "read" | "search" | "fetch" | "think");
+            let blocked = policy == crate::project::Policy::ReviewOnly && !reads;
+            if cancelling || foreign || blocked || params.get("unsupportedMethod").is_some() {
+                engine.permission(id.clone(), params, false).await?;
+                store.append(
+                    &session.id,
+                    &json!({"type":"permission_decision","id":id,"allow":false}),
+                )?;
+                return Ok(false);
+            }
+        }
+        Event::Update(params) if crate::agents::observe(controls, &params["update"]) => {
+            updates.send(Update::Controls(controls.clone())).await?;
+        }
+        _ => {}
+    }
+    let gone = matches!(event, Event::Disconnected(_));
+    updates.send(Update::Event(event)).await?;
+    Ok(gone)
 }

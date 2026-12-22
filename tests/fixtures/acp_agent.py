@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""A deterministic stand-in for a vendor's ACP agent. No model, no network.
+
+It behaves like the real ones Alt was checked against: it refuses a session until
+its own sign-in command has run, offers model/effort switches as config options
+and modes, thinks, plans, asks permission, sends a diff, and reports usage.
+
+  acp_agent.py            speak ACP on stdio
+  acp_agent.py --login    the agent's own sign-in
+
+State lives in $ALT_AGENT_HOME; every received message is appended to its trace.
+"""
+import json
+import os
+import sys
+import threading
+import time
+from pathlib import Path
+
+home = Path(os.environ["ALT_AGENT_HOME"])
+home.mkdir(parents=True, exist_ok=True)
+signed_in = home / "signed-in"
+trace = home / "trace.jsonl"
+
+if "--login" in sys.argv:
+    print("Fixture sign-in page")
+    signed_in.write_text("yes")
+    sys.exit(0)
+
+lock = threading.Lock()
+answers = {}
+cancelled = threading.Event()
+sessions = {}
+serial = [1000]
+
+
+def send(message):
+    with lock:
+        sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n")
+        sys.stdout.flush()
+
+
+def update(session, body):
+    send({"method": "session/update", "params": {"sessionId": session, "update": body}})
+
+
+def ask(session, call, options):
+    serial[0] += 1
+    key = serial[0]
+    answers[key] = threading.Event()
+    send({"id": key, "method": "session/request_permission",
+          "params": {"sessionId": session, "toolCall": call, "options": options}})
+    answers[key].wait(60)
+    return answers[key].result if hasattr(answers[key], "result") else {}
+
+
+def config(state):
+    def options(values):
+        return [{"value": v, "name": n, "description": d} for v, n, d in values]
+    return [
+        {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": state["model"],
+         "options": options([("default", "Fixture Large", "Best for hard work"), ("small", "Fixture Small", "Quick answers")])},
+        {"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": state["effort"],
+         "options": options([("low", "Low", ""), ("high", "High", "")])},
+    ]
+
+
+def opened(session, state):
+    return {"sessionId": session, "configOptions": config(state),
+            "modes": {"currentModeId": state["mode"], "availableModes": [
+                {"id": "auto", "name": "Auto", "description": "Decides alone"},
+                {"id": "default", "name": "Manual", "description": "Asks first"},
+                {"id": "plan", "name": "Plan", "description": "Reads only"}]}}
+
+
+def turn(key, session, parts, state):
+    # The newest message is the instruction; anything before it is background.
+    text, whole = parts[-1], "\n".join(parts)
+    say = lambda t: update(session, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": t}})
+    update(session, {"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "Considering the request carefully."}})
+    if "slow" in text:
+        say("Working on something long")
+        cancelled.wait(30)
+        return send({"id": key, "result": {"stopReason": "cancelled" if cancelled.is_set() else "end_turn"}})
+    if "expired" in text:
+        signed_in.unlink(missing_ok=True)
+        return send({"id": key, "error": {"code": -32000, "message": "Authentication required"}})
+    if "edit" in text:
+        update(session, {"sessionUpdate": "plan", "entries": [
+            {"content": "Read the note", "priority": "high", "status": "completed"},
+            {"content": "Change the greeting", "priority": "high", "status": "in_progress"}]})
+        note = Path(state["cwd"]) / "note.txt"
+        old = note.read_text() if note.exists() else ""
+        new = old.replace("hello", "hello there") or "hello there\n"
+        call = {"toolCallId": "edit-1", "title": "Edit note.txt", "kind": "edit", "status": "pending",
+                "content": [{"type": "diff", "path": str(note), "oldText": old, "newText": new}],
+                "rawInput": {"path": "note.txt"}}
+        update(session, {"sessionUpdate": "tool_call", **call})
+        reply = ask(session, call, [
+            {"optionId": "always", "name": "Always allow edits", "kind": "allow_always"},
+            {"optionId": "once", "name": "Allow", "kind": "allow_once"},
+            {"optionId": "no", "name": "Reject", "kind": "reject_once"}])
+        chosen = reply.get("outcome", {}).get("optionId")
+        if chosen in ("once", "always"):
+            note.write_text(new)
+        update(session, {"sessionUpdate": "tool_call_update", "toolCallId": "edit-1",
+                         "status": "completed" if chosen in ("once", "always") else "failed"})
+        say(f"Permission: {chosen}.")
+    else:
+        head = "AGENT-KEY " if os.environ.get("FIXTURE_API_KEY") else ""
+        size = "carried a transcript" if "transcript" in whole else "came alone"
+        say(f"{head}## Answer from {state['model']}\n\nYour message {size}. It works in **three** steps:\n\n")
+        say("1. Read `note.txt`\n2. Change it\n3. Check it\n\n```python\nprint(\"hello\")  # copy me\n```\n")
+    update(session, {"sessionUpdate": "usage_update", "used": 24000, "size": 200000,
+                     "cost": {"amount": 0.12, "currency": "USD"}})
+    send({"id": key, "result": {"stopReason": "end_turn"}})
+
+
+for line in sys.stdin:
+    message = json.loads(line)
+    with trace.open("a") as handle:
+        handle.write(line)
+    key, method, params = message.get("id"), message.get("method"), message.get("params", {})
+    if method is None:
+        if key in answers:
+            answers[key].result = message.get("result", {})
+            answers[key].set()
+        continue
+    session = params.get("sessionId")
+    if method == "initialize":
+        send({"id": key, "result": {
+            "protocolVersion": 1,
+            "agentInfo": {"name": "fixture", "title": "Fixture Agent", "version": "1"},
+            "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"resume": {}}},
+            "authMethods": [{"id": "login", "name": "Log in with Fixture", "description": "Opens the fixture sign-in",
+                             "type": "terminal", "args": ["--login"]}]}})
+    elif method in ("session/new", "session/resume") and not signed_in.exists():
+        send({"id": key, "error": {"code": -32000, "message": "Authentication required"}})
+    elif method == "session/new":
+        session = f"fixture-{os.getpid()}-{len(sessions)}"
+        sessions[session] = {"model": "default", "effort": "high", "mode": "auto", "cwd": params["cwd"]}
+        send({"id": key, "result": opened(session, sessions[session])})
+        update(session, {"sessionUpdate": "available_commands_update", "availableCommands": [
+            {"name": "review", "description": "Review the current changes"}]})
+    elif method == "session/resume":
+        if (home / "forget-sessions").exists():
+            send({"id": key, "error": {"code": -32002, "message": "Resource not found"}})
+            continue
+        sessions[session] = {"model": "small", "effort": "high", "mode": "auto", "cwd": params["cwd"]}
+        send({"id": key, "result": opened(session, sessions[session])})
+    elif method == "session/set_mode":
+        sessions[session]["mode"] = params["modeId"]
+        send({"id": key, "result": {}})
+    elif method == "session/set_config_option":
+        sessions[session][params["configId"]] = params["value"]
+        send({"id": key, "result": {"configOptions": config(sessions[session])}})
+    elif method == "session/prompt":
+        cancelled.clear()
+        parts = [p.get("text", "") for p in params["prompt"]]
+        threading.Thread(target=turn, args=(key, session, parts, sessions[session]), daemon=True).start()
+    elif method == "session/cancel":
+        cancelled.set()
+    elif key is not None:
+        send({"id": key, "error": {"code": -32601, "message": f"Unknown method {method}"}})

@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
 use serde_json::{Value, json};
 use std::{
-    io::Write,
+    io::{IsTerminal, Write},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -36,7 +36,47 @@ struct Args {
 }
 
 #[derive(Subcommand)]
+enum AgentAction {
+    /// Download the current public agent list.
+    Refresh,
+    /// Install an agent's published build after checking its SHA-256.
+    Install { agent: String },
+    /// Add any program that speaks the Agent Client Protocol.
+    Add { name: String, command: String },
+    /// Save an agent as a connection and select it.
+    Use {
+        agent: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Bill this key instead of a signed-in plan, for example ANTHROPIC_API_KEY.
+        #[arg(long)]
+        api_key_env: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Save a key read from standard input: `alt keys set NVIDIA_API_KEY < key.txt`.
+    Set {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Action {
+    /// Coding agents you can use with your own subscription (Claude, Codex, Antigravity, Copilot...).
+    Agents {
+        #[command(subcommand)]
+        command: Option<AgentAction>,
+    },
+    /// API keys kept in a private file. Values are read from standard input and never printed.
+    Keys {
+        #[command(subcommand)]
+        command: Option<KeyAction>,
+    },
     /// Create a fresh practice project with a failing seed, real checks and undo.
     Practice {
         /// Prepare a new test state using the exact selected profile, without copying weights or changing normal settings.
@@ -252,9 +292,9 @@ enum Action {
     Init {
         #[arg(long)]
         model: String,
-        /// Fill endpoint, key variable and thinking dialect from a preset:
-        /// nvidia, openrouter, groq, together, deepseek, mistral, gemini,
-        /// cerebras, lmstudio, vllm, llamacpp, ollama or custom.
+        /// Fill endpoint, key variable and thinking dialect from a preset, for
+        /// example anthropic, openai, nvidia, gemini, openrouter, xai, groq,
+        /// deepseek, ollama or lmstudio. An unknown name lists them all.
         #[arg(long)]
         preset: Option<String>,
         /// openai (default) or ollama; overrides the preset.
@@ -631,6 +671,7 @@ async fn run() -> Result<()> {
         return alt_cli::toolbox::stdio(socket, *tool_profile).await;
     }
     let root = args.data_dir.unwrap_or_else(data_dir);
+    alt_cli::keys::open(&root);
     private_dir(&root)?;
     let root = root.canonicalize()?;
     let command = args.command.unwrap_or(Action::Tui { resume: None });
@@ -1236,6 +1277,100 @@ async fn run() -> Result<()> {
             );
             return Ok(());
         }
+        Action::Agents { command } => {
+            private_dir(&root)?;
+            let root = root.canonicalize()?;
+            use alt_cli::agents;
+            match command {
+                None => {
+                    for agent in agents::all(&root) {
+                        let state = match agent.readiness(&root, None) {
+                            agents::Readiness::Ready(launch) => {
+                                format!("ready ({})", launch.origin.label())
+                            }
+                            agents::Readiness::Installable => {
+                                format!("alt agents install {}", agent.id)
+                            }
+                            agents::Readiness::Unavailable(reason) => reason,
+                        };
+                        println!(
+                            "{}",
+                            display_text(&format!(
+                                "{:<20} {:<22} {}  [{state}]",
+                                agent.id,
+                                agent.name,
+                                agent.plan()
+                            ))
+                        );
+                    }
+                }
+                Some(AgentAction::Refresh) => {
+                    println!("{} agents listed", agents::refresh(&root).await?)
+                }
+                Some(AgentAction::Install { agent }) => {
+                    let agent = agents::find(&root, &agent)?;
+                    let (cancel, progress) = transfer_status();
+                    let path = agents::install(&root, &agent, cancel, progress).await?;
+                    println!("{} {}: {}", agent.name, agent.version, path.display());
+                }
+                Some(AgentAction::Add { name, command }) => {
+                    let agent = agents::add_custom(&root, &name, &command)?;
+                    println!("Added {}", agent.id);
+                }
+                Some(AgentAction::Use {
+                    agent,
+                    model,
+                    api_key_env,
+                }) => {
+                    let agent = agents::find(&root, &agent)?;
+                    let mut profile = Profile::agent(&agent, api_key_env);
+                    if let Some(model) = model {
+                        profile.model = model;
+                    }
+                    let mut config = Config::load(&root)?;
+                    config.upsert(agent.name.clone(), profile)?;
+                    config.default_profile = agent.name.clone();
+                    config.save(&root)?;
+                    println!(
+                        "{} selected. It uses its own sign-in, tools and limits.",
+                        agent.name
+                    );
+                }
+            }
+            return Ok(());
+        }
+        Action::Keys { command } => {
+            use alt_cli::keys;
+            match command {
+                None => {
+                    for name in keys::names(&root) {
+                        println!("{name}");
+                    }
+                }
+                Some(KeyAction::Set { name }) => {
+                    use std::io::Read;
+                    ensure!(
+                        !std::io::stdin().is_terminal(),
+                        "Pipe the key in so it does not stay in your shell history: alt keys set {name} < key.txt. Or paste it on the Sources page"
+                    );
+                    let mut value = String::new();
+                    std::io::stdin()
+                        .take(16 * 1024)
+                        .read_to_string(&mut value)?;
+                    keys::set(&root, &name, &value)?;
+                    println!("{name} saved in {}", root.join(keys::FILE).display());
+                }
+                Some(KeyAction::Remove { name }) => println!(
+                    "{}",
+                    if keys::remove(&root, &name)? {
+                        "Removed"
+                    } else {
+                        "No saved key with that name"
+                    }
+                ),
+            }
+            return Ok(());
+        }
         Action::Init {
             model,
             preset,
@@ -1256,11 +1391,17 @@ async fn run() -> Result<()> {
                 .unwrap_or_else(|| match provider {
                     Provider::Openai => "http://127.0.0.1:8080/v1".into(),
                     Provider::Ollama => "http://127.0.0.1:11434".into(),
+                    Provider::Anthropic => "https://api.anthropic.com/v1".into(),
+                    Provider::Agent => format!("{}{model}", alt_cli::agents::SCHEME),
                 });
             let api_key_env = api_key_env.or(preset.and_then(|p| p.key_env.map(String::from)));
             let inference = preset.map(|p| {
                 let mut settings = alt_cli::inference::Settings::legacy(context);
                 settings.dialect = p.dialect;
+                if p.completion_tokens {
+                    settings.output_parameter =
+                        alt_cli::inference::OutputParameter::MaxCompletionTokens;
+                }
                 settings
             });
             Config::create(
@@ -1275,13 +1416,16 @@ async fn run() -> Result<()> {
                     api_key_env: api_key_env.clone(),
                     local_model: None,
                     inference,
+                    agent_options: Default::default(),
                     runtime_key: None,
                 },
             )?;
             println!("Created {}", root.join("config.toml").display());
-            if let Some(name) = api_key_env.filter(|name| std::env::var_os(name).is_none()) {
+            if let Some(name) = api_key_env
+                .filter(|name| alt_cli::keys::place(&root, name) == alt_cli::keys::Place::Missing)
+            {
                 eprintln!(
-                    "Set {name} in Alt's environment before connecting; Alt stores only the variable name."
+                    "No key for {name} yet. Export it, or save it with: alt keys set {name} < key.txt"
                 );
             }
             return Ok(());
@@ -1368,7 +1512,6 @@ async fn run() -> Result<()> {
         let access = args.access.unwrap_or(preferences.access_policy);
         return doctor(&root, &cwd, found.as_deref(), profile, &preferences, access).await;
     }
-    let binary = found.context(runtime::ENGINE_MISSING)?;
     let store = Store::open(&root)?;
     let resume = match &command {
         Action::Tui { resume } | Action::Plain { resume } | Action::Run { resume, .. } => {
@@ -1394,6 +1537,20 @@ async fn run() -> Result<()> {
         (name, profile, cwd)
     };
     ensure!(chosen_cwd.is_dir(), "Session workspace no longer exists");
+    if chosen_profile.provider == Provider::Agent {
+        return agent_headless(
+            &root,
+            &store,
+            command,
+            args.access.unwrap_or(preferences.access_policy),
+            saved.clone(),
+            chosen_name,
+            chosen_profile,
+            &chosen_cwd,
+        )
+        .await;
+    }
+    let binary = found.context(runtime::ENGINE_MISSING)?;
     let instruction_draft = if let Action::Run {
         instruction_draft: Some(path),
         resume,
@@ -1539,6 +1696,144 @@ async fn run() -> Result<()> {
     if let Some(local) = &mut local_runtime {
         local.stop().await;
     }
+    result
+}
+
+/// `alt run` and `alt plain` with a vendor's own agent.
+#[allow(clippy::too_many_arguments)]
+async fn agent_headless(
+    root: &Path,
+    store: &Store,
+    command: Action,
+    policy: alt_cli::project::Policy,
+    saved: Option<Session>,
+    name: &str,
+    profile: &Profile,
+    cwd: &Path,
+) -> Result<()> {
+    let opened = alt_cli::agents::open(
+        root,
+        cwd,
+        profile,
+        policy,
+        saved.as_ref().map(|s| s.engine_id.as_str()),
+        None,
+    )
+    .await
+    .map_err(
+        |error| match error.downcast_ref::<alt_cli::agents::SignInNeeded>() {
+            Some(needed) => {
+                let ways: Vec<String> = needed
+                    .methods
+                    .iter()
+                    .map(|m| match &m.terminal {
+                        Some(t) => {
+                            format!("  {}: {} {}", m.name, t.program.display(), t.args.join(" "))
+                        }
+                        None => format!("  {}: open Alt and choose it on Sources", m.name),
+                    })
+                    .collect();
+                anyhow::anyhow!("{needed}\n{}", ways.join("\n"))
+            }
+            None => error,
+        },
+    )?;
+    let mut engine = opened.engine;
+    let session = match saved {
+        Some(mut saved) => {
+            if opened.fresh {
+                eprintln!(
+                    "The agent no longer has this session; it continues without its earlier messages."
+                );
+                store.rebind_engine(&saved.id, &opened.session_id)?;
+                saved.engine_id = opened.session_id;
+            }
+            saved
+        }
+        None => {
+            let session = Session {
+                id: uuid::Uuid::new_v4().to_string(),
+                engine_id: opened.session_id,
+                cwd: cwd.to_string_lossy().into_owned(),
+                profile_name: name.into(),
+                profile: profile.clone(),
+            };
+            store.create(&session)?;
+            session
+        }
+    };
+    let result = match command {
+        Action::Run {
+            prompt,
+            allow_tools,
+            allow_terminal,
+            json,
+            timeout,
+            ..
+        } => {
+            // An agent's own tools reach the whole computer, so only the
+            // terminal opt-in approves them.
+            if allow_tools && !allow_terminal {
+                eprintln!(
+                    "--allow-tools covers Alt's own tools. This agent uses its own; add --allow-terminal to approve them."
+                );
+            }
+            headless(
+                &mut engine,
+                store,
+                &session,
+                &prompt,
+                if allow_terminal {
+                    Approval::AllowWithTerminal
+                } else {
+                    Approval::Deny
+                },
+                json,
+                timeout,
+            )
+            .await
+        }
+        Action::Plain { .. } => {
+            println!(
+                "Alt · {name} · {}\nSession: {}\nType a request; /quit exits.",
+                policy.label(),
+                session.id
+            );
+            loop {
+                print!("\nYou> ");
+                std::io::stdout().flush()?;
+                let (n, line) = tokio::task::spawn_blocking(|| {
+                    let mut s = String::new();
+                    std::io::stdin().read_line(&mut s).map(|n| (n, s))
+                })
+                .await??;
+                if n == 0 || line.trim() == "/quit" {
+                    break Ok(());
+                }
+                if line.trim().is_empty() {
+                    continue;
+                }
+                headless(
+                    &mut engine,
+                    store,
+                    &session,
+                    line.trim(),
+                    Approval::Ask,
+                    false,
+                    3600,
+                )
+                .await?;
+            }
+        }
+        _ => unreachable!(),
+    };
+    if let Err(error) = &result {
+        let _ = store.append(
+            &session.id,
+            &json!({"type":"error","text":error.to_string()}),
+        );
+    }
+    engine.shutdown().await;
     result
 }
 
@@ -1784,6 +2079,7 @@ async fn model_action(root: &std::path::Path, command: ModelAction) -> Result<()
                 api_key_env: None,
                 local_model: Some(artifact.id.clone()),
                 inference: None,
+                agent_options: Default::default(),
                 runtime_key: None,
             },
         )?;

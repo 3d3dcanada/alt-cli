@@ -1,9 +1,12 @@
+pub mod agents;
+pub mod anthropic;
 pub mod compact_context;
 pub mod config;
 pub mod engine;
 pub mod extensions;
 pub mod hardware;
 pub mod jobs;
+pub mod keys;
 pub mod models;
 pub mod practice;
 pub mod process;

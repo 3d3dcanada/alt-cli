@@ -1,0 +1,169 @@
+#!/usr/bin/env python3
+"""The Switchboard journeys through a real PTY, by mouse and keyboard.
+
+Every source is a fixture: no model, account, key or network. Checks the vendor
+sign-in hand-over, live switches, approvals, handoff between sources, pasted-key
+privacy, copying, the council, and that a kept draft survives a switch.
+"""
+import base64
+import json
+import os
+import stat
+import tempfile
+from pathlib import Path
+
+from capture_switchboard import Desk
+
+
+def trace(desk, name):
+    path = desk.homes[name] / "trace.jsonl"
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+
+def prompts(desk, name):
+    return ["\n".join(p["text"] for p in m["params"]["prompt"]) for m in trace(desk, name) if m.get("method") == "session/prompt"]
+
+
+def journey(columns, lines):
+    with tempfile.TemporaryDirectory(prefix="alt-switch-") as root:
+        desk = Desk(root, columns, lines, signed_in=False)
+        try:
+            # A first message to a signed-out agent: its own sign-in, then the
+            # message is back in the composer, unsent and unchanged.
+            desk.wait("Home")
+            desk.send("\x1b2")
+            desk.send("What is in this project?")
+            desk.send("\r")
+            desk.wait("Sign in to")
+            assert prompts(desk, "Claude Agent") == [], "a message left before sign-in"
+            desk.click("Log in with Fixture")
+            desk.wait("What is in this project?")
+            desk.wait("Ready. Describe")
+            assert "Fixture sign-in page" in desk.raw.decode(errors="replace")
+            desk.send("\r")
+            desk.wait("copy answer")
+            assert prompts(desk, "Claude Agent") == ["What is in this project?"]
+            # Guided access moved the agent off its own "auto" mode.
+            desk.wait("Manual mode")
+
+            # Copy puts the exact code on the terminal's clipboard (OSC 52).
+            desk.click("▪ copy ", dx=2)
+            desk.wait("Copied")
+            sent = desk.raw.split(b"\x1b]52;c;")[1].split(b"\x07")[0]
+            assert base64.b64decode(sent).decode() == 'print("hello")  # copy me', sent
+
+            # Switch the model by clicking the route.
+            desk.click("Fixture Large", dx=2)
+            desk.click("Fixture Small")
+            desk.wait("Fixture Small")
+            desk.send("Again please")
+            desk.send("\r")
+            desk.wait("Response ready")
+            desk.wheel_to("Answer from small")
+            assert 'model = "small"' in (desk.state / "config.toml").read_text(), "the choice was not remembered"
+
+            # Reject, then allow, by mouse.
+            note = desk.project / "note.txt"
+            desk.send("edit the note\r")
+            desk.click("Reject")
+            desk.wait("Permission: no")
+            assert note.read_text() == "hello\n"
+            desk.send("edit the note\r")
+            desk.click("Allow once")
+            desk.wait("Permission: once")
+            assert note.read_text() == "hello there\n"
+
+            # Move to another source with a half-written message.
+            (desk.homes["Codex"] / "signed-in").write_text("yes")
+            (desk.homes["Antigravity"] / "signed-in").write_text("yes")
+            desk.send("carry this over")
+            desk.send("\x0f")
+            desk.wait("Switch source")
+            desk.click("Codex")
+            desk.wait("Continued from Claude Agent")
+            desk.wait("carry this over")
+            desk.wait("Ready. Describe")
+            assert prompts(desk, "Codex") == [], "switching sent something by itself"
+            desk.send("\r")
+            desk.wait("Response ready")
+            desk.wheel_to("carried a transcript")
+            handed = prompts(desk, "Codex")[0]
+            assert "What is in this project?" in handed and handed.endswith("carry this over"), handed
+
+            # An agent's own slash command, picked from the list.
+            desk.send("/rev")
+            desk.wait("Review the current changes")
+            desk.send("\t")
+            desk.wait("/review")
+            desk.send("\r")
+            desk.wait("copy answer")
+            assert prompts(desk, "Codex")[-1].strip() == "/review"
+
+            # A pasted key is never drawn, and lands in a private file.
+            desk.send("\x1b4")
+            desk.click("API keys")
+            desk.send("/")
+            desk.send("openrouter\r")
+            desk.click("OpenRouter")
+            desk.wait("paste your API key")
+            desk.send("\x1b[200~sk-or-fixture-secret\x1b[201~")
+            desk.wait("••••")
+            desk.send("\x1b[A")
+            keyfile = desk.state / "keys.toml"
+            assert not keyfile.exists()
+            assert b"sk-or-fixture-secret" not in desk.raw, "a key was drawn on screen"
+            desk.send("\x1b")
+
+            # The council: three sources, one question, nobody may act.
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("council\r")
+            desk.wait("COUNCIL")
+            for name in ("Antigravity", "Claude Agent", "Codex"):
+                desk.click(f"☐ {name}")
+                desk.wait(f"☑ {name}")
+            before = note.read_text()
+            desk.send("edit the note for me")
+            desk.send("\r")
+            desk.wait("merge them", 30)
+            assert note.read_text() == before, "a council member changed a file"
+            modes = [m["params"]["modeId"] for m in trace(desk, "Antigravity") if m.get("method") == "session/set_mode"]
+            assert modes == ["plan"], modes
+            desk.click("Continue with this")
+            desk.wait("Continued from the council")
+            desk.send("\x11")
+        finally:
+            desk.close()
+        assert desk.process.returncode == 0, desk.process.returncode
+    print(f"PASS: {columns}x{lines} sign-in, copy, model switch, approvals, handoff, commands, key privacy and council")
+
+
+def saved_key():
+    """`alt keys` stores a piped value privately and never prints it."""
+    import subprocess
+    from capture_switchboard import binary
+    with tempfile.TemporaryDirectory() as root:
+        run = lambda *a, **k: subprocess.run([str(binary), "--data-dir", root, *a], capture_output=True, text=True, **k)
+        done = run("keys", "set", "NVIDIA_API_KEY", input="nv-secret\n")
+        assert done.returncode == 0 and "nv-secret" not in done.stdout + done.stderr, done
+        assert run("keys").stdout == "NVIDIA_API_KEY\n"
+        mode = stat.S_IMODE(os.stat(Path(root) / "keys.toml").st_mode)
+        assert mode == 0o600, oct(mode)
+        archive = Path(root).parent / f"{Path(root).name}-backup.tar.gz"
+        try:
+            done = run("state", "backup", str(archive))
+            if done.returncode == 0:
+                import tarfile
+                assert not any("keys.toml" in n for n in tarfile.open(archive).getnames()), "a backup holds keys"
+            else:
+                raise AssertionError(done.stderr)
+        finally:
+            archive.unlink(missing_ok=True)
+    print("PASS: saved keys are private, unprinted and left out of backups")
+
+
+if __name__ == "__main__":
+    from concurrent.futures import ThreadPoolExecutor
+    saved_key()
+    with ThreadPoolExecutor() as pool:
+        list(pool.map(lambda size: journey(*size), [(120, 40), (80, 24)]))

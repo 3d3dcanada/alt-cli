@@ -1,0 +1,966 @@
+//! Views for the Switchboard, the route bar and the Council. A child of `view`
+//! so it shares that module's palette and drawing helpers.
+use super::*;
+use crate::{
+    agents::ControlKind,
+    tui::{
+        council::MemberState,
+        markdown,
+        sources::{GROUPS, Light, SourceKey},
+    },
+};
+use serde_json::json;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
+
+/// Cut to a display width, marking the cut.
+pub(super) fn fit(text: &str, width: usize) -> String {
+    if text.width() <= width {
+        return text.to_owned();
+    }
+    let mut out = String::new();
+    let mut used = 0;
+    for c in text.chars() {
+        let w = c.width().unwrap_or(0);
+        if used + w + 1 > width {
+            break;
+        }
+        out.push(c);
+        used += w;
+    }
+    if width > 0 {
+        out.push('…');
+    }
+    out
+}
+
+/// The route: where a message goes from this folder, as clickable stations.
+/// While a task runs, a pulse travels along the wire.
+pub(super) fn route(frame: &mut Frame, app: &mut App, area: Rect) {
+    if area.width < 30 {
+        return;
+    }
+    let live = app.connected;
+    let profile = app.active_profile();
+    let agent = profile
+        .as_ref()
+        .is_some_and(|p| p.provider == crate::config::Provider::Agent);
+    let control = |kind: ControlKind| {
+        app.controls
+            .iter()
+            .find(|c| c.kind == kind)
+            .map(|c| c.label().to_owned())
+    };
+    let folder = app
+        .preferences
+        .project
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("/")
+        .to_owned();
+    let mut stations: Vec<(String, Hit, Color, usize)> = vec![
+        (folder, Hit::Button("project"), TEXT(), 14),
+        (
+            app.active_name()
+                .unwrap_or_else(|| "choose a source".into()),
+            Hit::Manage("source-switch".into(), json!({})),
+            ACCENT(),
+            24,
+        ),
+    ];
+    if let Some(p) = &profile {
+        let model = control(ControlKind::Model).unwrap_or_else(|| {
+            if p.model == "default" {
+                "its default model".into()
+            } else {
+                // Hosted ids are long; the last part names the model.
+                p.model.rsplit('/').next().unwrap_or(&p.model).to_owned()
+            }
+        });
+        stations.push((
+            model,
+            Hit::Manage("control-open".into(), json!({"kind":"model"})),
+            ACCENT(),
+            26,
+        ));
+        let effort = if agent {
+            control(ControlKind::Effort).map(|e| format!("{e} effort"))
+        } else {
+            use crate::inference::Thinking;
+            match p.effective_inference().effective_thinking() {
+                Thinking::Default => None,
+                choice => Some(format!("think {}", choice.label().to_lowercase())),
+            }
+        };
+        if let Some(effort) = effort {
+            stations.push((
+                effort,
+                Hit::Manage("control-open".into(), json!({"kind":"effort"})),
+                MUTED(),
+                16,
+            ));
+        }
+    }
+    match control(ControlKind::Mode).filter(|_| agent) {
+        Some(mode) => stations.push((
+            format!("{mode} mode"),
+            Hit::Manage("control-open".into(), json!({"kind":"mode"})),
+            ACCENT2(),
+            18,
+        )),
+        None => stations.push((
+            app.preferences.access_policy.label().into(),
+            Hit::Button("access"),
+            ACCENT2(),
+            18,
+        )),
+    }
+    let wire = if area.width >= 100 { 5usize } else { 3 };
+    let room = area.width as usize - wire * (stations.len() - 1) - stations.len() * 2;
+    let mut widths: Vec<usize> = stations
+        .iter()
+        .map(|(text, _, _, max)| text.width().min(*max))
+        .collect();
+    while widths.iter().sum::<usize>() > room {
+        let widest = (0..widths.len()).max_by_key(|i| widths[*i]).unwrap_or(0);
+        if widths[widest] <= 4 {
+            break;
+        }
+        widths[widest] -= 1;
+    }
+    let total: usize = widths.iter().map(|w| w + 2).sum::<usize>() + wire * (stations.len() - 1);
+    let pulse = (app.busy && app.motion.level.moves())
+        .then(|| (motion::now() / 28.0) as usize % (total + 12));
+    let mut x = area.x;
+    let last = stations.len() - 1;
+    for (i, ((text, hit, color, _), width)) in stations.into_iter().zip(widths).enumerate() {
+        let w = (width + 2) as u16;
+        if x + w > area.right() {
+            break;
+        }
+        let rect = Rect::new(x, area.y, w, 1);
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(
+                    if i == 0 {
+                        "◇ "
+                    } else if live {
+                        "◆ "
+                    } else {
+                        "◇ "
+                    },
+                    style(if live { GOOD() } else { MUTED() }),
+                ),
+                Span::styled(fit(&text, width), style(color)),
+            ])),
+            rect,
+        );
+        app.hits.push((rect, hit));
+        x += w;
+        if i < last && x + wire as u16 <= area.right() {
+            let buf = frame.buffer_mut();
+            let gap = u16::from(wire == 5);
+            for n in gap..wire as u16 - gap {
+                let at = (x + n - area.x) as usize;
+                let glow = pulse.map_or(0.0, |p| {
+                    (1.0 - (p as f64 - at as f64).abs() / 6.0).clamp(0.0, 1.0)
+                });
+                buf[(x + n, area.y)]
+                    .set_char('━')
+                    .set_fg(motion::blend(BORDER(), ACCENT(), glow));
+            }
+            x += wire as u16;
+        }
+    }
+}
+
+fn light(light: Light) -> (&'static str, Color) {
+    match light {
+        Light::Live => ("◉", GOOD()),
+        Light::Ready => ("●", ACCENT()),
+        Light::Needs => ("◐", WARN()),
+        Light::Off => ("○", MUTED()),
+    }
+}
+
+/// A row of clickable tabs; returns nothing, fills hits.
+fn tabs(frame: &mut Frame, app: &mut App, area: Rect, items: Vec<(String, bool, Hit)>) {
+    let mut x = area.x;
+    for (label, active, hit) in items {
+        let width = label.width() as u16 + 2;
+        if x + width > area.right() {
+            break;
+        }
+        let rect = Rect::new(x, area.y, width, 1);
+        frame.render_widget(
+            Paragraph::new(format!(" {label} ")).style(if active {
+                Style::default()
+                    .bg(SELECT())
+                    .fg(ACCENT())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                style(MUTED())
+            }),
+            rect,
+        );
+        app.hits.push((rect, hit));
+        x += width + 1;
+    }
+}
+
+pub(super) fn sources(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(4),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    let searching = app.source_search || !app.source_query.text.is_empty();
+    let heading = if searching {
+        Line::from(vec![
+            Span::styled("Search ", style(MUTED())),
+            Span::styled(app.source_query.text.clone(), style(TEXT())),
+            Span::styled(if app.source_search { "▍" } else { "" }, style(ACCENT())),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("SWITCHBOARD ", style(ACCENT()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "Use a subscription, an API key or your own computer",
+                style(MUTED()),
+            ),
+        ])
+    };
+    frame.render_widget(Paragraph::new(heading), rows[0]);
+    let counts: Vec<usize> = (0..GROUPS.len())
+        .map(|g| {
+            app.sources
+                .iter()
+                .filter(|s| s.key != SourceKey::Add)
+                .filter(|s| s.group == g || (g == 4 && s.group > 0))
+                .count()
+        })
+        .collect();
+    let narrow = area.width < 82;
+    let items = GROUPS
+        .iter()
+        .enumerate()
+        .map(|(g, name)| {
+            let name = match (narrow, g) {
+                (true, 3) => "Local",
+                (true, 4) => "All",
+                _ => name,
+            };
+            (
+                format!("{name} {}", counts[g]),
+                g == app.source_group,
+                Hit::SourceGroup(g),
+            )
+        })
+        .collect();
+    tabs(frame, app, rows[1], items);
+
+    let grid = rows[2];
+    let columns = (grid.width / 36).clamp(1, 4);
+    app.source_columns = columns as usize;
+    let shown: Vec<_> = app.shown_sources().into_iter().cloned().collect();
+    if shown.is_empty() {
+        let text = if searching {
+            "Nothing matches. Press Esc to clear the search."
+        } else {
+            "Nothing connected yet.\n\nOpen Subscriptions to use a plan you already pay for, API keys to paste a key, or This computer for a local model."
+        };
+        frame.render_widget(
+            Paragraph::new(text)
+                .wrap(Wrap { trim: false })
+                .style(style(TEXT())),
+            inset(grid, 1, 1),
+        );
+    }
+    let tile_height = 4u16;
+    let per_page = (grid.height / tile_height).max(1) as usize;
+    let row = app.source_selected / columns as usize;
+    app.source_scroll = app
+        .source_scroll
+        .clamp((row + 1).saturating_sub(per_page), row);
+    let first = app.source_scroll * columns as usize;
+    let width = grid.width / columns;
+    for (n, source) in shown
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(per_page * columns as usize)
+    {
+        let at = (n - first) as u16;
+        let rect = Rect::new(
+            grid.x + (at % columns) * width,
+            grid.y + (at / columns) * tile_height,
+            width.saturating_sub(1),
+            tile_height,
+        );
+        let selected = n == app.source_selected && !app.nav_focus;
+        let (glyph, color) = light(source.light);
+        let room = rect.width.saturating_sub(4) as usize;
+        let edge = if source.light == Light::Live {
+            GOOD()
+        } else if selected {
+            BORDER_FOCUSED()
+        } else {
+            BORDER()
+        };
+        let mark = match &source.key {
+            SourceKey::Agent(_) => "plan",
+            SourceKey::Preset(_) if source.group == 2 => "key",
+            SourceKey::Preset(_) => "local",
+            SourceKey::Connection(_) | SourceKey::Add => "",
+        };
+        let mut frame_block = Block::default()
+            .borders(Borders::ALL)
+            .border_type(if selected {
+                BorderType::Thick
+            } else {
+                BorderType::Rounded
+            })
+            .border_style(style(edge))
+            .title(Line::from(vec![
+                Span::styled(format!(" {glyph} "), style(color)),
+                Span::styled(
+                    format!(
+                        "{} ",
+                        fit(&source.name, room.saturating_sub(mark.len() + 4))
+                    ),
+                    style(if source.light == Light::Off {
+                        MUTED()
+                    } else {
+                        TEXT()
+                    })
+                    .add_modifier(Modifier::BOLD),
+                ),
+            ]))
+            .style(Style::default().bg(if selected { SELECT() } else { PANEL() }));
+        if !mark.is_empty() {
+            frame_block = frame_block.title(
+                Line::styled(format!(" {mark} "), style(MUTED()))
+                    .alignment(ratatui::layout::Alignment::Right),
+            );
+        }
+        frame.render_widget(
+            Paragraph::new(vec![
+                Line::styled(fit(&source.detail, room), style(TEXT())),
+                Line::styled(fit(&source.state, room), style(color)),
+            ])
+            .block(frame_block.padding(ratatui::widgets::Padding::horizontal(1))),
+            rect,
+        );
+        app.hits.push((rect, Hit::Source(n)));
+    }
+    let more = shown
+        .len()
+        .saturating_sub(first + per_page * columns as usize);
+    let mut actions: Vec<(String, Hit)> = vec![
+        ("Search /".into(), Hit::Button("source-find")),
+        (
+            "Add a command".into(),
+            Hit::Manage("source-add-command".into(), json!({})),
+        ),
+        (
+            "Update agent list".into(),
+            Hit::Manage("source-update-list".into(), json!({})),
+        ),
+    ];
+    if app.source_group == 0 && !app.config.profiles.is_empty() {
+        actions.insert(0, ("Council".into(), Hit::Button("council")));
+    }
+    chips(frame, app, rows[3], actions);
+    if more > 0 || app.source_scroll > 0 {
+        let text = format!("{} of {}  ↕", app.source_selected + 1, shown.len());
+        frame.render_widget(
+            Paragraph::new(text)
+                .alignment(ratatui::layout::Alignment::Right)
+                .style(style(MUTED())),
+            Rect::new(rows[3].right().saturating_sub(14), rows[3].y, 14, 1),
+        );
+    }
+}
+
+/// Small labelled buttons that carry their own action.
+pub(super) fn chips(frame: &mut Frame, app: &mut App, area: Rect, items: Vec<(String, Hit)>) {
+    let mut x = area.x;
+    for (label, hit) in items {
+        let width = label.width() as u16 + 2;
+        if x + width > area.right() {
+            break;
+        }
+        let rect = Rect::new(x, area.y, width, 1);
+        frame.render_widget(
+            Paragraph::new(format!(" {label} ")).style(Style::default().bg(SELECT()).fg(ACCENT())),
+            rect,
+        );
+        app.hits.push((rect, hit));
+        x += width + 1;
+    }
+}
+
+pub(super) fn council(frame: &mut Frame, app: &mut App, area: Rect) {
+    let started = !app.council.members.is_empty();
+    let rows = Layout::vertical([
+        Constraint::Length(2),
+        Constraint::Length(3),
+        Constraint::Min(4),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    frame.render_widget(
+        Paragraph::new(Line::from(vec![
+            Span::styled("COUNCIL ", style(ACCENT()).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                "One question, several sources, side by side. Members only read.",
+                style(MUTED()),
+            ),
+        ])),
+        Rect::new(rows[0].x, rows[0].y, rows[0].width, 1),
+    );
+    let names: Vec<String> = app.config.profiles.keys().cloned().collect();
+    let picks = names
+        .into_iter()
+        .map(|name| {
+            let on = app.council.picked.contains(&name);
+            (
+                format!("{} {}", if on { "☑" } else { "☐" }, fit(&name, 20)),
+                on,
+                Hit::Manage("council-toggle".into(), json!({"name":name})),
+            )
+        })
+        .collect();
+    tabs(
+        frame,
+        app,
+        Rect::new(rows[0].x, rows[0].y + 1, rows[0].width, 1),
+        picks,
+    );
+    frame.render_widget(
+        block(" Ask the council · Enter sends ", !app.nav_focus),
+        rows[1],
+    );
+    editor(
+        frame,
+        inset(rows[1], 1, 1),
+        &app.council_editor,
+        false,
+        !app.nav_focus && app.dialog.is_none(),
+    );
+    if !started {
+        frame.render_widget(
+            Paragraph::new("Tick two to four sources above, type a question and press Enter.\n\nEveryone gets the same question about this project. Compare the answers, then continue with the one you trust, or let one member merge them.\n\nEach source counts against its own plan or key.")
+                .wrap(Wrap { trim: false })
+                .style(style(TEXT())),
+            inset(rows[2], 1, 1),
+        );
+    } else {
+        let count = app.council.members.len();
+        let fits = (rows[2].width / 30).clamp(1, count as u16) as usize;
+        let first = app.council.focus.saturating_sub(fits - 1).min(count - fits);
+        let width = rows[2].width / fits as u16;
+        for slot in 0..fits {
+            let index = first + slot;
+            let rect = Rect::new(
+                rows[2].x + slot as u16 * width,
+                rows[2].y,
+                width.saturating_sub(u16::from(slot + 1 < fits)),
+                rows[2].height,
+            );
+            let focused = index == app.council.focus;
+            let member = &app.council.members[index];
+            let th = theme::cur();
+            let seconds = member
+                .took
+                .unwrap_or_else(|| member.started.elapsed())
+                .as_secs();
+            let (glyph, color, note) = match &member.state {
+                MemberState::Connecting => (
+                    th.spinner[motion::spin(th.spinner.len())].to_owned(),
+                    WARN(),
+                    "connecting".to_owned(),
+                ),
+                MemberState::Answering => (
+                    th.spinner[motion::spin(th.spinner.len())].to_owned(),
+                    ACCENT(),
+                    format!("{seconds}s"),
+                ),
+                MemberState::Done => ("◉".into(), GOOD(), format!("{seconds}s")),
+                MemberState::Failed(_) => ("○".into(), BAD(), "no answer".into()),
+            };
+            let title = Line::from(vec![
+                Span::styled(format!(" {glyph} "), style(color)),
+                Span::styled(
+                    fit(&member.name, rect.width.saturating_sub(18) as usize),
+                    style(TEXT()).add_modifier(Modifier::BOLD),
+                ),
+                Span::styled(format!(" · {note} "), style(MUTED())),
+            ]);
+            let inner = inset(rect, 2, 1);
+            let mut laid =
+                markdown::render(&member.answer, inner.width as usize, TEXT(), &theme::cur());
+            if let MemberState::Failed(reason) = &member.state {
+                laid.extend(markdown::plain(reason, inner.width as usize, BAD()));
+            }
+            let view = inner.height.saturating_sub(1) as usize;
+            let bottom = laid.len().saturating_sub(view);
+            let scroll = member.scroll.min(bottom);
+            let done = member.state == MemberState::Done;
+            frame.render_widget(block(title, focused), rect);
+            app.council.members[index].scroll = scroll;
+            app.hits.push((
+                rect,
+                Hit::Manage("council-focus".into(), json!({"index":index})),
+            ));
+            for (y, row) in laid.into_iter().skip(scroll).take(view).enumerate() {
+                let line = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+                frame.render_widget(Paragraph::new(row.line), line);
+                if let Some(copy) = row.copy {
+                    app.hits
+                        .push((line, Hit::Manage("copy".into(), json!({"text":&*copy}))));
+                }
+            }
+            if done {
+                let actions = ["council-continue", "council-copy"].map(|a| {
+                    let (action, state) = App::member_action(a, index);
+                    (
+                        if a == "council-copy" {
+                            "Copy"
+                        } else {
+                            "Continue with this"
+                        }
+                        .to_owned(),
+                        Hit::Manage(action, state),
+                    )
+                });
+                chips(
+                    frame,
+                    app,
+                    Rect::new(inner.x, inner.bottom().saturating_sub(1), inner.width, 1),
+                    actions.into(),
+                );
+            }
+        }
+    }
+    let done = app
+        .council
+        .members
+        .iter()
+        .filter(|m| m.state == MemberState::Done)
+        .count();
+    let mut actions = vec![if app.council.running() {
+        (
+            "Stop".to_owned(),
+            Hit::Manage("council-stop".into(), json!({})),
+        )
+    } else {
+        (
+            "Ask".to_owned(),
+            Hit::Manage("council-ask".into(), json!({})),
+        )
+    }];
+    if done >= 2 && !app.council.running() {
+        let name = app
+            .council
+            .members
+            .get(app.council.focus)
+            .map(|m| m.name.clone())
+            .unwrap_or_default();
+        actions.push((
+            format!("Let {} merge them", fit(&name, 24)),
+            Hit::Manage("council-merge".into(), json!({})),
+        ));
+    }
+    actions.push(("Add sources".into(), Hit::Nav(Page::Connections)));
+    chips(frame, app, rows[3], actions);
+}
+
+/// `/command` and `@file` suggestions, floating just above the composer.
+pub(super) fn suggestions(frame: &mut Frame, app: &mut App, composer: Rect) {
+    let found = app.suggestions();
+    if found.is_empty() || app.dialog.is_some() {
+        return;
+    }
+    let height = (found.len() as u16 + 2).min(composer.y.saturating_sub(frame.area().y));
+    if height < 3 {
+        return;
+    }
+    let width = composer.width.min(76);
+    let rect = Rect::new(composer.x, composer.y - height, width, height);
+    frame.render_widget(Clear, rect);
+    frame.render_widget(block(" Tab picks · click works too ", true), rect);
+    let inner = inset(rect, 1, 1);
+    let picked = app.suggestion.min(found.len() - 1);
+    for (i, item) in found.iter().take(inner.height as usize).enumerate() {
+        let line = Rect::new(inner.x, inner.y + i as u16, inner.width, 1);
+        let name = fit(&item.insert, inner.width as usize / 2);
+        let gap = 24usize.saturating_sub(name.width()).max(1);
+        let hint = fit(
+            &item.hint,
+            (inner.width as usize).saturating_sub(name.width() + gap + 1),
+        );
+        frame.render_widget(
+            Paragraph::new(Line::from(vec![
+                Span::styled(format!(" {name}"), style(ACCENT())),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(hint, style(MUTED())),
+            ]))
+            .style(Style::default().bg(if i == picked { SELECT() } else { PANEL() })),
+            line,
+        );
+        app.hits
+            .push((line, Hit::Manage("suggest-pick".into(), json!({"index":i}))));
+    }
+}
+
+/// The conversation, one laid-out row per terminal row.
+pub(super) fn conversation(frame: &mut Frame, app: &mut App, area: Rect) {
+    let focused = !app.tools_focus && !app.nav_focus;
+    let title = app
+        .session
+        .as_ref()
+        .map(|s| format!(" Conversation · {} ", fit(&s.profile_name, 30)))
+        .unwrap_or_else(|| " Conversation ".into());
+    frame.render_widget(block(title, focused), area);
+    let inner = Rect::new(
+        area.x + 2,
+        area.y + 1,
+        area.width.saturating_sub(4),
+        area.height.saturating_sub(2),
+    );
+    if inner.width < 8 || inner.height == 0 {
+        return;
+    }
+    let width = inner.width as usize;
+    let th = theme::cur();
+    type Laid = (Line<'static>, Option<Hit>);
+    let mut rows: Vec<Laid> = Vec::new();
+    if app.messages.is_empty() {
+        for (text, color) in [
+            ("What would you like to make or figure out?", TEXT()),
+            ("", TEXT()),
+            ("Examples · click one to start with it", ACCENT()),
+        ] {
+            rows.push((line(text, color), None));
+        }
+        for text in [
+            "Explain how this project works.",
+            "Add a settings screen with a dark theme.",
+            "Help me understand and fix this error.",
+            "Run the checks and explain any failures.",
+        ] {
+            rows.push((
+                line(format!("• {text}"), MUTED()),
+                Some(Hit::Manage("compose".into(), json!({"text":text}))),
+            ));
+        }
+        rows.push((line("", TEXT()), None));
+        rows.push((
+            line(
+                if app.config.profiles.is_empty() {
+                    "No source yet. Click here to open the Switchboard."
+                } else {
+                    "Your first message connects the selected source."
+                },
+                MUTED(),
+            ),
+            app.config
+                .profiles
+                .is_empty()
+                .then_some(Hit::Nav(Page::Connections)),
+        ));
+    }
+    let newest = app.messages.len().saturating_sub(1);
+    let reveal = app
+        .messages
+        .back()
+        .filter(|m| m.role == "Assistant")
+        .map(|m| {
+            let len = m.text.chars().count();
+            (len, app.motion.reveal(newest, len, app.busy))
+        });
+    let latest_answer = app.messages.iter().rposition(|m| m.role == "Assistant");
+    for (index, message) in app.messages.iter().enumerate() {
+        let badge = match message.role {
+            "You" => ACCENT2(),
+            "Notice" => WARN(),
+            "Thinking" => MUTED(),
+            "Verification" => GOOD(),
+            _ => ACCENT(),
+        };
+        // Asides take one line until opened, so the answer stays in view.
+        if matches!(message.role, "Thinking" | "Verification") {
+            let open = app.expanded.contains(&index);
+            let mark = if open { "▾" } else { "▸" };
+            let label = if message.role == "Thinking" {
+                let words = message.text.split_whitespace().count();
+                Line::styled(
+                    format!("{mark} thinking · {words} words"),
+                    style(MUTED()).add_modifier(Modifier::ITALIC),
+                )
+            } else {
+                let first = message.text.split(". ").next().unwrap_or_default();
+                Line::styled(fit(&format!("{mark} {first}"), width), style(GOOD()))
+            };
+            rows.push((
+                label,
+                Some(Hit::Manage("expand".into(), json!({"index":index}))),
+            ));
+            if open {
+                rows.extend(
+                    app.layout_cache
+                        .get(&message.text, width, false, MUTED(), &th)
+                        .iter()
+                        .map(|r| (r.line.clone(), None)),
+                );
+            }
+            continue;
+        }
+        rows.push((Line::default(), None));
+        let name = match message.role {
+            "Assistant" if !message.author.is_empty() => message.author.to_uppercase(),
+            role => role.to_uppercase(),
+        };
+        rows.push((
+            Line::from(vec![
+                Span::styled(format!("{} ", th.led_on), style(badge)),
+                Span::styled(
+                    format!("{} ", fit(&name, width.saturating_sub(4))),
+                    style(badge).add_modifier(Modifier::BOLD),
+                ),
+            ]),
+            None,
+        ));
+        let partial = reveal
+            .filter(|(len, shown)| index == newest && shown < len)
+            .map(|(_, shown)| message.text.chars().take(shown).collect::<String>());
+        let markdown = message.role == "Assistant";
+        let fresh;
+        let laid: &[markdown::Row] = match &partial {
+            // A growing reply changes every frame; caching it would only churn.
+            Some(text) => {
+                fresh = markdown::render(text, width, TEXT(), &th);
+                &fresh
+            }
+            None => app
+                .layout_cache
+                .get(&message.text, width, markdown, TEXT(), &th),
+        };
+        rows.extend(laid.iter().map(|r| {
+            (
+                r.line.clone(),
+                r.copy
+                    .as_ref()
+                    .map(|c| Hit::Manage("copy".into(), json!({"text":&**c}))),
+            )
+        }));
+        if partial.is_some() || (index == newest && app.busy && markdown) {
+            // A soft cursor rides the end of a reply that is still arriving.
+            match rows.last_mut() {
+                Some((last, _)) if last.width() < width => {
+                    last.spans.push(Span::styled("▍", style(ACCENT())))
+                }
+                _ => rows.push((line("▍", ACCENT()), None)),
+            }
+        } else if message.role == "You" || Some(index) == latest_answer {
+            // One quiet action per row keeps every one a full-width target.
+            let state = json!({"index":index});
+            let (label, action) = if message.role == "You" {
+                ("↺ edit and resend", "message-reuse")
+            } else {
+                ("▪ copy answer", "message-copy")
+            };
+            rows.push((
+                Line::styled(label, style(BORDER_FOCUSED()).add_modifier(Modifier::DIM)),
+                Some(Hit::Manage(action.into(), state)),
+            ));
+        }
+    }
+    if !app.plan.is_empty() {
+        let open = app.busy || app.expanded.contains(&usize::MAX);
+        let done = app.plan.iter().filter(|(s, _)| s == "completed").count();
+        rows.push((
+            Line::styled(
+                format!(
+                    "{} plan · {done} of {} done",
+                    if open { "▾" } else { "▸" },
+                    app.plan.len()
+                ),
+                style(ACCENT2()),
+            ),
+            Some(Hit::Manage("expand".into(), json!({"index":usize::MAX}))),
+        ));
+        for (status, step) in app.plan.iter().filter(|_| open) {
+            let (glyph, color) = match status.as_str() {
+                "completed" => ("☑", GOOD()),
+                "in_progress" => ("◐", WARN()),
+                _ => ("☐", MUTED()),
+            };
+            for (n, row) in markdown::plain(step, width.saturating_sub(2), TEXT())
+                .into_iter()
+                .enumerate()
+            {
+                let mut spans = vec![Span::styled(
+                    if n == 0 {
+                        format!("{glyph} ")
+                    } else {
+                        "  ".into()
+                    },
+                    style(color),
+                )];
+                spans.extend(row.line.spans);
+                rows.push((Line::from(spans), None));
+            }
+        }
+    }
+    if app.busy {
+        rows.push((Line::default(), None));
+        let agent = app
+            .session
+            .as_ref()
+            .is_some_and(|s| s.profile.provider == crate::config::Provider::Agent);
+        let activity = if !app.permissions.is_empty() {
+            "Waiting for your tool approval".into()
+        } else if agent {
+            app.tools
+                .iter()
+                .rev()
+                .find(|t| t.status == "in_progress" || t.status == "pending")
+                .map_or_else(|| "Thinking".to_owned(), |t| t.title.clone())
+        } else {
+            app.inference_status
+                .as_ref()
+                .map(|s| s.stage.label())
+                .unwrap_or("Preparing saved task and source context")
+                .to_owned()
+        };
+        rows.push((
+            Line::styled(
+                fit(
+                    &format!(
+                        "{} Working · {}s · {activity}",
+                        th.spinner[motion::spin(th.spinner.len())],
+                        app.turn_started.map(|s| s.elapsed().as_secs()).unwrap_or(0),
+                    ),
+                    width,
+                ),
+                style(WARN()),
+            ),
+            None,
+        ));
+    }
+    if let Some(s) = &app.inference_status {
+        let limit = |n: Option<u32>| n.map_or("no limit".to_owned(), |v| v.to_string());
+        for text in [
+            format!(
+                "Calls left: {} · generated tokens left: {}",
+                limit(s.remaining_requests),
+                limit(s.remaining_generated_tokens)
+            ),
+            format!(
+                "Prompt: {} / {} · output reserve: {}",
+                s.input_tokens
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "unknown".into()),
+                s.input_allowance,
+                app.session
+                    .as_ref()
+                    .map(|session| session
+                        .profile
+                        .context_tokens
+                        .saturating_sub(s.input_allowance))
+                    .unwrap_or(s.output_allowance)
+            ),
+        ] {
+            rows.push((line(fit(&text, width), MUTED()), None));
+        }
+    }
+    let view = inner.height as usize;
+    let bottom = rows.len().saturating_sub(view);
+    app.chat_scroll = app.chat_scroll.min(bottom.min(u16::MAX as usize) as u16);
+    let top = bottom - app.chat_scroll as usize;
+    let total = rows.len();
+    for (y, (text, hit)) in rows.into_iter().skip(top).take(view).enumerate() {
+        let rect = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+        frame.render_widget(Paragraph::new(text), rect);
+        if let Some(hit) = hit {
+            app.hits.push((rect, hit));
+        }
+    }
+    if bottom > 0 {
+        let track = area.height.saturating_sub(2) as usize;
+        let size = (view * track / total).clamp(1, track);
+        let at = (top * (track - size)).checked_div(bottom).unwrap_or(0);
+        let buf = frame.buffer_mut();
+        for y in at..at + size {
+            buf[(area.right() - 1, area.y + 1 + y as u16)]
+                .set_char('┃')
+                .set_fg(ACCENT());
+        }
+        app.hits.push((
+            Rect::new(area.right() - 1, area.y + 1, 1, track as u16),
+            Hit::Manage(
+                "chat-scrollbar".into(),
+                json!({"top":area.y+1,"track":track,"bottom":bottom}),
+            ),
+        ));
+        if app.chat_scroll > 0 {
+            let label = " ↓ newest ";
+            let rect = Rect::new(
+                area.right().saturating_sub(13),
+                area.bottom() - 1,
+                label.chars().count() as u16,
+                1,
+            );
+            frame.render_widget(
+                Paragraph::new(label).style(Style::default().bg(SELECT()).fg(ACCENT())),
+                rect,
+            );
+            app.hits
+                .push((rect, Hit::Manage("chat-bottom".into(), json!({}))));
+        }
+    }
+}
+
+/// Laid-out finished messages, so a long conversation does not re-wrap 60 times
+/// a second. Entries unused for a while are dropped.
+#[derive(Default)]
+pub struct LayoutCache {
+    rows: std::collections::HashMap<u64, (u64, Vec<markdown::Row>)>,
+    turn: u64,
+}
+impl LayoutCache {
+    pub fn get(
+        &mut self,
+        text: &str,
+        width: usize,
+        markdown: bool,
+        color: Color,
+        th: &theme::Theme,
+    ) -> &[markdown::Row] {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        (text, width, markdown, th.name).hash(&mut hasher);
+        format!("{color:?}").hash(&mut hasher);
+        let key = hasher.finish();
+        self.turn += 1;
+        let turn = self.turn;
+        if self.rows.len() > 600 {
+            self.rows.retain(|_, (used, _)| *used + 300 > turn);
+        }
+        let entry = self.rows.entry(key).or_insert_with(|| {
+            (
+                turn,
+                if markdown {
+                    markdown::render(text, width, color, th)
+                } else {
+                    markdown::plain(text, width, color)
+                },
+            )
+        });
+        entry.0 = turn;
+        &entry.1
+    }
+}

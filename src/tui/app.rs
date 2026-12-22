@@ -44,9 +44,10 @@ pub enum Page {
     Files,
     Jobs,
     Context,
+    Council,
 }
 impl Page {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::Home,
         Self::Chat,
         Self::Models,
@@ -58,13 +59,14 @@ impl Page {
         Self::Files,
         Self::Jobs,
         Self::Context,
+        Self::Council,
     ];
     pub fn name(self) -> &'static str {
         match self {
             Self::Home => "Home",
             Self::Chat => "Workspace",
             Self::Models => "Models",
-            Self::Connections => "Connections",
+            Self::Connections => "Sources",
             Self::Sessions => "Conversations",
             Self::Settings => "Settings",
             Self::Help => "Help",
@@ -72,6 +74,7 @@ impl Page {
             Self::Files => "Project files",
             Self::Jobs => "Terminal jobs",
             Self::Context => "Context & memory",
+            Self::Council => "Council",
         }
     }
 }
@@ -124,12 +127,18 @@ pub enum Hit {
     Field(usize),
     Choice(usize),
     Composer,
+    /// A labelled action with its own data, as in menus.
+    Manage(String, Value),
+    Source(usize),
+    SourceGroup(usize),
 }
 
 #[derive(Debug, Clone)]
 pub struct Message {
     pub role: &'static str,
     pub text: String,
+    /// The source that wrote an answer; stays with it when a conversation moves.
+    pub author: String,
 }
 #[derive(Debug, Clone)]
 pub struct Tool {
@@ -154,6 +163,17 @@ pub struct ConnectionForm {
     pub original: Option<String>,
     /// Thinking dialect from a provider preset (A03); Auto otherwise.
     pub dialect: crate::inference::Dialect,
+    /// The preset that filled this form; supplies limits the form does not show.
+    pub preset: Option<usize>,
+}
+/// A vendor's own sign-in command, run in this terminal while Alt steps aside.
+#[derive(Debug, Clone)]
+pub struct TerminalVisit {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub label: String,
+    pub remove_env: Vec<String>,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum BrowserKind {
@@ -368,6 +388,32 @@ pub struct App {
     pub layout: LayoutMode,
     pub home_selected: usize,
     pub connection_selected: usize,
+    pub sources: Vec<super::sources::Source>,
+    pub source_group: usize,
+    pub source_selected: usize,
+    pub source_scroll: usize,
+    /// Tiles per row in the last frame, so arrow keys move as drawn.
+    pub source_columns: usize,
+    pub source_query: Editor,
+    pub source_search: bool,
+    /// Model, effort and mode switches of the connected agent.
+    pub controls: Vec<crate::agents::Control>,
+    /// `/commands` the connected agent offers: name and description.
+    pub commands: Vec<(String, String)>,
+    /// The agent's current plan: status and step.
+    pub plan: Vec<(String, String)>,
+    pub cost: Option<String>,
+    pub handoff: Option<workspace::Handoff>,
+    pub sign_in: Option<String>,
+    pub pending_terminal: Option<TerminalVisit>,
+    pub council: super::council::Council,
+    pub council_editor: Editor,
+    /// Text for the terminal's clipboard, sent after the next frame.
+    pub clipboard: Option<String>,
+    /// Thinking messages the user opened, by position.
+    pub expanded: std::collections::HashSet<usize>,
+    pub layout_cache: view::LayoutCache,
+    pub suggestion: usize,
     pub session_selected: usize,
     pub settings_selected: usize,
     pub settings_tab: usize,
@@ -454,6 +500,7 @@ impl App {
     pub fn load(root: PathBuf, requested_engine: PathBuf, profile: Option<String>) -> Result<Self> {
         private_dir(&root)?;
         let root = root.canonicalize()?;
+        crate::keys::open(&root);
         let mut recovery = Vec::new();
         let config = recover_settings(&root, "config.toml", Config::load, &mut recovery)?;
         let preferences =
@@ -495,6 +542,26 @@ impl App {
             layout,
             home_selected: 0,
             connection_selected: 0,
+            sources: Vec::new(),
+            source_group: 0,
+            source_selected: 0,
+            source_scroll: 0,
+            source_columns: 1,
+            source_query: Editor::default(),
+            source_search: false,
+            controls: Vec::new(),
+            commands: Vec::new(),
+            plan: Vec::new(),
+            cost: None,
+            handoff: None,
+            sign_in: None,
+            pending_terminal: None,
+            council: Default::default(),
+            council_editor: Editor::default(),
+            clipboard: None,
+            expanded: Default::default(),
+            layout_cache: Default::default(),
+            suggestion: 0,
             session_selected: 0,
             settings_selected: 0,
             settings_tab: 0,
@@ -1082,6 +1149,12 @@ impl App {
             Page::Context => Some("context-refresh"),
             _ => None,
         };
+        if page == Page::Connections {
+            self.refresh_sources();
+            if self.config.profiles.is_empty() && self.source_group == 0 {
+                self.source_group(1);
+            }
+        }
         if let Some(action) = action
             && self.job.is_none()
             && let Err(e) = self.workbench_action(action)
@@ -1115,9 +1188,15 @@ impl App {
         Ok(())
     }
     pub fn add_message(&mut self, role: &'static str, text: impl Into<String>) {
+        let author = if role == "Assistant" {
+            self.active_name().unwrap_or_default()
+        } else {
+            String::new()
+        };
         self.messages.push_back(Message {
             role,
             text: display_text(&text.into()),
+            author,
         });
         while self.messages.len() > 200
             || self.messages.iter().map(|m| m.text.len()).sum::<usize>() > 240_000
@@ -1187,6 +1266,50 @@ impl App {
             Some("usage_update") => {
                 self.context_used = update["used"].as_u64();
                 self.context_size = update["size"].as_u64();
+                if let Some(amount) = update["cost"]["amount"].as_f64() {
+                    self.cost = Some(format!(
+                        "{amount:.2} {}",
+                        update["cost"]["currency"].as_str().unwrap_or("USD")
+                    ));
+                }
+            }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = update["content"]["text"].as_str() {
+                    let text = display_text(text);
+                    match self.messages.back_mut() {
+                        Some(last) if last.role == "Thinking" && last.text.len() < 40_000 => {
+                            last.text.push_str(&text)
+                        }
+                        _ if !text.trim().is_empty() => self.add_message("Thinking", text),
+                        _ => {}
+                    }
+                }
+            }
+            Some("plan") => {
+                self.plan = update["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| {
+                        (
+                            e["status"].as_str().unwrap_or("pending").to_owned(),
+                            display_text(e["content"].as_str().unwrap_or_default()),
+                        )
+                    })
+                    .collect();
+            }
+            Some("available_commands_update") => {
+                self.commands = update["availableCommands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| {
+                        Some((
+                            display_text(c["name"].as_str()?),
+                            display_text(c["description"].as_str().unwrap_or_default()),
+                        ))
+                    })
+                    .collect();
             }
             _ => {}
         }
@@ -1205,7 +1328,10 @@ impl App {
                 .context("Choose a connection first. Open Connections to get started")?;
             (name.into(), p.clone())
         };
-        ensure!(self.engine_ready(), runtime::ENGINE_MISSING);
+        ensure!(
+            profile.provider == Provider::Agent || self.engine_ready(),
+            runtime::ENGINE_MISSING
+        );
         let mut options = workspace::Options {
             root: self.root.clone(),
             requested_engine: self.requested_engine.clone(),
@@ -1213,6 +1339,8 @@ impl App {
             profile_name: name,
             profile,
             resume,
+            sign_in: self.sign_in.take(),
+            handoff: self.handoff.clone(),
         };
         self.launch_io("Loading conversation and project brief", move || {
             let store = Store::open(&options.root)?;
@@ -1263,11 +1391,19 @@ impl App {
         self.context_used = None;
         self.context_size = None;
         self.inference_status = None;
+        self.controls.clear();
+        self.commands.clear();
+        self.plan.clear();
+        self.cost = None;
         self.chat_scroll = 0;
+        if let Some(handoff) = &options.handoff {
+            self.show_handoff(&handoff.event());
+        }
         if options.resume.is_some() {
             for event in history {
                 match event["type"].as_str() {
                     Some("user") => self.add_message("You", event["text"].as_str().unwrap_or("")),
+                    Some("handoff") => self.show_handoff(&event),
                     Some("update") => self.apply_update(&event["data"]),
                     Some("error") => {
                         self.add_message("Notice", event["text"].as_str().unwrap_or(""))
@@ -1289,6 +1425,38 @@ impl App {
         self.set_page(Page::Chat);
         self.notify("Connecting your workspace… You can keep using the interface.");
         Ok(())
+    }
+
+    /// Show the messages a conversation arrived with, then where it came from.
+    fn show_handoff(&mut self, event: &Value) {
+        for row in event["messages"].as_array().into_iter().flatten() {
+            let role = if row[0] == "User" { "You" } else { "Assistant" };
+            self.add_message(role, row[1].as_str().unwrap_or_default());
+            if role == "Assistant"
+                && let Some(last) = self.messages.back_mut()
+            {
+                last.author = event["from"].as_str().unwrap_or("Assistant").into();
+            }
+        }
+        self.add_message(
+            "Notice",
+            format!(
+                "Continued from {}. Your next message carries this transcript.",
+                event["from"].as_str().unwrap_or("another source")
+            ),
+        );
+    }
+
+    pub fn agent_session(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.profile.provider == Provider::Agent)
+    }
+
+    pub fn copy(&mut self, text: String) {
+        let size = text.chars().count();
+        self.clipboard = Some(text);
+        self.notify(format!("Copied {size} characters."));
     }
 
     pub fn send_prompt(&mut self) -> Result<()> {
@@ -1384,6 +1552,7 @@ impl App {
             workspace::Update::Ready(session) => {
                 let session = *session;
                 self.session = Some(session);
+                self.handoff = None;
                 self.connecting = false;
                 self.connected = true;
                 self.notify("Ready. Describe what you want to do.");
@@ -1426,6 +1595,8 @@ impl App {
                 let reason = value["stopReason"].as_str().unwrap_or("end_turn");
                 if reason == "cancelled" {
                     self.notify("Task stopped. You can continue with another message.");
+                } else if self.turn_tools == 0 && self.agent_session() {
+                    self.notify("Response ready.");
                 } else if self.turn_tools == 0 {
                     self.add_message("Notice", "No tools ran for this message. Earlier results do not verify a fresh check.");
                     self.notify("Response ready. No tools ran in this turn.");
@@ -1456,6 +1627,15 @@ impl App {
                 self.restore_pending();
                 self.add_message("Notice", &error);
                 self.error(error);
+            }
+            workspace::Update::Controls(controls) => self.controls = controls,
+            workspace::Update::SignIn(needed) => {
+                self.busy = false;
+                self.connecting = false;
+                self.connected = false;
+                self.permissions.clear();
+                self.restore_pending();
+                self.show_sign_in(needed);
             }
             workspace::Update::Progress(progress) => self.progress_status(progress.stage),
             workspace::Update::Inference(status) => {
@@ -1488,6 +1668,23 @@ impl App {
     pub fn permission(&mut self, choice: usize) -> Result<()> {
         if let Some((id, params)) = self.permissions.pop_front() {
             let allow = choice > 0;
+            // The agent's own "always" is remembered by the agent, not by Alt.
+            if choice == 2
+                && let Some((option, _)) = always_option(&params)
+            {
+                self.workspace
+                    .as_ref()
+                    .context("Workspace disconnected")?
+                    .send(workspace::Command::PermissionOption {
+                        id,
+                        option,
+                        allow: true,
+                    })?;
+                self.notify("Allowed. The agent remembers this choice.");
+                self.permission_selected = 0;
+                self.permission_scroll = 0;
+                return Ok(());
+            }
             if choice == 2 {
                 // A blanket choice covers only the scope the user is looking at.
                 match crate::toolbox::ApprovalScope::of(&params) {
@@ -1913,6 +2110,7 @@ impl App {
             focus: 0,
             original: Some(name.clone()),
             dialect: p.effective_inference().dialect,
+            preset: None,
         }));
         Ok(())
     }
@@ -1971,6 +2169,7 @@ impl App {
                     focus: 1,
                     original: None,
                     dialect: preset.dialect,
+                    preset: Some(index),
                 }));
                 if let Some(key) = preset.key_env.filter(|k| std::env::var_os(k).is_none()) {
                     self.error(format!(
@@ -1995,6 +2194,7 @@ impl App {
                     focus: 1,
                     original: None,
                     dialect: crate::inference::Dialect::Auto,
+                    preset: None,
                 }));
             }
             MenuAction::Template(index) => {
@@ -2067,6 +2267,12 @@ impl App {
         self.session = None;
         self.connected = false;
         self.messages.clear();
+        self.expanded.clear();
+        self.plan.clear();
+        self.controls.clear();
+        self.commands.clear();
+        self.cost = None;
+        self.handoff = None;
         self.tools.clear();
         self.composer.clear();
         self.trust_session = false;
@@ -2253,6 +2459,7 @@ impl App {
                     api_key_env: None,
                     local_model: Some(model.id),
                     inference: None,
+                    agent_options: Default::default(),
                     runtime_key: None,
                 };
                 self.config.upsert(name.clone(), profile)?;
@@ -2735,6 +2942,18 @@ fn recover_settings<T: Default>(
     }
 }
 
+/// The agent's own "allow from now on" choice: option id and label.
+pub fn always_option(params: &Value) -> Option<(String, String)> {
+    params["options"].as_array()?.iter().find_map(|o| {
+        (o["kind"] == "allow_always").then(|| {
+            Some((
+                o["optionId"].as_str()?.to_owned(),
+                display_text(o["name"].as_str()?),
+            ))
+        })?
+    })
+}
+
 pub fn tool_content(content: &Value) -> String {
     let mut text = String::new();
     if let Some(items) = content.as_array() {
@@ -2745,12 +2964,17 @@ pub fn tool_content(content: &Value) -> String {
             }
             if item["type"] == "diff" {
                 text.push_str(&format!("File: {}\n", item["path"].as_str().unwrap_or("")));
-                for line in item["oldText"].as_str().unwrap_or("").lines() {
-                    text.push_str(&format!("- {line}\n"));
-                }
-                for line in item["newText"].as_str().unwrap_or("").lines() {
-                    text.push_str(&format!("+ {line}\n"));
-                }
+                // Agents send whole files; show what changed, with context.
+                let old = item["oldText"].as_str().unwrap_or("");
+                let new = item["newText"].as_str().unwrap_or("");
+                text.push_str(
+                    &similar::TextDiff::configure()
+                        .timeout(Duration::from_millis(200))
+                        .diff_lines(old, new)
+                        .unified_diff()
+                        .context_radius(3)
+                        .to_string(),
+                );
             }
             if text.len() > 64_000 {
                 break;
@@ -2826,9 +3050,12 @@ pub async fn run(
     // terminal in one write, wrapped in a synchronized update. Terminals never
     // show half a frame, even when motion repaints the whole screen.
     let _ = ratatui::try_init()?;
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(
-        std::io::BufWriter::with_capacity(1 << 20, std::io::stdout()),
-    ))?;
+    let screen = || {
+        ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(
+            std::io::BufWriter::with_capacity(1 << 20, std::io::stdout()),
+        ))
+    };
+    let mut terminal = screen()?;
     let _restore = Restore;
     execute!(std::io::stdout(), EnableBracketedPaste)?;
     if app.preferences.mouse {
@@ -2866,6 +3093,7 @@ pub async fn run(
             update=async{app.workbench.terminal.as_mut().expect("guarded terminal").rx.recv().await},if app.workbench.terminal.is_some()=>{
                 match update {Some(Ok(value))=>{app.workbench.screen=value["screen"].as_str().unwrap_or("").into();if let Ok(record)=serde_json::from_value::<crate::jobs::Record>(value["record"].clone())&&let Some(r)=app.workbench.jobs.iter_mut().find(|r|r.id==record.id){*r=record;}},Some(Err(error))=>{app.workbench.attached=false;app.workbench.terminal=None;app.notify(error);let _=app.workbench_action("jobs-refresh");},None=>{app.workbench.terminal=None;app.workbench.attached=false;}}
             },
+            (index,update)=app.council.next()=>app.council.update(index,update),
             event=app.job_rx.recv()=>{if let Some(event)=event && let Err(error)=app.job_event(event){app.error(error);}},
             event=events.next()=>{
                 let Some(event)=event else{break;};
@@ -2876,6 +3104,42 @@ pub async fn run(
                     _=>Ok(()),
                 };
                 if let Err(error)=result{app.error(error);}
+            }
+        }
+        if let Some(text) = app.clipboard.take() {
+            use std::io::Write;
+            // OSC 52: the terminal owns the clipboard, so this works over SSH too.
+            let mut out = std::io::stdout();
+            write!(out, "\x1b]52;c;{}\x07", base64(text.as_bytes()))?;
+            out.flush()?;
+        }
+        if let Some(visit) = app.pending_terminal.take() {
+            // Stop reading keys first: they belong to the sign-in program now.
+            drop(events);
+            let outcome =
+                visit_terminal(&visit, &app.preferences.project, app.preferences.mouse).await;
+            events = EventStream::new();
+            // Ctrl+C there ended the sign-in, not Alt.
+            shutdown.set(crate::process::shutdown_signal());
+            // A new screen redraws everything. `Terminal::clear` would ask the
+            // terminal where its cursor is, and fail if it does not answer.
+            execute!(
+                std::io::stdout(),
+                crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+            )?;
+            terminal = screen()?;
+            match outcome {
+                Ok(true) => {
+                    app.notify(format!("Back from {}. Connecting again.", visit.label));
+                    if let Err(error) = app.start_workspace(app.session.clone()) {
+                        app.error(error);
+                    }
+                }
+                Ok(false) => app.notify(format!(
+                    "{} sign-in did not finish. Choose the source to try again.",
+                    visit.label
+                )),
+                Err(error) => app.error(error),
             }
         }
         // Something changed: show it within one fast frame.
@@ -2901,6 +3165,63 @@ pub async fn run(
     crate::jobs::stop_owned(&app.root).await?;
     hardware.abort();
     Ok(())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const SET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = u32::from(chunk[0]) << 16
+            | u32::from(*chunk.get(1).unwrap_or(&0)) << 8
+            | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() {
+                SET[(n >> (18 - 6 * i) & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+    }
+    out
+}
+
+/// Leave Alt's screen, run the vendor's own sign-in with the real terminal, and
+/// come back. Alt neither reads nor records what is typed or shown there.
+async fn visit_terminal(visit: &TerminalVisit, cwd: &Path, mouse: bool) -> Result<bool> {
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
+    let mut out = std::io::stdout();
+    execute!(
+        out,
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    )?;
+    disable_raw_mode()?;
+    println!(
+        "\n{} sign-in. This is its own program; Alt returns when it exits.\n",
+        visit.label
+    );
+    let mut command = tokio::process::Command::new(&visit.program);
+    command
+        .args(&visit.args)
+        .envs(&visit.env)
+        .current_dir(cwd)
+        .env_remove("CLAUDECODE");
+    for name in &visit.remove_env {
+        command.env_remove(name);
+    }
+    let status = command.status().await;
+    enable_raw_mode()?;
+    execute!(out, EnterAlternateScreen, EnableBracketedPaste)?;
+    if mouse {
+        execute!(out, EnableMouseCapture)?;
+    }
+    Ok(status
+        .with_context(|| format!("Could not start {}", visit.program.display()))?
+        .success())
 }
 
 #[cfg(test)]
@@ -3098,6 +3419,7 @@ mod recovery_tests {
                 api_key_env: None,
                 local_model: None,
                 inference: None,
+                agent_options: Default::default(),
                 runtime_key: None,
             },
         };
@@ -3496,6 +3818,7 @@ mod recovery_tests {
             api_key_env: None,
             local_model: None,
             inference: Some(settings.clone()),
+            agent_options: Default::default(),
             runtime_key: None,
         };
         Config::create(data.path(), profile).unwrap();

@@ -170,7 +170,7 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         wait_for(b"Ready. Describe")
         assert sum(json.loads(line).get("method") == "session/new" for line in trace.read_text().splitlines()) >= 4, "Resume must rebuild a bounded context without restoring legacy tools"
         send(b"\x1b4")
-        wait_for(b"Saved connections")
+        wait_for(b"SWITCHBOARD")
         send(b"e")
         wait_for(b"Server address")
         send(b"\t\x15")

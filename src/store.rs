@@ -25,6 +25,27 @@ pub struct SessionSummary {
     pub archived: bool,
 }
 
+/// Switching a new database to WAL reports "locked" at once, ignoring the busy
+/// timeout, when another workspace is opening it too. It is quick, so wait.
+fn enter_wal(db: &Connection) -> Result<()> {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let mode = db.query_row("PRAGMA journal_mode=WAL", [], |r| r.get::<_, String>(0));
+        match mode {
+            Ok(_) => return Ok(()),
+            Err(rusqlite::Error::SqliteFailure(error, _))
+                if matches!(
+                    error.code,
+                    rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked
+                ) && std::time::Instant::now() < deadline =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         crate::config::private_dir(root)?;
@@ -36,7 +57,8 @@ impl Store {
         // (measured 550 ms mean per append on a busy disk, so a long reply
         // lagged minutes behind the model); a power loss can drop the newest
         // events, never corrupt older ones. Edits keep their own journal.
-        db.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;")?;
+        enter_wal(&db)?;
+        db.execute_batch("PRAGMA synchronous=NORMAL;")?;
         crate::schema::migrate(&mut db,&root.join("sessions.db"),1,concat!("
             CREATE TABLE IF NOT EXISTS sessions (
                 id TEXT PRIMARY KEY, engine_id TEXT NOT NULL, cwd TEXT NOT NULL,
@@ -53,8 +75,15 @@ impl Store {
         Ok(Self(db))
     }
 
+    /// Take the write lock up front. A transaction that starts by reading and
+    /// then writes fails at once when another workspace wrote in between; one
+    /// that starts by writing waits its turn under the busy timeout.
+    fn write(&self) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+        rusqlite::Transaction::new_unchecked(&self.0, rusqlite::TransactionBehavior::Immediate)
+    }
+
     pub fn create(&self, session: &Session) -> Result<()> {
-        let tx = self.0.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute("INSERT INTO sessions(id, engine_id, cwd, profile_name, profile) VALUES (?1,?2,?3,?4,?5)",
             params![session.id, session.engine_id, session.cwd, session.profile_name, serde_json::to_string(&session.profile)?])?;
         tx.execute(
@@ -114,7 +143,7 @@ impl Store {
             serde_json::to_value(&identity)? == serde_json::to_value(&before)?,
             "Allocation recovery cannot change the saved model, provider, endpoint or authentication binding"
         );
-        let tx = self.0.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute(
             "UPDATE sessions SET profile=?1 WHERE id=?2",
             params![serde_json::to_string(&profile)?, id],
@@ -129,8 +158,18 @@ impl Store {
         Ok(session)
     }
 
+    /// The vendor's agent opened a new session for a saved conversation.
+    pub fn rebind_engine(&self, id: &str, engine_id: &str) -> Result<()> {
+        let changed = self.0.execute(
+            "UPDATE sessions SET engine_id=?1 WHERE id=?2",
+            params![engine_id, id],
+        )?;
+        ensure!(changed == 1, "Saved session not found");
+        Ok(())
+    }
+
     pub fn append(&self, id: &str, event: &serde_json::Value) -> Result<()> {
-        let tx = self.0.unchecked_transaction()?;
+        let tx = self.write()?;
         ensure!(
             tx.query_row("SELECT count(*) FROM sessions WHERE id=?1", [id], |r| r
                 .get::<_, i64>(0))?
@@ -499,5 +538,43 @@ mod tests {
             .pragma_query_value(None, "synchronous", |r| r.get(0))
             .unwrap();
         assert_eq!(sync, 1, "NORMAL: one fsync per append made streaming lag");
+    }
+}
+
+#[cfg(test)]
+mod concurrency {
+    use super::*;
+    #[test]
+    fn several_workspaces_can_record_at_the_same_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let agent = crate::agents::find(dir.path(), "claude").unwrap();
+        std::thread::scope(|scope| {
+            for worker in 0..4 {
+                let (root, agent) = (dir.path(), &agent);
+                scope.spawn(move || {
+                    for turn in 0..8 {
+                        // Opening and closing is part of the race.
+                        let store = Store::open(root).unwrap();
+                        let id = format!("{worker}-{turn}");
+                        store
+                            .create(&Session {
+                                id: id.clone(),
+                                engine_id: id.clone(),
+                                cwd: "/".into(),
+                                profile_name: "p".into(),
+                                profile: Profile::agent(agent, None),
+                            })
+                            .unwrap();
+                        for n in 0..10 {
+                            let event = serde_json::json!({"type":"user","text":n.to_string()});
+                            store.append(&id, &event).unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        let store = Store::open(dir.path()).unwrap();
+        assert_eq!(store.list().unwrap().len(), 32);
+        assert_eq!(store.recent_history("3-7").unwrap().len(), 10);
     }
 }

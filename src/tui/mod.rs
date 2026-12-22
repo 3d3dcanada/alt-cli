@@ -3,6 +3,7 @@ mod fx;
 mod input;
 mod keys;
 pub(crate) mod motion;
+mod sources;
 mod task;
 pub(crate) mod theme;
 mod view;
@@ -24,6 +25,8 @@ pub fn record(event: &Event) -> Value {
     }
 }
 
+mod council;
 mod management;
+mod markdown;
 
 mod verification;

@@ -4,6 +4,9 @@
 
 use super::{app::*, fx, input::Editor, motion, theme};
 use crate::{display_text, models::human_bytes};
+#[path = "board.rs"]
+mod board;
+pub use board::LayoutCache;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},
@@ -181,10 +184,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Line::from(vec![
                 Span::styled("ALT", style(ACCENT()).add_modifier(Modifier::BOLD)),
                 Span::styled(" // ", style(ACCENT2())),
-                Span::styled("LOCAL WORKSPACE", style(MUTED())),
+                Span::styled("ANY MODEL, ONE DESK", style(MUTED())),
             ]),
             line(app.page.name(), TEXT()),
-            line(crate::BUILD_LABEL, MUTED()),
         ],
     );
     // M04: the wordmark is a two-accent gradient.
@@ -194,13 +196,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ACCENT(),
         ACCENT2(),
     );
-    let model = app
-        .session
-        .as_ref()
-        .filter(|_| app.page == Page::Chat)
-        .map(|s| s.profile.model.clone())
-        .or_else(|| app.current_profile().map(|(_, p)| p.model.clone()))
-        .unwrap_or_else(|| "Choose a model to get started".into());
     // Connection LED, access badge and a context meter share one line; the
     // second line animates while a task runs so the state is visible at a glance.
     let meter = match (app.context_used, app.context_size) {
@@ -210,8 +205,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             format!(
                 " ctx ▕{}▏ {}K/{}K",
                 meter_bar(fill, 10),
-                used / 1024,
-                size / 1024
+                used / 1000,
+                size / 1000
             )
         }
         _ => String::new(),
@@ -233,23 +228,27 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             th.spinner[motion::spin(th.spinner.len())],
         )
     } else if app.connected {
-        ("Connected · saved locally", GOOD(), "")
+        (
+            if area.width < 100 {
+                "Connected"
+            } else {
+                "Connected · saved locally"
+            },
+            GOOD(),
+            "",
+        )
     } else {
-        ("Local-first · you choose the model", MUTED(), "")
+        ("Ready when you are", MUTED(), "")
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(
-                    format!("{} ", if app.connected { th.led_on } else { th.led_off }),
-                    style(if app.connected { GOOD() } else { MUTED() }),
-                ),
-                Span::styled(model, style(ACCENT())),
-                Span::styled(
-                    format!("  · {}", app.preferences.access_policy.label()),
-                    style(ACCENT2()),
-                ),
-            ]),
+            Line::styled(
+                app.cost
+                    .as_ref()
+                    .map(|c| format!("this conversation {c}"))
+                    .unwrap_or_else(|| crate::BUILD_LABEL.into()),
+                style(MUTED()),
+            ),
             Line::from(vec![
                 Span::styled(format!("{spinner} "), style(state_color)),
                 Span::styled(state_text, style(state_color)),
@@ -258,6 +257,16 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ])
         .alignment(ratatui::layout::Alignment::Right),
         header[1],
+    );
+    board::route(
+        frame,
+        app,
+        Rect::new(
+            header[0].x,
+            root[0].y + 2,
+            root[0].width.saturating_sub(4),
+            1,
+        ),
     );
     // Layout modes: Sidebar (vertical nav), TopTabs / BottomTabs (horizontal),
     // Split (sidebar plus a live activity column on wide terminals).
@@ -296,7 +305,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Home => home(frame, app, content),
         Page::Chat => chat(frame, app, content),
         Page::Models => models(frame, app, content),
-        Page::Connections => connections(frame, app, content),
+        Page::Connections => board::sources(frame, app, content),
+        Page::Council => board::council(frame, app, content),
         Page::Sessions => sessions(frame, app, content),
         Page::Settings => settings(frame, app, content),
         Page::Help => help(frame, content, app.help_scroll),
@@ -358,7 +368,7 @@ fn splash(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
     const LOGO: [&str; 2] = ["▄▀█ █   ▀█▀", "█▀█ █▄▄  █ "];
-    const TAGLINE: &str = "L O C A L   W O R K S P A C E";
+    const TAGLINE: &str = "A N Y   M O D E L ,   O N E   D E S K";
     let reveal = motion::stepped(motion::ease_out_cubic(t / 0.45), 4);
     let top = area.y + area.height.saturating_sub(6) / 2;
     let logo_x = area.x + area.width.saturating_sub(11) / 2;
@@ -742,8 +752,8 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
 /// Horizontal page tab strip shared by the TopTabs and BottomTabs layouts.
 fn tab_strip(frame: &mut Frame, app: &mut App, area: Rect, width: u16) {
     let labels = [
-        "Home", "Chat", "Models", "Links", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
-        "Memory",
+        "Home", "Chat", "Models", "Sources", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
+        "Memory", "Council",
     ];
     let visible = (width as usize / 10).clamp(3, 7);
     let active = Page::ALL.iter().position(|p| *p == app.page).unwrap_or(0);
@@ -954,7 +964,12 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             Page::Models => {
                 "←→ Library / Server / Hub   ↑↓ Select   Enter Use/Open   R Refresh   I Import   S Search"
             }
-            Page::Connections => "↑↓ Select   Enter Use   A Add   E Edit   T Test   Delete Remove",
+            Page::Connections => {
+                "Arrows Choose   Enter Open   [ ] Group   / Search   E Edit   T Test   Delete Remove"
+            }
+            Page::Council => {
+                "Enter Ask   Ctrl+T Next member   PgUp/PgDn Scroll   Click ☐ to add a member"
+            }
             Page::Sessions => {
                 "↑↓ Select   Enter Resume   / Search   R Rename   E Export   Delete Archive"
             }
@@ -1347,11 +1362,13 @@ fn home(frame: &mut Frame, app: &mut App, area: Rect) {
 }
 
 fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
-    let th = theme::cur();
-    let compact = area.height < 12;
+    // On a short screen the answer matters more than an empty box: the composer
+    // starts at one line and grows with what is typed.
+    let typed = app.composer.text.split('\n').count().clamp(1, 3) as u16;
+    let composer = if area.height < 20 { typed + 2 } else { 5 };
     let rows = Layout::vertical([
-        Constraint::Min(if compact { 3 } else { 5 }),
-        Constraint::Length(if compact { 3 } else { 5 }),
+        Constraint::Min(3),
+        Constraint::Length(composer),
         Constraint::Length(1),
     ])
     .split(area);
@@ -1365,140 +1382,7 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
         (rows[0], None)
     };
     if conversation.width > 0 {
-        let mut lines = Vec::new();
-        if app.messages.is_empty() {
-            lines.extend([
-                line("What would you like to make or figure out?", TEXT()),
-                line("", TEXT()),
-                line("Examples", ACCENT()),
-                line("• Explain how this project works.", MUTED()),
-                line("• Add a settings screen with a dark theme.", MUTED()),
-                line("• Help me understand and fix this error.", MUTED()),
-                line("• Run the checks and explain any failures.", MUTED()),
-                line("", TEXT()),
-                line("Your first message connects the selected model.", MUTED()),
-                line("No model selected? Open Connections first.", MUTED()),
-            ]);
-        }
-        let newest = app.messages.len().saturating_sub(1);
-        let reveal = app
-            .messages
-            .back()
-            .filter(|m| m.role != "You" && m.role != "Notice")
-            .map(|m| {
-                let len = m.text.chars().count();
-                (len, app.motion.reveal(newest, len, app.busy))
-            });
-        for (index, message) in app.messages.iter().enumerate() {
-            let partial = reveal
-                .filter(|(len, shown)| index == newest && shown < len)
-                .map(|(_, shown)| message.text.chars().take(shown).collect::<String>());
-            let body = partial.as_deref().unwrap_or(&message.text);
-            lines.push(line("", TEXT()));
-            let (badge_color, led) = if message.role == "You" {
-                (ACCENT2(), th.led_on)
-            } else if message.role == "Notice" {
-                (WARN(), th.led_on)
-            } else {
-                (ACCENT(), th.led_on)
-            };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{led} "), style(badge_color)),
-                Span::styled(
-                    format!(" {} ", message.role.to_uppercase()),
-                    style(badge_color).add_modifier(Modifier::BOLD),
-                ),
-            ]));
-            let mut code = false;
-            for text in body.lines() {
-                if text.starts_with("```") {
-                    code = !code;
-                    lines.push(line(text, MUTED()));
-                    continue;
-                }
-                lines.push(Line::styled(
-                    text.to_string(),
-                    if code {
-                        Style::default().bg(SELECT()).fg(TEXT())
-                    } else if text.starts_with('#') {
-                        style(ACCENT())
-                    } else {
-                        style(TEXT())
-                    },
-                ));
-            }
-            if partial.is_some() {
-                // A soft cursor rides the end of a reply that is still arriving.
-                match lines.last_mut() {
-                    Some(last) if !body.ends_with('\n') => {
-                        last.spans.push(Span::styled("▍", style(ACCENT())))
-                    }
-                    _ => lines.push(line("▍", ACCENT())),
-                }
-            }
-        }
-        if app.busy {
-            let frame_index = motion::spin(th.spinner.len());
-            lines.push(Line::from(vec![
-                Span::styled(format!("{} ", th.spinner[frame_index]), style(WARN())),
-                Span::styled(
-                    format!(
-                        "Working · {}s · {}",
-                        app.turn_started.map(|s| s.elapsed().as_secs()).unwrap_or(0),
-                        if !app.permissions.is_empty() {
-                            "Waiting for your tool approval"
-                        } else {
-                            app.inference_status
-                                .as_ref()
-                                .map(|s| s.stage.label())
-                                .unwrap_or("Preparing saved task and source context")
-                        }
-                    ),
-                    style(WARN()),
-                ),
-            ]));
-        }
-        if let Some(s) = &app.inference_status {
-            lines.push(line(
-                format!(
-                    "Calls left: {} · generated tokens left: {}",
-                    s.remaining_requests
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "no limit".into()),
-                    s.remaining_generated_tokens
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "no limit".into())
-                ),
-                MUTED(),
-            ));
-            lines.push(line(
-                format!(
-                    "Prompt: {} / {} · output reserve: {}",
-                    s.input_tokens
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unknown".into()),
-                    s.input_allowance,
-                    app.session
-                        .as_ref()
-                        .map(|session| session
-                            .profile
-                            .context_tokens
-                            .saturating_sub(s.input_allowance))
-                        .unwrap_or(s.output_allowance)
-                ),
-                MUTED(),
-            ));
-        }
-        let paragraph = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(block(" Conversation ", !app.tools_focus && !app.nav_focus));
-        let count = paragraph
-            .line_count(conversation.width)
-            .min(u16::MAX as usize) as u16;
-        let scroll = count
-            .saturating_sub(conversation.height.saturating_sub(2))
-            .saturating_sub(app.chat_scroll);
-        frame.render_widget(paragraph.scroll((scroll, 0)), conversation);
+        board::conversation(frame, app, conversation);
     }
     if let Some(activity) = activity {
         activity_column(frame, app, activity);
@@ -1535,6 +1419,7 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
         ]
     };
     buttons(frame, app, rows[2], &choices);
+    board::suggestions(frame, app, rows[1]);
 }
 
 fn selectable_list(
@@ -1762,110 +1647,6 @@ fn models(frame: &mut Frame, app: &mut App, area: Rect) {
         ],
     };
     buttons(frame, app, rows[4], &buttons_list);
-}
-
-fn connections(frame: &mut Frame, app: &mut App, area: Rect) {
-    let rows = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(4),
-        Constraint::Length(4),
-        Constraint::Length(1),
-    ])
-    .split(area);
-    paragraph(
-        frame,
-        rows[0],
-        vec![
-            line("Where your model runs", TEXT()),
-            line(
-                "Choose a saved connection, or add one with the guided setup.",
-                MUTED(),
-            ),
-        ],
-    );
-    let items = app
-        .config
-        .profiles
-        .iter()
-        .map(|(name, p)| {
-            (
-                format!(
-                    "{}{}",
-                    if *name == app.config.default_profile {
-                        "● "
-                    } else {
-                        "  "
-                    },
-                    name
-                ),
-                format!(
-                    "{} · {}",
-                    p.model,
-                    if p.local_model.is_some() {
-                        "local file"
-                    } else if p.provider == crate::config::Provider::Ollama {
-                        "Ollama"
-                    } else {
-                        "compatible API"
-                    }
-                ),
-            )
-        })
-        .collect();
-    if app.config.profiles.is_empty() {
-        frame.render_widget(Paragraph::new("No connections yet.\n\nChoose Add connection below. Alt will help you select your application, check its address, and choose a model.").wrap(Wrap{trim:false}).block(block(" Connections ",true)),rows[1]);
-    } else {
-        selectable_list(
-            frame,
-            app,
-            rows[1],
-            "Saved connections",
-            items,
-            app.connection_selected,
-        );
-    }
-    if let Some((name, p)) = app.config.profiles.iter().nth(app.connection_selected) {
-        paragraph(
-            frame,
-            rows[2],
-            vec![
-                line(
-                    format!(
-                        "{name} · {} context tokens · {} steps per turn",
-                        p.context_tokens, p.max_turns
-                    ),
-                    TEXT(),
-                ),
-                line(
-                    if p.local_model.is_some() {
-                        "Alt loads this model locally in CPU mode.".into()
-                    } else {
-                        p.endpoint.clone()
-                    },
-                    MUTED(),
-                ),
-                line(
-                    format!(
-                        "Authentication: {}",
-                        p.api_key_env.as_deref().unwrap_or("none configured")
-                    ),
-                    MUTED(),
-                ),
-            ],
-        );
-    }
-    buttons(
-        frame,
-        app,
-        rows[3],
-        &[
-            ("Use", "use-connection"),
-            ("Add connection", "connect"),
-            ("Edit", "edit-connection"),
-            ("Test", "test-connection"),
-            ("Remove", "remove-connection"),
-        ],
-    );
 }
 
 fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -2391,10 +2172,16 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Dialog::Input {
             title,
             hint,
-            editor: input,
+            editor: mut input,
             multiline,
-            ..
+            action,
         } => {
+            // A pasted key is never drawn: show its length only.
+            if matches!(&action, InputAction::Manager { action, .. } if action.starts_with("key-"))
+            {
+                let count = input.text.chars().count();
+                input = Editor::new("•".repeat(count.min(60)));
+            }
             frame.render_widget(block(format!(" {title} "), true), rect);
             let rows = Layout::vertical([
                 Constraint::Length(4),
@@ -2556,13 +2343,16 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             );
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)])
                 .split(inset(rect, 2, 1));
-            let text = format!(
-                "REQUEST\n{}\n\nRESULT / FILE CHANGES\n{}",
-                tool_request(&tool.input),
-                tool.content
-            );
+            let mut text: Vec<Line> = display_text(&format!(
+                "REQUEST\n{}\n\nRESULT / FILE CHANGES",
+                tool_request(&tool.input)
+            ))
+            .lines()
+            .map(|l| line(l, TEXT()))
+            .collect();
+            text.extend(change_lines(&tool.content));
             frame.render_widget(
-                Paragraph::new(display_text(&text))
+                Paragraph::new(text)
                     .wrap(Wrap { trim: false })
                     .scroll((scroll, 0)),
                 rows[0],
@@ -2570,6 +2360,25 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             buttons(frame, app, rows[1], &[("Close", "modal-submit")]);
         }
     }
+}
+
+/// Tool output with diff colours: added, removed and hunk headers.
+fn change_lines(text: &str) -> Vec<Line<'static>> {
+    let mut diff = false;
+    display_text(text)
+        .lines()
+        .map(|l| {
+            diff |= l.starts_with("@@ ") || l.starts_with("File: ");
+            let color = match l.chars().next() {
+                Some('+') if diff => GOOD(),
+                Some('-') if diff => BAD(),
+                Some('@') if diff => ACCENT2(),
+                _ if l.starts_with("File: ") => ACCENT(),
+                _ => TEXT(),
+            };
+            line(l, color)
+        })
+        .collect()
 }
 
 fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -2621,24 +2430,29 @@ fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             ),
         ],
     );
-    let details = format!(
-        "{}\n{}",
-        tool_request(&tool["rawInput"]),
-        tool_content(&tool["content"])
+    let mut details = change_lines(&tool_content(&tool["content"]));
+    details.extend(
+        display_text(&tool_request(&tool["rawInput"]))
+            .lines()
+            .map(|l| line(l, TEXT())),
     );
     frame.render_widget(
-        Paragraph::new(display_text(&details))
+        Paragraph::new(details)
             .wrap(Wrap { trim: false })
             .scroll((app.permission_scroll, 0))
             .block(block(" Proposed action / file changes ", false)),
         rows[1],
     );
+    let agent = app.agent_session();
+    let always = always_option(params).map(|(_, label)| label);
     let host = crate::toolbox::ApprovalScope::of(params) == crate::toolbox::ApprovalScope::Host;
     paragraph(
         frame,
         rows[2],
         line(
-            if host {
+            if agent {
+                "This agent uses its own tools with your account's access. Alt's undo does not cover its changes; your version control does. Ctrl+Y allows once; Ctrl+N rejects."
+            } else if host {
                 "TERMINAL / EXTERNAL TOOL: runs with your own permissions. \"Allow terminal this session\" is separate from project trust and lasts until you reconnect. Ctrl+Y allows once; Ctrl+N rejects."
             } else {
                 "Allow this session accepts future project actions (edits, checks, skill helpers) until you reconnect; terminal still asks. Ctrl+Y allows once; Ctrl+N rejects."
@@ -2652,7 +2466,11 @@ fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Percentage(40),
     ])
     .split(rows[3]);
-    let blanket = if host {
+    let blanket = if let Some(label) = &always {
+        label.as_str()
+    } else if agent {
+        "Allow everything this session"
+    } else if host {
         "Allow terminal this session"
     } else {
         "Allow this session"
@@ -3135,8 +2953,9 @@ mod tests {
         app.set_page(Page::Chat);
         let reply = "Here is the plan. ".repeat(12);
         app.messages.push_back(Message {
-            role: "Alt",
+            role: "Assistant",
             text: reply.clone(),
+            author: String::new(),
         });
         let history = render(&mut app, 120, 40);
         assert!(
@@ -3145,8 +2964,9 @@ mod tests {
         );
         app.busy = true;
         app.messages.push_back(Message {
-            role: "Alt",
+            role: "Assistant",
             text: reply.clone(),
+            author: String::new(),
         });
         app.motion.pin(Some(1000.0));
         render(&mut app, 120, 40);
@@ -3285,8 +3105,9 @@ mod tests {
         app.context_size = Some(8192);
         for i in 0..40 {
             app.messages.push_back(Message {
-                role: if i % 2 == 0 { "You" } else { "Alt" },
+                role: if i % 2 == 0 { "You" } else { "Assistant" },
                 text: "A line of conversation with some length to wrap. ".repeat(4),
+                author: String::new(),
             });
         }
         let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
@@ -3485,6 +3306,7 @@ mod tests {
                     api_key_env: None,
                     local_model: None,
                     inference: None,
+                    agent_options: Default::default(),
                     runtime_key: None,
                 },
             )

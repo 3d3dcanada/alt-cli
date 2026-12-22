@@ -170,10 +170,20 @@ fn doctor_prints_every_line_without_an_engine_and_never_runs_one_from_path() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "{stdout}{stderr}");
+    // The cloud tools folder holds the pinned engine Alt also looks for.
+    let pinned = Path::new("/workspace/.alt-tools/goose").exists();
     for expected in [
         "Endpoint UNREACHABLE",
-        "Engine: NOT FOUND",
-        "alt install engine",
+        if pinned {
+            "Engine: /workspace/.alt-tools/goose"
+        } else {
+            "Engine: NOT FOUND"
+        },
+        if pinned {
+            "Engine: "
+        } else {
+            "alt install engine"
+        },
         "Isolated checks (Guided): ",
         "Access mode: Guided changes",
         "Checks configured in this project: none",

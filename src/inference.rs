@@ -637,6 +637,8 @@ struct Live {
     status: tokio::sync::watch::Sender<Status>,
     /// Explicit per-connection thinking choice made after a cutoff.
     thinking: std::sync::Arc<std::sync::Mutex<Option<Thinking>>>,
+    /// Signed Claude turns, replayed verbatim inside a tool loop.
+    turns: crate::anthropic::Turns,
 }
 impl Live {
     fn settings(&self, p: &Profile) -> Settings {
@@ -730,6 +732,10 @@ impl Status {
 impl Relay {
     pub async fn start(root: &Path, p: &Profile) -> Result<Self> {
         p.validate()?;
+        ensure!(
+            p.provider != Provider::Agent,
+            "An agent connection does not use the model relay"
+        );
         let socket = TcpListener::bind("127.0.0.1:0").await?;
         let secret = uuid::Uuid::new_v4().to_string();
         let endpoint = format!("http://{}/{secret}/v1", socket.local_addr()?);
@@ -754,6 +760,7 @@ impl Relay {
             budget,
             status,
             thinking: Default::default(),
+            turns: Default::default(),
         };
         let service = live.clone();
         let client = reqwest::Client::builder()
@@ -1176,10 +1183,26 @@ async fn serve(
         &serde_json::to_vec(&body)?,
     )?;
     let url = match p.provider {
-        Provider::Openai => format!("{}/chat/completions", p.endpoint.trim_end_matches('/')),
+        Provider::Openai | Provider::Agent => {
+            format!("{}/chat/completions", p.endpoint.trim_end_matches('/'))
+        }
+        Provider::Anthropic => format!("{}/messages", p.endpoint.trim_end_matches('/')),
         Provider::Ollama => format!("{}/v1/chat/completions", p.endpoint.trim_end_matches('/')),
     };
     let streaming = body["stream"] == true;
+    let native = p.provider == Provider::Anthropic;
+    // Receipts and replay use the engine's request; this is what is sent.
+    let mut outgoing = if native {
+        crate::anthropic::request(&body, settings.effective_thinking(), &live.turns)
+    } else {
+        body.clone()
+    };
+    if native {
+        crate::config::atomic_write(
+            &evidence.join(format!("{id}-messages.json")),
+            &serde_json::to_vec(&outgoing)?,
+        )?;
+    }
     let guarded = settings.guard_active(p);
     let mut retry_log: Vec<Value> = Vec::new();
     let mut faults: Vec<Value> = Vec::new();
@@ -1192,12 +1215,14 @@ async fn serve(
         .map_or(0, |d| d.as_millis() as u64);
     let mut headers_after: Option<Duration> = None;
     let mut first_byte_after: Option<Duration> = None;
+    let mut stream_source: futures_util::stream::BoxStream<'_, reqwest::Result<Vec<u8>>>;
     // One resend after a discarded degenerate response; retries are separate.
     let (status, captured, truncated) = loop {
         let response = match send_with_retries(
             client,
+            p.provider,
             &url,
-            &body,
+            &outgoing,
             key,
             settings.retries,
             &mut budget.1,
@@ -1227,7 +1252,36 @@ async fn serve(
         };
         let status = response.status();
         headers_after.get_or_insert_with(|| sent.elapsed());
-        let mut stream = response.bytes_stream();
+        // A server that rejects replayed thinking gets the same request without
+        // it, once. The conversation continues; only that reasoning is lost.
+        if native && status == reqwest::StatusCode::BAD_REQUEST {
+            let text = response.bytes().await?.to_vec();
+            if String::from_utf8_lossy(&text).contains("thinking")
+                && crate::anthropic::drop_thinking(&mut outgoing)
+            {
+                retry_log.push(json!({"status":400,"error":"The provider rejected replayed thinking; resent without it","wait_ms":0}));
+                continue;
+            }
+            stream_source = futures_util::stream::iter([Ok(text)]).boxed();
+        } else {
+            stream_source = response
+                .bytes_stream()
+                .map(|chunk| chunk.map(|b| b.to_vec()))
+                .boxed();
+        }
+        let mut native_raw = Vec::new();
+        let mut transcoder = (native && status.is_success())
+            .then(|| crate::anthropic::Transcoder::new(streaming, live.turns.clone()));
+        let mut translate = |chunk: Vec<u8>| match &mut transcoder {
+            Some(transcoder) => {
+                if native_raw.len() + chunk.len() <= 8 * 1024 * 1024 {
+                    native_raw.extend_from_slice(&chunk);
+                }
+                transcoder.push(&chunk)
+            }
+            None => chunk,
+        };
+        let stream = &mut stream_source;
         let mut captured = Vec::new();
         let mut truncated = false;
         if !guarded {
@@ -1240,12 +1294,14 @@ async fn serve(
             let mut raw_file =
                 tokio::fs::File::create(evidence.join(format!("{id}-response.raw"))).await?;
             while let Some(chunk) = stream.next().await {
-                let chunk = chunk?;
-                if !chunk.is_empty() {
-                    first_byte_after.get_or_insert_with(|| sent.elapsed());
+                let chunk = translate(chunk?);
+                if chunk.is_empty() {
+                    // An empty chunk would end the chunked reply to the engine.
+                    continue;
                 }
+                first_byte_after.get_or_insert_with(|| sent.elapsed());
                 let observed_stage = live_status.borrow().stage;
-                if !chunk.is_empty() && observed_stage != Stage::ReceivingOutput {
+                if observed_stage != Stage::ReceivingOutput {
                     live_status.send_modify(|s| s.stage = Stage::ReceivingOutput);
                 }
                 if !truncated && captured.len() + chunk.len() <= 8 * 1024 * 1024 {
@@ -1262,11 +1318,14 @@ async fn serve(
                 writer.flush().await?;
             }
             raw_file.sync_all().await?;
+            if !native_raw.is_empty() {
+                tokio::fs::write(evidence.join(format!("{id}-messages.raw")), &native_raw).await?;
+            }
             break (status, captured, truncated);
         }
         // Guarded: hold the whole response, check it, then forward or discard.
         while let Some(chunk) = stream.next().await {
-            let chunk = chunk?;
+            let chunk = translate(chunk?);
             if !chunk.is_empty() {
                 first_byte_after.get_or_insert_with(|| sent.elapsed());
             }
@@ -1279,6 +1338,9 @@ async fn serve(
                 truncated = true;
                 break;
             }
+        }
+        if !native_raw.is_empty() {
+            tokio::fs::write(evidence.join(format!("{id}-messages.raw")), &native_raw).await?;
         }
         let complete = status.is_success() && !truncated && response_complete(&captured, streaming);
         let reason = if complete {
@@ -1415,8 +1477,10 @@ fn response_usage(captured: &[u8], streaming: bool) -> Option<Value> {
 /// Send one request, retrying 429, 5xx and connection failures with capped
 /// exponential backoff that honours `Retry-After`. Each retry is another
 /// model call against the shared request allowance; retries are logged.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn send_with_retries(
     client: &reqwest::Client,
+    provider: Provider,
     url: &str,
     body: &Value,
     key: Option<&str>,
@@ -1427,7 +1491,9 @@ pub(crate) async fn send_with_retries(
     let mut attempt = 0u32;
     loop {
         let mut request = client.post(url).json(body);
-        if let Some(key) = key {
+        if provider == Provider::Anthropic {
+            request = crate::anthropic::authenticate(request, key);
+        } else if let Some(key) = key {
             request = request.bearer_auth(key);
         }
         let outcome = request.send().await;

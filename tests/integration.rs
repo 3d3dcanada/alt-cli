@@ -20,6 +20,7 @@ fn profile() -> Profile {
         api_key_env: None,
         local_model: None,
         inference: None,
+        agent_options: Default::default(),
         runtime_key: None,
     }
 }

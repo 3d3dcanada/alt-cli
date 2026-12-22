@@ -40,6 +40,7 @@ fn profile(model: String) -> Profile {
         api_key_env: None,
         local_model: Some(model),
         inference: None,
+        agent_options: Default::default(),
         runtime_key: None,
     }
 }

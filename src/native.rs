@@ -175,12 +175,12 @@ pub async fn probe(
             .effective_inference()
             .apply(&effective, &mut body)?;
         let url = match effective.provider {
-            crate::config::Provider::Openai => format!(
-                "{}/chat/completions",
-                effective.endpoint.trim_end_matches('/')
-            ),
             crate::config::Provider::Ollama => format!(
                 "{}/v1/chat/completions",
+                effective.endpoint.trim_end_matches('/')
+            ),
+            _ => format!(
+                "{}/chat/completions",
                 effective.endpoint.trim_end_matches('/')
             ),
         };

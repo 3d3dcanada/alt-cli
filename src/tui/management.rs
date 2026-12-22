@@ -61,6 +61,38 @@ impl App {
             self.dialog = None;
             return Ok(());
         }
+        if action.starts_with("council-") {
+            return self.manage_council(action, state);
+        }
+        if matches!(
+            action,
+            "copy"
+                | "compose"
+                | "expand"
+                | "message-copy"
+                | "message-reuse"
+                | "chat-bottom"
+                | "suggest-pick"
+        ) {
+            return self.manage_chat(action, state);
+        }
+        if action.starts_with("source-") {
+            return self.manage_sources(action, state);
+        }
+        if action.starts_with("key-") {
+            return self.manage_keys(action, state);
+        }
+        if action == "control-set" {
+            return self.manage_control(state);
+        }
+        if action == "control-open" {
+            use crate::agents::ControlKind;
+            return self.control_menu(match state["kind"].as_str() {
+                Some("model") => ControlKind::Model,
+                Some("effort") => ControlKind::Effort,
+                _ => ControlKind::Mode,
+            });
+        }
         if action.starts_with("params-") {
             return self.manage_params(action, state);
         }

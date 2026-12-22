@@ -164,8 +164,15 @@ fn catalog_blurb(id: &str) -> Option<&'static str> {
         .map(|(_, blurb)| *blurb)
 }
 pub async fn inventory(profile: &Profile) -> Result<Vec<ServerModel>> {
+    anyhow::ensure!(
+        profile.provider != crate::config::Provider::Agent,
+        "This agent lists its models in the conversation: open it and choose Model"
+    );
     let mut request = client()?.get(profile.models_url());
-    if let Some(key) = profile.key()? {
+    let key = profile.key()?;
+    if profile.provider == crate::config::Provider::Anthropic {
+        request = crate::anthropic::authenticate(request, key.as_deref());
+    } else if let Some(key) = key {
         request = request.bearer_auth(key);
     }
     let value = json_response(request).await?;

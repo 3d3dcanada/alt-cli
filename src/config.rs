@@ -31,6 +31,10 @@ pub struct Profile {
     /// Missing older settings are materialized on the next save, preserving their allocation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inference: Option<crate::inference::Settings>,
+    /// Saved choices for an agent connection (for example its effort level),
+    /// keyed by the agent's own option id.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub agent_options: BTreeMap<String, String>,
     /// Per-launch key of an Alt-owned runtime. Never saved.
     #[serde(skip)]
     pub runtime_key: Option<String>,
@@ -39,12 +43,55 @@ pub struct Profile {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, clap::ValueEnum)]
 #[serde(rename_all = "kebab-case")]
 pub enum Provider {
+    /// Any OpenAI-compatible chat-completions server.
     Openai,
     Ollama,
+    /// Anthropic's Messages API, spoken natively.
+    Anthropic,
+    /// A vendor's own agent program over ACP (subscriptions); `agent://ID`.
+    Agent,
+}
+impl Provider {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Openai => "OpenAI-compatible API",
+            Self::Ollama => "Ollama",
+            Self::Anthropic => "Anthropic API",
+            Self::Agent => "Agent (your subscription)",
+        }
+    }
 }
 
 impl Profile {
+    /// The agent id of an agent connection.
+    pub fn agent_id(&self) -> Option<&str> {
+        (self.provider == Provider::Agent)
+            .then(|| self.endpoint.strip_prefix(crate::agents::SCHEME))
+            .flatten()
+    }
+    /// A connection to an agent; the agent owns its model, context and limits.
+    pub fn agent(agent: &crate::agents::Agent, api_key_env: Option<String>) -> Self {
+        Self {
+            provider: Provider::Agent,
+            endpoint: agent.endpoint(),
+            model: "default".into(),
+            context_tokens: 200_000,
+            max_turns: 100,
+            uncensored: false,
+            api_key_env,
+            local_model: None,
+            inference: None,
+            agent_options: BTreeMap::new(),
+            runtime_key: None,
+        }
+    }
     pub fn validate(&self) -> Result<()> {
+        if self.provider == Provider::Agent {
+            if self.agent_id().is_none_or(str::is_empty) || self.model.trim().is_empty() {
+                bail!("An agent connection needs an address like agent://claude-acp");
+            }
+            return Ok(());
+        }
         let url = reqwest::Url::parse(&self.endpoint).context("Invalid endpoint URL")?;
         if !matches!(url.scheme(), "http" | "https")
             || url.host_str().is_none()
@@ -70,13 +117,27 @@ impl Profile {
             .unwrap_or_else(|| crate::inference::Settings::legacy(self.context_tokens))
     }
 
+    /// Direct measurements speak chat completions to a model server; an agent or
+    /// a native Anthropic connection has none to measure.
+    pub fn measurable(&self) -> Result<()> {
+        if matches!(self.provider, Provider::Agent | Provider::Anthropic) {
+            bail!(
+                "This measurement needs a model server Alt can call directly (local, Ollama or OpenAI-compatible). This source is: {}",
+                self.provider.label()
+            );
+        }
+        Ok(())
+    }
+
     pub fn models_url(&self) -> String {
         format!(
             "{}/{}",
             self.endpoint.trim_end_matches('/'),
             match self.provider {
                 Provider::Openai => "models",
+                Provider::Anthropic => "models?limit=1000",
                 Provider::Ollama => "api/tags",
+                Provider::Agent => "",
             }
         )
     }
@@ -87,9 +148,7 @@ impl Profile {
         }
         self.api_key_env
             .as_ref()
-            .map(|name| {
-                std::env::var(name).with_context(|| format!("API key variable {name} is not set"))
-            })
+            .map(|name| crate::keys::get(name))
             .transpose()
     }
 }
@@ -135,7 +194,7 @@ impl Config {
         )?;
         let mut config: Self = toml::from_str(&text).context("Invalid Alt configuration")?;
         for profile in config.profiles.values_mut() {
-            if profile.inference.is_none() {
+            if profile.inference.is_none() && profile.provider != Provider::Agent {
                 profile.inference = Some(profile.effective_inference());
             }
             profile.validate()?;

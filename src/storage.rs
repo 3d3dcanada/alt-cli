@@ -23,7 +23,13 @@ fn paths(root: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         if kind.is_symlink()
             || matches!(
                 text.as_ref(),
-                "jobs" | "blobs" | "tools" | "engine-v3" | "downloads"
+                "jobs"
+                    | "blobs"
+                    | "tools"
+                    | "agents"
+                    | "engine-v3"
+                    | "downloads"
+                    | crate::keys::FILE
             )
             || text.ends_with("-wal")
             || text.ends_with("-shm")
