@@ -28,6 +28,8 @@ pub struct Member {
     pub started: Instant,
     pub took: Option<Duration>,
     pub scroll: usize,
+    /// Its answer laid out for one width; kept until the answer or width changes.
+    pub laid: Option<(u64, std::rc::Rc<Vec<super::markdown::Row>>)>,
     workspace: Option<Workspace>,
 }
 #[derive(Default)]
@@ -147,7 +149,13 @@ impl App {
                     self.council.picked.push(name);
                 }
             }
+            "council-pick" => self.council_picker(index),
+            "council-pick-toggle" => {
+                self.manage_council("council-toggle", state)?;
+                self.council_picker(index);
+            }
             "council-ask" => self.council_ask()?,
+            "council-picked" => {}
             "council-stop" => {
                 self.council.stop();
                 self.notify("Council stopped.");
@@ -189,7 +197,7 @@ impl App {
                     .context("Ask a question first")?
                     .name
                     .clone();
-                self.composer.replace("Compare these answers. Say where they agree, where they conflict and which is right after checking the project, then give one best answer.");
+                self.offer("Compare these answers. Say where they agree, where they conflict and which is right after checking the project, then give one best answer.");
                 self.council_continue(&name, messages, "a council of several sources")?;
             }
             _ => anyhow::bail!("Unknown council action {action}"),
@@ -211,17 +219,108 @@ impl App {
             self.config.profiles.contains_key(name),
             "That connection is gone"
         );
+        self.can_open(name)?;
         self.council.stop();
-        let draft = self.composer.text.clone();
         self.config.default_profile = name.into();
         self.config.save(&self.root)?;
         self.new_conversation()?;
-        self.composer.replace(draft);
         self.handoff = Some(Handoff {
             from: from.into(),
             messages,
         });
         self.start_workspace(None)
+    }
+
+    /// The same ticks as the row above the question, for the keyboard and for
+    /// more sources than fit in that row.
+    fn council_picker(&mut self, selected: usize) {
+        if self.config.profiles.is_empty() {
+            self.set_page(Page::Connections);
+            self.notify("Add two sources here first, then ask them together on Council.");
+            return;
+        }
+        self.set_page(Page::Council);
+        let mut items: Vec<_> = self
+            .config
+            .profiles
+            .iter()
+            .enumerate()
+            .map(|(index, (name, profile))| {
+                let on = self.council.picked.contains(name);
+                (
+                    format!("{} {name}", if on { "☑" } else { "☐" }),
+                    super::sources::kind(profile).to_string(),
+                    "council-pick-toggle".to_owned(),
+                    json!({"name":name,"index":index}),
+                )
+            })
+            .collect();
+        items.push((
+            "Done".into(),
+            "Back to the question".into(),
+            "council-picked".into(),
+            json!({}),
+        ));
+        self.manager_menu(
+            "Council members",
+            &format!(
+                "{} of {MAX_MEMBERS} chosen. Enter ticks or unticks a source; a council needs two.",
+                self.council.picked.len()
+            ),
+            items,
+        );
+        if let Some(Dialog::Menu { selected: at, .. }) = &mut self.dialog {
+            *at = selected;
+        }
+    }
+
+    /// What the council can do now, for the palette.
+    pub(super) fn council_commands(&self) -> Vec<(String, String, MenuAction)> {
+        let mut found = Vec::new();
+        let mut add = |label: String, hint: &str, action: &str, index: usize| {
+            let (action, state) = App::member_action(action, index);
+            found.push((
+                label,
+                hint.to_owned(),
+                MenuAction::Manager { action, state },
+            ));
+        };
+        if self.council.running() {
+            add(
+                "Council: stop".into(),
+                "End every answer now",
+                "council-stop",
+                0,
+            );
+            return found;
+        }
+        let done: Vec<_> = (0..self.council.members.len())
+            .filter(|i| self.council.members[*i].state == MemberState::Done)
+            .collect();
+        if done.len() >= 2 {
+            add(
+                "Council: merge the answers".into(),
+                "The selected member combines them in a new conversation",
+                "council-merge",
+                0,
+            );
+        }
+        for index in done {
+            let name = &self.council.members[index].name;
+            add(
+                format!("Council: continue with {name}"),
+                "Open its answer as a conversation",
+                "council-continue",
+                index,
+            );
+            add(
+                format!("Council: copy the answer of {name}"),
+                "To the clipboard",
+                "council-copy",
+                index,
+            );
+        }
+        found
     }
 
     fn council_ask(&mut self) -> Result<()> {
@@ -240,10 +339,10 @@ impl App {
             .iter()
             .filter_map(|n| self.config.profiles.get(n).map(|p| (n.clone(), p.clone())))
             .collect();
-        ensure!(
-            picked.len() >= 2,
-            "Tick at least two sources. Add more on Sources"
-        );
+        if picked.len() < 2 {
+            self.council_picker(0);
+            return Ok(());
+        }
         ensure!(
             picked
                 .iter()
@@ -280,6 +379,7 @@ impl App {
                 started: Instant::now(),
                 took: None,
                 scroll: 0,
+                laid: None,
             })
             .collect();
         self.notify(format!(

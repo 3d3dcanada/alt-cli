@@ -9,9 +9,18 @@ impl App {
         self.motion.dismiss_splash();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // Esc stops what is on screen first: a running answer, then other work.
+        // A view that is only being read again has nothing to stop.
+        let answering = match self.page {
+            Page::Chat => self.busy || self.connecting,
+            Page::Council => self.council.running(),
+            Page::Relay => self.relay_working(),
+            _ => false,
+        };
         if key.code == KeyCode::Esc
             && self.dialog.is_none()
-            && self.job.is_some()
+            && self.job.as_ref().is_some_and(|job| !job.replaceable)
+            && !answering
             && !self.workbench.attached
             && self.permissions.is_empty()
         {
@@ -21,7 +30,12 @@ impl App {
         if ctrl && key.code == KeyCode::Char('q') {
             return self.action("quit");
         }
-        if self.page == Page::Jobs && self.workbench.attached && self.dialog.is_none() {
+        // Typing must not go to a program while Alt asks for something on top of it.
+        if self.page == Page::Jobs
+            && self.workbench.attached
+            && self.dialog.is_none()
+            && self.permissions.is_empty()
+        {
             if ctrl && matches!(key.code, KeyCode::Char(']') | KeyCode::Char('5')) {
                 return self.workbench_action("job-detach");
             }
@@ -243,9 +257,9 @@ impl App {
                     self.manager_action("source-refresh", serde_json::json!({}))?
                 }
                 KeyCode::Char('a') => self.connection_wizard(),
-                KeyCode::Char('e') => self.edit_connection()?,
-                KeyCode::Char('t') => self.action("test-connection")?,
-                KeyCode::Delete => self.action("remove-connection")?,
+                KeyCode::Char('e') => self.on_chosen_source("edit-connection")?,
+                KeyCode::Char('t') => self.on_chosen_source("test-connection")?,
+                KeyCode::Delete => self.on_chosen_source("remove-connection")?,
                 _ => {}
             },
             Page::Sessions => match key.code {
@@ -310,6 +324,7 @@ impl App {
                     self.manager_action("council-ask", serde_json::json!({}))?;
                 }
                 KeyCode::Esc => self.council.stop(),
+                KeyCode::F(2) => self.manager_action("council-pick", serde_json::json!({}))?,
                 KeyCode::Char('t') if ctrl => {
                     self.council.focus =
                         (self.council.focus + 1) % self.council.members.len().max(1);
@@ -480,11 +495,23 @@ impl App {
         match action {
             "quit" => {
                 // A disposable view refresh yields to quitting; real work asks.
+                if matches!(
+                    &self.dialog,
+                    Some(Dialog::Confirm {
+                        action: ConfirmAction::Quit,
+                        ..
+                    })
+                ) {
+                    return Ok(());
+                }
                 if self.busy
                     || self.connecting
+                    || self.transfer.is_some()
                     || self.job.as_ref().is_some_and(|job| !job.replaceable)
                 {
-                    self.dialog=Some(Dialog::Confirm{title:"Leave Alt?".into(),body:"Your conversation is saved. The active task and any download will stop; partial downloads can be resumed later.".into(),action:ConfirmAction::Quit,selected:0});
+                    self.interrupt(Dialog::Confirm{title:"Leave Alt?".into(),body:"Your conversation is saved. The active task and any download will stop; partial downloads can be resumed later.".into(),action:ConfirmAction::Quit,selected:0});
+                } else if self.open_form_has_text() {
+                    self.interrupt(Dialog::Confirm{title:"Leave Alt?".into(),body:"The form behind this question has text that is not saved. Go back to save it first, or leave without it.\n\nAn unsent message in Conversation is kept for next time.".into(),action:ConfirmAction::Quit,selected:0});
                 } else {
                     self.quit = true;
                 }
@@ -712,7 +739,7 @@ impl App {
                 });
             }
             "modal-cancel" => {
-                self.dialog = None;
+                return self.dialog_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             }
             "modal-submit" => {
                 return self.dialog_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -920,21 +947,46 @@ impl App {
         })
     }
 
+    /// N02: dismissing the project chooser still lands in a working workspace
+    /// instead of leaving every page dead.
+    fn after_dismissal(&mut self) -> Result<()> {
+        if self.dialog.is_none() && self.project_missing && !self.preferences.project.is_dir() {
+            self.open_sandbox()?;
+        }
+        Ok(())
+    }
+
+    /// Edit, test and remove act on the tile that is highlighted, and only on
+    /// a saved connection.
+    fn on_chosen_source(&mut self, action: &'static str) -> Result<()> {
+        let saved = matches!(
+            self.shown_sources()
+                .get(self.source_selected)
+                .map(|s| &s.key),
+            Some(super::sources::SourceKey::Connection(_))
+        );
+        if !saved {
+            self.source_group(0);
+            // With one saved source there is no doubt which one is meant.
+            if self.config.profiles.len() != 1 {
+                self.notify("Here are your saved sources. Choose one, then press the key again.");
+                return Ok(());
+            }
+        }
+        self.select_source(self.source_selected);
+        self.action(action)
+    }
+
     fn dialog_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let Some(mut dialog) = self.dialog.take() else {
             return Ok(());
         };
         if key.code == KeyCode::Esc {
-            if matches!(dialog, Dialog::Notice { .. }) {
-                self.dialog = self.recovery_dialog.take().map(|d| *d);
+            if matches!(dialog, Dialog::Notice { .. } | Dialog::Confirm { .. }) {
+                self.close_dialog();
             }
-            // N02: dismissing the project chooser still lands in a working
-            // workspace instead of leaving every page dead.
-            if self.project_missing && !self.preferences.project.is_dir() {
-                self.open_sandbox()?;
-            }
-            return Ok(());
+            return self.after_dismissal();
         }
         // Keep a recoverable form on validation errors.
         self.dialog = Some(dialog.clone());
@@ -948,8 +1000,8 @@ impl App {
                     _ => {}
                 }
                 if key.code == KeyCode::Enter {
-                    self.dialog = self.recovery_dialog.take().map(|d| *d);
-                    return Ok(());
+                    self.close_dialog();
+                    return self.after_dismissal();
                 }
             }
             Dialog::Menu {
@@ -1051,8 +1103,8 @@ impl App {
                     }
                 }
                 KeyCode::Enter => {
-                    if let Some(entry) = entries.get(*selected) {
-                        if entry.is_dir() {
+                    if let Some((entry, size)) = entries.get(*selected) {
+                        if size.is_none() {
                             return self.open_browser(*kind, entry.clone());
                         }
                         return match kind {
@@ -1077,10 +1129,16 @@ impl App {
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
                     *selected = 1 - *selected
                 }
+                KeyCode::PageDown | KeyCode::Down => {
+                    self.confirm_scroll.1 = self.confirm_scroll.1.saturating_add(4)
+                }
+                KeyCode::PageUp | KeyCode::Up => {
+                    self.confirm_scroll.1 = self.confirm_scroll.1.saturating_sub(4)
+                }
                 KeyCode::Enter => {
                     if *selected == 0 {
-                        self.dialog = None;
-                        return Ok(());
+                        self.close_dialog();
+                        return self.after_dismissal();
                     }
                     return self.confirm(action.clone());
                 }
@@ -1101,7 +1159,11 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if self.page == Page::Jobs && self.workbench.attached {
+        if self.page == Page::Jobs
+            && self.workbench.attached
+            && self.dialog.is_none()
+            && self.permissions.is_empty()
+        {
             if let Err(e) = self.terminal_input(serde_json::json!({"action":"input","text":text})) {
                 self.error(e);
             }
@@ -1174,7 +1236,7 @@ impl App {
                             && std::mem::discriminant(h) == std::mem::discriminant(hit)
                     })
                 };
-                if over(&Hit::Row(0)) {
+                if over(&Hit::Tool(0)) {
                     self.tool_selected = if up {
                         self.tool_selected.saturating_sub(1)
                     } else {
@@ -1288,6 +1350,11 @@ impl App {
                     self.dialog_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
                 }
             }
+            Some(Hit::Tool(index)) if self.dialog.is_none() => {
+                self.tool_selected = index;
+                self.tools_focus = self.page == Page::Chat;
+                self.action("tool-details")?;
+            }
             Some(Hit::Row(index)) => match &mut self.dialog {
                 Some(Dialog::Browser { selected, .. })
                 | Some(Dialog::PickModel { selected, .. }) => *selected = index,
@@ -1303,11 +1370,6 @@ impl App {
                         if let Some(global) = indexes.get(index) {
                             self.setting_action(*global)?;
                         }
-                    }
-                    Page::Chat => {
-                        self.tool_selected = index;
-                        self.tools_focus = true;
-                        self.action("tool-details")?;
                     }
                     _ => {}
                 },

@@ -50,6 +50,22 @@ pub(crate) fn retrieval_terms(query: &str) -> Vec<String> {
     terms
 }
 
+/// Open for reading without waiting: a named pipe left where a file is expected
+/// would otherwise hold Alt until something writes to it.
+pub(crate) fn open_regular(
+    dir: &cap_std::fs::Dir,
+    path: impl AsRef<Path>,
+) -> std::io::Result<cap_std::fs::File> {
+    use cap_std::fs::OpenOptionsExt;
+    let mut options = cap_std::fs::OpenOptions::new();
+    options.read(true).custom_flags(nix::libc::O_NONBLOCK);
+    let file = dir.open_with(path, &options)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("Not a regular file"));
+    }
+    Ok(file)
+}
+
 pub fn bounded(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
@@ -82,6 +98,9 @@ pub struct Change {
     pub after_hash: Option<String>,
     pub status: String,
     pub mode: u32,
+    /// The file's permissions afterwards, when they differ from `mode`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode_after: Option<u32>,
     pub test_change: bool,
     pub reason: String,
     /// How `old_text` was located when it was not an exact match (A06).
@@ -93,14 +112,18 @@ pub struct Change {
 }
 impl Change {
     pub fn diff(&self) -> String {
-        similar::TextDiff::from_lines(
+        let text = similar::TextDiff::from_lines(
             self.before.as_deref().unwrap_or(""),
             self.after.as_deref().unwrap_or(""),
         )
         .unified_diff()
         .context_radius(3)
         .header(&format!("a/{}", self.path), &format!("b/{}", self.path))
-        .to_string()
+        .to_string();
+        match self.mode_after {
+            Some(after) => format!("Permissions {:o} → {after:o}\n{text}", self.mode),
+            None => text,
+        }
     }
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -176,6 +199,21 @@ impl Project {
         Ok(())
     }
     /// A cross-process lock serializes reads/checkpoints/undo against other Alt actions.
+    /// `open` for work that must not be lost to another action's brief hold.
+    pub fn open_waiting(data: &Path, cwd: &Path) -> Result<Self> {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            match Self::open(data, cwd) {
+                Err(e)
+                    if std::time::Instant::now() < end
+                        && format!("{e:#}").contains("Another Alt action") =>
+                {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                other => return other,
+            }
+        }
+    }
     pub fn open(data: &Path, cwd: &Path) -> Result<Self> {
         let root = cwd
             .canonicalize()
@@ -419,7 +457,7 @@ impl Project {
     }
     pub(crate) fn bytes(&self, path: &str) -> Result<Option<Vec<u8>>> {
         self.check_path(path)?;
-        let mut file = match self.dir.open(path) {
+        let mut file = match open_regular(&self.dir, path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
@@ -1013,6 +1051,7 @@ impl Project {
             after,
             status: "proposed".into(),
             mode,
+            mode_after: None,
             test_change,
             reason: reason.into(),
             matched,
@@ -1060,15 +1099,32 @@ impl Project {
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.iter().map(|s| Ok(serde_json::from_str(s)?)).collect()
     }
+    /// A turn's edits, oldest first.
+    pub(crate) fn turn_changes(&self, turn: &str) -> Result<Vec<Change>> {
+        let mut stmt = self.db.prepare(
+            "SELECT payload FROM changes WHERE json_extract(payload,'$.turn')=?1 ORDER BY seq",
+        )?;
+        let rows = stmt
+            .query_map([turn], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter().map(|s| Ok(serde_json::from_str(s)?)).collect()
+    }
     /// Every project file Alt may look at. Unlike a verification snapshot, a file
     /// that is too large or not text is listed without its content, and a file
-    /// whose stamp matches `known` is not read again.
+    /// whose stamp matches `known` is not read again. So are links, folders Alt
+    /// cannot open and files it never reads, such as `.env`: a turn that replaced
+    /// one must not look as if it had made a new file, which undo would remove.
     pub(crate) fn survey(
         &self,
         known: Option<&BTreeMap<String, crate::turns::Kept>>,
     ) -> Result<BTreeMap<String, crate::turns::Kept>> {
         let mut files = BTreeMap::new();
-        let mut size = 0;
+        let unread = |stamp| crate::turns::Kept {
+            stamp,
+            mode: 0,
+            text: None,
+        };
+        let (mut size, mut count) = (0, 0);
         let mut folders = vec![(String::new(), 0usize)];
         while let Some((base, depth)) = folders.pop() {
             let directory = if base.is_empty() {
@@ -1076,15 +1132,19 @@ impl Project {
             } else {
                 match self.dir.open_dir(&base) {
                     Ok(dir) => dir,
-                    // Removed or made private while we were looking.
-                    Err(_) => continue,
+                    // Private, or removed while we were looking.
+                    Err(_) => {
+                        files.insert(base, unread(Default::default()));
+                        continue;
+                    }
                 }
             };
             for entry in directory.entries()?.flatten() {
                 let name = entry.file_name();
-                let Some(name) = name.to_str().filter(|n| !excluded(n)) else {
+                let Some(name) = name.to_str() else {
                     continue;
                 };
+                let hidden = excluded(name);
                 let path = if base.is_empty() {
                     name.to_owned()
                 } else {
@@ -1093,22 +1153,21 @@ impl Project {
                 let Ok(metadata) = entry.metadata() else {
                     continue;
                 };
-                if self.is_protected(&path) || metadata.is_symlink() {
+                if self.is_protected(&path) || name.starts_with(".alt-write-") {
                     continue;
                 }
                 if metadata.is_dir() {
-                    if depth < 32 {
+                    if depth < 32 && !hidden {
                         folders.push((path, depth + 1));
                     }
                     continue;
                 }
-                if !metadata.is_file() {
+                let plain = metadata.is_file() && !hidden;
+                if !plain && !metadata.is_symlink() && !hidden {
                     continue;
                 }
-                ensure!(
-                    files.len() < FILE_COUNT,
-                    "the project has more than 4,096 files"
-                );
+                count += usize::from(plain);
+                ensure!(count <= FILE_COUNT, "the project has more than 4,096 files");
                 #[cfg(unix)]
                 let (stamp, mode) = {
                     use cap_std::fs::{MetadataExt, PermissionsExt};
@@ -1125,6 +1184,10 @@ impl Project {
                 };
                 #[cfg(not(unix))]
                 let (stamp, mode) = ((metadata.len(), 0, 0, 0, 0), 0);
+                if !plain {
+                    files.insert(path, unread(stamp));
+                    continue;
+                }
                 let same = known
                     .and_then(|k| k.get(&path))
                     .filter(|k| cfg!(unix) && k.stamp == stamp);
@@ -1174,7 +1237,9 @@ impl Project {
     pub(crate) fn current_hash(&self, path: &str) -> Result<Option<String>> {
         Ok(self.bytes(path)?.map(|b| digest(&b)))
     }
-    pub(crate) fn write_image(&self, c: &Change, image: Option<&str>) -> Result<()> {
+    /// Write a version of a file back, or remove it when that version is "none".
+    /// `mode` is what its permissions were when that version was current.
+    pub(crate) fn write_image(&self, c: &Change, image: Option<&str>, mode: u32) -> Result<()> {
         self.check_path(&c.path)?;
         if let Some(text) = image {
             let parent = Path::new(&c.path).parent().unwrap_or(Path::new(""));
@@ -1184,13 +1249,19 @@ impl Project {
             let temporary = parent.join(format!(".alt-write-{}", uuid::Uuid::new_v4()));
             let mut options = cap_std::fs::OpenOptions::new();
             options.write(true).create_new(true);
+            // Private until its own permissions are set below.
+            #[cfg(unix)]
+            {
+                use cap_std::fs::OpenOptionsExt;
+                options.mode(0o600);
+            }
             let result: Result<()> = (|| {
                 let mut file = self.dir.open_with(&temporary, &options)?;
                 file.write_all(text.as_bytes())?;
                 #[cfg(unix)]
                 {
                     use cap_std::fs::PermissionsExt;
-                    file.set_permissions(cap_std::fs::Permissions::from_mode(c.mode))?;
+                    file.set_permissions(cap_std::fs::Permissions::from_mode(mode))?;
                 }
                 file.sync_all()?;
                 if let Err(e) = self.dir.rename(&temporary, &self.dir, &c.path) {
@@ -1229,7 +1300,7 @@ impl Project {
         );
         c.status = "applying".into();
         self.save_change(&c)?;
-        self.write_image(&c, c.after.as_deref())?;
+        self.write_image(&c, c.after.as_deref(), c.mode)?;
         c.status = "applied".into();
         self.save_change(&c)?;
         self.db
@@ -1265,7 +1336,7 @@ impl Project {
         );
         c.status = "undoing".into();
         self.save_change(&c)?;
-        self.write_image(&c, c.before.as_deref())?;
+        self.write_image(&c, c.before.as_deref(), c.mode)?;
         c.status = "undone".into();
         self.save_change(&c)?;
         self.phase(
@@ -1297,25 +1368,71 @@ impl Project {
         }
         actions.into_iter().map(|c| self.undo(&c.id)).collect()
     }
+    /// Settle what a crash interrupted, by looking at the files themselves.
     fn recover(&mut self) -> Result<()> {
-        for mut c in self.changes(None)? {
-            if !matches!(c.status.as_str(), "applying" | "undoing") {
+        let unsettled = {
+            let mut stmt = self.db.prepare(
+                "SELECT payload FROM changes WHERE status IN ('applying','undoing','turn-undoing','turn-redoing') ORDER BY seq",
+            )?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            rows.iter()
+                .map(|s| Ok(serde_json::from_str::<Change>(s)?))
+                .collect::<Result<Vec<_>>>()?
+        };
+        let mut turns: BTreeMap<(Option<String>, String), Vec<Change>> = BTreeMap::new();
+        for mut c in unsettled {
+            if c.status.starts_with("turn-") {
+                turns
+                    .entry((c.turn.clone(), c.path.clone()))
+                    .or_default()
+                    .push(c);
                 continue;
             }
-            let hash = self.current_hash(&c.path)?;
-            c.status = match (
-                c.status.as_str(),
-                hash == c.before_hash,
-                hash == c.after_hash,
-            ) {
-                ("applying", _, true) => "applied",
-                ("applying", true, _) => "proposed",
-                ("undoing", true, _) => "undone",
-                ("undoing", _, true) => "applied",
-                _ => "conflict",
+            // A path that can no longer be read is a conflict for the user, not a
+            // reason to refuse the whole project.
+            c.status = match self.current_hash(&c.path) {
+                Err(_) => "conflict",
+                Ok(hash) => match (
+                    c.status.as_str(),
+                    hash == c.before_hash,
+                    hash == c.after_hash,
+                ) {
+                    ("applying", _, true) => "applied",
+                    ("applying", true, _) => "proposed",
+                    ("undoing", true, _) => "undone",
+                    ("undoing", _, true) => "applied",
+                    _ => "conflict",
+                },
             }
             .into();
             self.save_change(&c)?;
+        }
+        for mut steps in turns.into_values() {
+            self.settle(&mut steps)?;
+        }
+        Ok(())
+    }
+    /// One file's steps in a turn move together: only the version before the first
+    /// and after the last ever existed on disk while they were undone or redone.
+    pub(crate) fn settle(&self, steps: &mut [Change]) -> Result<()> {
+        let (Some(first), Some(last)) = (steps.first(), steps.last()) else {
+            return Ok(());
+        };
+        let undoing = first.status == "turn-undoing";
+        let status = match self.current_hash(&first.path) {
+            Err(_) => "conflict",
+            Ok(hash) => match (hash == first.before_hash, hash == last.after_hash) {
+                (true, true) if undoing => "undone",
+                (true, false) => "undone",
+                (_, true) => "applied",
+                _ => "conflict",
+            },
+        };
+        for change in steps {
+            change.status = status.into();
+            self.save_change(change)?;
         }
         Ok(())
     }

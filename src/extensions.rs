@@ -564,31 +564,23 @@ impl Manager {
         );
         let signature = serde_json::to_string(&c)?;
         let mut clients = self.clients.lock().await;
-        if clients.get(name).is_some_and(|(old, _)| old != &signature) {
-            clients.remove(name);
-        }
-        if !clients.contains_key(name) {
-            clients.insert(name.into(), (signature, Client::connect(&c).await?));
-        }
-        let result = clients
-            .get_mut(name)
-            .expect("connected")
-            .1
+        // Out of the map while it works: a failed or stopped call ends its server,
+        // so a late answer can never be taken for the next call's.
+        let mut client = match clients.remove(name).filter(|(old, _)| old == &signature) {
+            Some((_, client)) => client,
+            None => Client::connect(&c).await?,
+        };
+        let value = client
             .rpc(
                 Some(3),
                 "tools/call",
                 json!({"name":tool,"arguments":arguments}),
             )
-            .await;
-        let value = match result {
-            Ok(v) => v,
-            Err(e) => {
-                clients.remove(name);
-                return Err(e.context(
-                    "External call failed. It was not replayed; check side effects before retrying",
-                ));
-            }
-        };
+            .await
+            .context(
+                "External call failed. It was not replayed; check side effects before retrying",
+            )?;
+        clients.insert(name.into(), (signature, client));
         ensure!(
             value["result"]["content"].is_array(),
             "External tool returned no MCP content"

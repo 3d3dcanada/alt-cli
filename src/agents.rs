@@ -1322,6 +1322,13 @@ pub fn observe(all: &mut Vec<Control>, update: &Value) -> bool {
     }
 }
 
+/// Review only holds even for an agent that has no read-only mode of its own.
+pub fn blocked(policy: crate::project::Policy, params: &Value) -> bool {
+    let kind = params["toolCall"]["kind"].as_str().unwrap_or("other");
+    policy == crate::project::Policy::ReviewOnly
+        && !matches!(kind, "read" | "search" | "fetch" | "think")
+}
+
 /// Whether an agent's request only reads, or edits files inside the project, as
 /// far as the agent describes it. Commands, deletions and unknown requests do not
 /// count, nor does an edit that names no file.
@@ -1373,7 +1380,16 @@ pub fn handoff(messages: &[(String, String)], from: &str, limit: usize) -> Strin
             body.push_str(" […]");
         }
         let entry = format!("{role}: {body}");
-        if size + entry.len() > limit {
+        let room = limit - size;
+        if entry.len() > room {
+            // Part of the newest message is worth more than no transcript.
+            if kept.is_empty() {
+                let mut end = room.saturating_sub(8);
+                while !entry.is_char_boundary(end) {
+                    end -= 1;
+                }
+                kept.push(format!("{} […]", &entry[..end]));
+            }
             break;
         }
         size += entry.len();

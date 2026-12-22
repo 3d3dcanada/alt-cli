@@ -71,7 +71,22 @@ pub struct Workspace {
     pub commands: mpsc::Sender<Command>,
     pub updates: mpsc::Receiver<Update>,
     pub cancel: Cancel,
-    task: tokio::task::JoinHandle<()>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+/// Conversations that were left and are still stopping their program and
+/// recording what their last turn changed.
+static RETIRED: std::sync::Mutex<Vec<tokio::task::JoinHandle<()>>> =
+    std::sync::Mutex::new(Vec::new());
+pub async fn settle_retired() {
+    let tasks = std::mem::take(&mut *RETIRED.lock().expect("retired conversations"));
+    let end = tokio::time::Instant::now() + Duration::from_secs(10);
+    for mut task in tasks {
+        if tokio::time::timeout_at(end, &mut task).await.is_err() {
+            task.abort();
+            let _ = task.await;
+        }
+    }
 }
 
 pub struct Options {
@@ -210,6 +225,19 @@ async fn finish_turn(
     Ok(())
 }
 
+/// A transcript that was saved for a source but never answered by it, because the
+/// connection failed first. It goes along with the next message again.
+fn unread_handoff(events: &[Value]) -> Option<Handoff> {
+    let at = events.iter().rposition(|e| e["type"] == "handoff")?;
+    if events[at..].iter().any(|e| e["type"] == "turn_end") {
+        return None;
+    }
+    Some(Handoff {
+        from: events[at]["from"].as_str()?.into(),
+        messages: serde_json::from_value(events[at]["messages"].clone()).ok()?,
+    })
+}
+
 fn with_handoff(brief: &str, handoff: Option<String>) -> String {
     match handoff.filter(|h| !h.is_empty()) {
         Some(handoff) if brief.trim().is_empty() => handoff,
@@ -243,7 +271,7 @@ impl Workspace {
             commands,
             updates,
             cancel,
-            task,
+            task: Some(task),
         }
     }
     pub fn send(&self, command: Command) -> Result<()> {
@@ -254,13 +282,16 @@ impl Workspace {
     pub async fn stop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
         let _ = self.commands.try_send(Command::Shutdown);
+        let Some(mut task) = self.task.take() else {
+            return;
+        };
         // Drain output while joining so a full event queue cannot deadlock exit.
         let deadline = tokio::time::sleep(Duration::from_secs(6));
         tokio::pin!(deadline);
         loop {
             tokio::select! {
-                _=&mut self.task=>break,
-                _=&mut deadline=>{self.task.abort();let _=(&mut self.task).await;break;},
+                _=&mut task=>break,
+                _=&mut deadline=>{task.abort();let _=(&mut task).await;break;},
                 _=self.updates.recv()=>{},
             }
         }
@@ -269,7 +300,21 @@ impl Workspace {
 impl Drop for Workspace {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
-        self.task.abort();
+        // Left mid-turn, its files must still be recorded for undo. Closing its
+        // channels ends its loop; it then stops its program and finishes.
+        let Some(task) = self.task.take().filter(|t| !t.is_finished()) else {
+            return;
+        };
+        let abort = task.abort_handle();
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn(async move {
+                tokio::time::sleep(Duration::from_secs(20)).await;
+                abort.abort();
+            });
+        }
+        let mut retired = RETIRED.lock().expect("retired conversations");
+        retired.retain(|t| !t.is_finished());
+        retired.push(task);
     }
 }
 
@@ -286,11 +331,10 @@ async fn worker(
         profile_name,
         profile,
         resume,
-        handoff,
+        mut handoff,
         journal,
         ..
     } = options;
-    let mut handoff = handoff;
     let mut profile = profile;
     let cwd = resume
         .as_ref()
@@ -306,6 +350,8 @@ async fn worker(
         })?;
     let mut local_runtime = None;
     if profile.local_model.is_some() {
+        // Two model servers rarely fit this computer: let the last one leave first.
+        settle_retired().await;
         let tx = updates.clone();
         let runtime =
             LocalRuntime::start(&root, &preferences, &profile, cancel.clone(), move |p| {
@@ -356,6 +402,8 @@ async fn worker(
         if let Some(handoff) = &handoff {
             store.append(&session.id, &handoff.event())?;
         }
+    } else if handoff.is_none() {
+        handoff = unread_handoff(&store.recent_history(&session.id)?);
     }
     updates
         .send(Update::Ready(Box::new(session.clone())))
@@ -366,6 +414,9 @@ async fn worker(
     let mut heartbeat = tokio::time::interval(Duration::from_millis(200));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     let mut last_inference = None;
+    let mut carried = false;
+    // Whatever ends this loop, the engine stops and the turn is recorded below.
+    let ended: Result<()> = async {
     loop {
         tokio::select! {
             _=heartbeat.tick()=>{
@@ -376,6 +427,13 @@ async fn worker(
                 }
             },
             result=async {response.as_mut().expect("guarded response").await},if response.is_some()=>{
+                // The relay writes its last record on a channel of its own.
+                engine.settled().await;
+                if let Some(status)=engine.inference_status() && Some(&status)!=last_inference.as_ref() {
+                    store.append(&session.id,&json!({"type":"inference_status","data":status}))?;
+                    updates.send(Update::Inference(status.clone())).await?;
+                    last_inference=Some(status);
+                }
                 // Flush notifications queued before the response.
                 while let Some(event)=engine.try_event() {
                     store.append(&session.id,&crate::tui::record(&event))?;
@@ -383,7 +441,7 @@ async fn worker(
                 }
                 finish_turn(&root,&cwd,&mut store,&session,preferences.access_policy,before.take(),updates).await?;
                 match response_value(result) {
-                    Ok(value)=>{store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
+                    Ok(value)=>{if carried {handoff=None;}store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
                     Err(error)=>{store.append(&session.id,&json!({"type":"error","text":error.to_string()}))?;updates.send(Update::Error(error.to_string())).await?;},
                 }
                 response=None;cancelling=false;
@@ -405,7 +463,8 @@ async fn worker(
                     if journal {before=Some(begin_turn(&root,&cwd,&session,&text).await);}
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
-                    let brief=with_handoff(&brief,handoff.take().map(|h|h.text(&session.profile)));
+                    carried=handoff.is_some();
+                    let brief=with_handoff(&brief,handoff.as_ref().map(|h|h.text(&session.profile)));
                     // Prompt setup (project/memory/tokenizer work) runs before the
                     // engine turn. It must stay cancellable and bounded: an Esc during
                     // this phase raises the bridge's cancel flag and the setup future
@@ -425,6 +484,7 @@ async fn worker(
                                         // Keep waiting: the setup future observes the flag
                                         // at its next cancel check.
                                     }
+                                    None=>{ break Err(anyhow::anyhow!("The conversation was closed")); }
                                     other=>{ deferred=other; }
                                 }
                             }
@@ -459,7 +519,7 @@ async fn worker(
                                 Err(error)=>{updates.send(Update::Error(error.to_string())).await?;}
                             }
                         }
-                        Some(Command::Shutdown)=>{ engine.shutdown().await; if let Some(runtime)=&mut local_runtime { runtime.stop().await; } return Ok(()); }
+                        Some(Command::Shutdown)=>return Ok(()),
                         Some(Command::Cancel) if response.is_some()=>{
                             engine.cancel(&session.engine_id).await?;cancelling=true;deadline=tokio::time::Instant::now()+Duration::from_secs(5);
                         }
@@ -503,13 +563,15 @@ async fn worker(
             _=tokio::time::sleep_until(deadline),if response.is_some()=>{
                 if cancelling {
                     store.append(&session.id,&json!({"type":"error","text":"The model did not respond to cancellation; its engine was stopped. Reconnect to continue."}))?;
-                    updates.send(Update::Error("The model did not stop in 5 seconds. Alt stopped its engine. Your conversation is saved; reconnect to continue.".into())).await?;
-                    break;
+                    anyhow::bail!("The model did not stop in 5 seconds. Alt stopped its engine. Your conversation is saved; reconnect to continue.");
                 }
                 engine.cancel(&session.engine_id).await?;cancelling=true;deadline=tokio::time::Instant::now()+Duration::from_secs(5);
             }
         }
     }
+    Ok(())
+    }
+    .await;
     engine.shutdown().await;
     if let Some(runtime) = &mut local_runtime {
         runtime.stop().await;
@@ -524,7 +586,7 @@ async fn worker(
         updates,
     )
     .await?;
-    Ok(())
+    ended
 }
 
 /// Drive a vendor's own agent. It has its own tools, history and limits, so this
@@ -603,6 +665,8 @@ async fn agent_worker(
         if let Some(handoff) = &handoff {
             store.append(&session.id, &handoff.event())?;
         }
+    } else if handoff.is_none() {
+        handoff = unread_handoff(&store.recent_history(&session.id)?);
     }
     updates
         .send(Update::Ready(Box::new(session.clone())))
@@ -615,6 +679,9 @@ async fn agent_worker(
     let mut before: Option<TurnStart> = None;
     // Only a cancelled turn has a deadline: an agent may rightly work for hours.
     let mut deadline: Option<tokio::time::Instant> = None;
+    let mut carried = false;
+    // Whatever ends this loop, the agent stops and the turn is recorded below.
+    let ended: Result<()> = async {
     loop {
         tokio::select! {
             result=async {response.as_mut().expect("guarded response").await},if response.is_some()=>{
@@ -623,7 +690,7 @@ async fn agent_worker(
                 }
                 finish_turn(&root,&cwd,&mut store,&session,policy,before.take(),updates).await?;
                 match response_value(result) {
-                    Ok(value)=>{store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
+                    Ok(value)=>{if carried {handoff=None;}store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
                     Err(error)=>{
                         let raw=error.to_string();
                         let text=crate::agents::plain_error(&raw);
@@ -651,7 +718,8 @@ async fn agent_worker(
                     if journal {before=Some(begin_turn(&root,&cwd,&session,&text).await);}
                     store.append(&session.id,&json!({"type":"user","text":text}))?;
                     if !brief.trim().is_empty() {store.append(&session.id,&json!({"type":"project_brief","text":brief}))?;}
-                    let brief=with_handoff(&brief,handoff.take().map(|h|h.text(&session.profile)));
+                    carried=handoff.is_some();
+                    let brief=with_handoff(&brief,handoff.as_ref().map(|h|h.text(&session.profile)));
                     response=Some(engine.prompt_with_brief(&session_id,&text,&brief).await?);
                     deadline=None;
                 }
@@ -686,15 +754,17 @@ async fn agent_worker(
             },
             _=async {tokio::time::sleep_until(deadline.expect("guarded deadline")).await},if deadline.is_some()=>{
                 store.append(&session.id,&json!({"type":"error","text":"The agent did not stop; Alt ended its program."}))?;
-                updates.send(Update::Error(format!("{} did not stop in 15 seconds, so Alt ended its program. Your conversation is saved; reconnect to continue.",agent.name))).await?;
-                break;
+                anyhow::bail!("{} did not stop in 15 seconds, so Alt ended its program. Your conversation is saved; reconnect to continue.",agent.name);
             }
         }
     }
+    Ok(())
+    }
+    .await;
     engine.shutdown().await;
     // A turn cut short may still have changed files.
     finish_turn(&root, &cwd, &mut store, &session, policy, before, updates).await?;
-    Ok(())
+    ended
 }
 
 /// Record and forward one agent event. Returns true when the agent has gone.
@@ -713,10 +783,7 @@ async fn relay_agent_event(
     match &event {
         Event::Permission { id, params } => {
             let foreign = params["sessionId"] != session.engine_id;
-            // Review only holds even if the agent has no read-only mode.
-            let kind = params["toolCall"]["kind"].as_str().unwrap_or("other");
-            let reads = matches!(kind, "read" | "search" | "fetch" | "think");
-            let blocked = policy == crate::project::Policy::ReviewOnly && !reads;
+            let blocked = crate::agents::blocked(policy, params);
             if cancelling || foreign || blocked || params.get("unsupportedMethod").is_some() {
                 engine.permission(id.clone(), params, false).await?;
                 store.append(

@@ -79,6 +79,97 @@ fn block(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
 fn line(text: impl Into<String>, color: Color) -> Line<'static> {
     Line::styled(display_text(&text.into()), style(color))
 }
+fn lines(text: &str, color: Color) -> Vec<Line<'static>> {
+    text.lines().map(|l| line(l, color)).collect()
+}
+
+/// Dialog text wrapped for one width: identity, then its rows.
+pub struct Laid(u64, Vec<Line<'static>>);
+
+/// Break where a word ends if that is near the edge. Nothing but the space at
+/// the break is dropped, so code and commands read exactly as they are.
+fn fold(text: &str, width: usize) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let text = text.replace('\t', "    ");
+    let (mut out, mut row, mut used) = (Vec::new(), String::new(), 0);
+    for g in text.graphemes(true) {
+        if used + g.width() > width {
+            match row.rfind(' ').filter(|at| *at > row.len() / 2) {
+                Some(at) => {
+                    let rest = row.split_off(at + 1);
+                    row.pop();
+                    out.push(std::mem::replace(&mut row, rest));
+                }
+                None => out.push(std::mem::take(&mut row)),
+            }
+            used = row.width();
+        }
+        row.push_str(g);
+        used += g.width();
+    }
+    out.push(row);
+    out
+}
+
+fn identity(text: &str, width: u16) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (text, width, format!("{:?}{:?}", TEXT(), PANEL())).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Text that scrolls, with a mark when more follows. It is wrapped once, not
+/// on every frame. Returns the position used: never past the end.
+fn scrolled(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    text: &str,
+    style: impl FnOnce(&str) -> Vec<Line<'static>>,
+    scroll: u16,
+) -> u16 {
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
+    let id = identity(text, area.width);
+    if app.laid.as_ref().is_none_or(|l| l.0 != id) {
+        let rows = style(text)
+            .into_iter()
+            .flat_map(|line| {
+                let look = line.style;
+                fold(&line.to_string(), area.width as usize)
+                    .into_iter()
+                    .map(move |row| Line::styled(row, look))
+            })
+            .collect();
+        app.laid = Some(Laid(id, rows));
+    }
+    let Some(Laid(_, rows)) = &app.laid else {
+        return 0;
+    };
+    let last = rows.len().saturating_sub(area.height as usize);
+    let scroll = scroll.min(last.min(u16::MAX as usize) as u16);
+    let shown: Vec<_> = rows
+        .iter()
+        .skip(scroll as usize)
+        .take(area.height as usize)
+        .cloned()
+        .collect();
+    frame.render_widget(Paragraph::new(shown), area);
+    if (scroll as usize) < last {
+        let label = " more ↓ PgDn ";
+        let width = label.chars().count() as u16;
+        if area.width > width {
+            frame.render_widget(
+                Paragraph::new(label).style(Style::default().bg(SELECT()).fg(ACCENT())),
+                Rect::new(area.right() - width, area.bottom() - 1, width, 1),
+            );
+        }
+    }
+    scroll
+}
+
 fn paragraph(frame: &mut Frame, area: Rect, text: impl Into<Text<'static>>) {
     frame.render_widget(
         Paragraph::new(text)
@@ -742,7 +833,7 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
                 let fade = 1.0 - motion::stepped(motion::ease_out_cubic(t), 4);
                 fx::tint(frame.buffer_mut(), row, color, 0.42 * fade, PANEL());
             }
-            app.hits.push((row, Hit::Row(i)));
+            app.hits.push((row, Hit::Tool(i)));
         }
     }
     buttons(
@@ -1027,7 +1118,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
                 "Arrows Choose   Enter Open   [ ] Group   / Search   E Edit   T Test   Delete Remove"
             }
             Page::Council => {
-                "Enter Ask   Ctrl+T Next member   PgUp/PgDn Scroll   Click ☐ to add a member"
+                "Enter Ask   F2 Choose members   Ctrl+T Next answer   PgUp/PgDn Scroll   Esc Stop"
             }
             Page::Relay => {
                 "↑↓←→ Choose a step   Enter Start or change   Alt+Enter New line   Click a step to change it"
@@ -1343,7 +1434,7 @@ fn models(frame: &mut Frame, app: &mut App, area: Rect) {
                     app.server_source.as_deref().unwrap_or("none")
                 )
             })
-            .unwrap_or_else(|| "Open Connections to add a server, then Refresh.".into()),
+            .unwrap_or_else(|| "Open Sources to add a server, then Refresh.".into()),
         _ => {
             let filter = if app.variants_only {
                 "Variant filter ON (publisher claims)"
@@ -1353,7 +1444,7 @@ fn models(frame: &mut Frame, app: &mut App, area: Rect) {
             app.hub_files.get(app.model_selected).map(|f|format!("{}\n{} · download {}\nRunning a model needs additional memory for context and working buffers.",f.repo,filter,human_bytes(f.bytes))).unwrap_or_else(||format!("Search: {}\n{filter}\nOnly complete GGUF files with published SHA256 metadata are offered.",app.hub_query))
         }
     };
-    paragraph(frame, rows[3], line(details, MUTED()));
+    paragraph(frame, rows[3], lines(&details, MUTED()));
     let buttons_list = match app.model_tab {
         0 => vec![
             ("Use model", "use-model"),
@@ -1430,8 +1521,8 @@ fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
         paragraph(
             frame,
             rows[2],
-            line(
-                format!(
+            lines(
+                &format!(
                     "Project: {}\nResume uses the conversation's original model and connection.",
                     s.cwd
                 ),
@@ -1917,7 +2008,7 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 Constraint::Length(1),
             ])
             .split(inset(rect, 2, 1));
-            paragraph(frame, rows[0], line(hint, MUTED()));
+            paragraph(frame, rows[0], lines(&hint, MUTED()));
             frame.render_widget(block(" Your text ", true), rows[1]);
             editor(frame, inset(rows[1], 1, 1), &input, multiline, true);
             buttons(
@@ -1971,9 +2062,14 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                     ),
                 ],
             );
+            // A folder can hold tens of thousands of files: lay out one screen.
+            let page = (rows[1].height.saturating_sub(2) / 2).max(1) as usize;
+            let start = selected / page * page;
             let labels = entries
                 .iter()
-                .map(|p| {
+                .skip(start)
+                .take(page)
+                .map(|(p, size)| {
                     let parent = path.parent().is_some_and(|parent| p == parent);
                     (
                         if parent {
@@ -1981,21 +2077,22 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                         } else {
                             format!(
                                 "{} {}",
-                                if p.is_dir() { "▸" } else { "·" },
+                                if size.is_none() { "▸" } else { "·" },
                                 p.file_name().unwrap_or_default().to_string_lossy()
                             )
                         },
-                        if p.is_dir() {
-                            "Folder".into()
-                        } else {
-                            p.metadata()
-                                .map(|m| human_bytes(m.len()))
-                                .unwrap_or_default()
-                        },
+                        size.map_or("Folder".into(), human_bytes),
                     )
                 })
                 .collect();
-            selectable_list(frame, app, rows[1], "Files and folders", labels, selected);
+            let title = format!("Files and folders · {} of {}", selected + 1, entries.len());
+            let before = app.hits.len();
+            selectable_list(frame, app, rows[1], &title, labels, selected - start);
+            for (_, hit) in &mut app.hits[before..] {
+                if let Hit::Row(index) = hit {
+                    *index += start;
+                }
+            }
             let choices = if matches!(kind, BrowserKind::Project) {
                 vec![
                     ("Choose this folder", "choose-folder"),
@@ -2021,13 +2118,13 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(block(format!(" {title} "), true), rect);
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(2)])
                 .split(inset(rect, 2, 1));
-            paragraph(
-                frame,
-                rows[0],
-                body.lines()
-                    .map(|s| line(s.to_owned(), TEXT()))
-                    .collect::<Vec<_>>(),
-            );
+            let id = identity(&body, 0);
+            if app.confirm_scroll.0 != id {
+                app.confirm_scroll = (id, 0);
+            }
+            let scroll = app.confirm_scroll.1;
+            app.confirm_scroll.1 =
+                scrolled(frame, app, rows[0], &body, |t| lines(t, TEXT()), scroll);
             let cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .split(rows[1]);
             for (i, label) in ["Cancel", "Continue"].iter().enumerate() {
@@ -2050,12 +2147,10 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(block(format!(" {title} "), true), rect);
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)])
                 .split(inset(rect, 2, 1));
-            frame.render_widget(
-                Paragraph::new(change_lines(&body))
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0)),
-                rows[0],
-            );
+            let at = scrolled(frame, app, rows[0], &body, change_lines, scroll);
+            if let Some(Dialog::Notice { scroll, .. }) = &mut app.dialog {
+                *scroll = at;
+            }
             buttons(
                 frame,
                 app,
@@ -2070,20 +2165,15 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             );
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)])
                 .split(inset(rect, 2, 1));
-            let mut text: Vec<Line> = display_text(&format!(
-                "REQUEST\n{}\n\nRESULT / FILE CHANGES",
-                tool_request(&tool.input)
-            ))
-            .lines()
-            .map(|l| line(l, TEXT()))
-            .collect();
-            text.extend(change_lines(&tool.content));
-            frame.render_widget(
-                Paragraph::new(text)
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0)),
-                rows[0],
+            let text = format!(
+                "REQUEST\n{}\n\nRESULT / FILE CHANGES\n{}",
+                tool_request(&tool.input),
+                tool.content
             );
+            let at = scrolled(frame, app, rows[0], &text, change_lines, scroll);
+            if let Some(Dialog::ToolDetails { scroll, .. }) = &mut app.dialog {
+                *scroll = at;
+            }
             buttons(frame, app, rows[1], &[("Close", "modal-submit")]);
         }
     }
@@ -2109,9 +2199,10 @@ fn change_lines(text: &str) -> Vec<Line<'static>> {
 }
 
 fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
-    let Some((_, params)) = app.permissions.front() else {
+    let Some((_, params)) = app.permissions.front().cloned() else {
         return;
     };
+    let params = &params;
     let tool = &params["toolCall"];
     let rect = centered(area, 94, area.height.saturating_sub(2));
     app.motion.dialog_rect = Some(rect);
@@ -2157,18 +2248,20 @@ fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
             ),
         ],
     );
-    let mut details = change_lines(&tool_content(&tool["content"]));
-    details.extend(
-        display_text(&tool_request(&tool["rawInput"]))
-            .lines()
-            .map(|l| line(l, TEXT())),
+    let details = format!(
+        "{}\n{}",
+        tool_content(&tool["content"]).trim_end(),
+        tool_request(&tool["rawInput"])
     );
-    frame.render_widget(
-        Paragraph::new(details)
-            .wrap(Wrap { trim: false })
-            .scroll((app.permission_scroll, 0))
-            .block(block(" Proposed action / file changes ", false)),
-        rows[1],
+    frame.render_widget(block(" Proposed action / file changes ", false), rows[1]);
+    let scroll = app.permission_scroll;
+    app.permission_scroll = scrolled(
+        frame,
+        app,
+        inset(rows[1], 1, 1),
+        details.trim_start_matches('\n'),
+        change_lines,
+        scroll,
     );
     let agent = app.agent_session();
     let always = always_option(params).map(|(_, label)| label);
@@ -2521,7 +2614,7 @@ fn context(frame: &mut Frame, app: &mut App, area: Rect) {
 mod tests {
     use super::*;
     use crate::config::{Profile, Provider};
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn setup() -> (tempfile::TempDir, App) {
@@ -3010,6 +3103,179 @@ mod tests {
         assert_eq!(app.page, Page::Council);
         app.setting_action(25).unwrap();
         assert_eq!(app.page, Page::Connections);
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+    }
+
+    #[test]
+    fn a_long_question_scrolls_and_never_past_its_end() {
+        let (_dir, mut app) = setup();
+        app.set_page(Page::Help);
+        let body: String = (1..=60).map(|n| format!("change {n}\n")).collect();
+        app.dialog = Some(Dialog::Confirm {
+            title: "Apply?".into(),
+            body: format!("{body}the last line"),
+            action: ConfirmAction::Quit,
+            selected: 0,
+        });
+        let text = render(&mut app, 80, 24);
+        assert!(
+            text.contains("change 1 ") && text.contains("more ↓"),
+            "{text}"
+        );
+        for _ in 0..200 {
+            press(&mut app, KeyCode::PageDown);
+        }
+        let text = render(&mut app, 80, 24);
+        assert!(
+            text.contains("the last line") && !text.contains("more ↓"),
+            "{text}"
+        );
+        // One step back moves at once: the position did not run on unseen.
+        press(&mut app, KeyCode::PageUp);
+        assert!(!render(&mut app, 80, 24).contains("the last line"));
+        // Another question starts at its beginning.
+        app.dialog = Some(Dialog::Notice {
+            title: "Long".into(),
+            body: "word ".repeat(100_000),
+            scroll: u16::MAX,
+        });
+        let start = std::time::Instant::now();
+        for _ in 0..30 {
+            render(&mut app, 80, 24);
+        }
+        assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn folded_text_keeps_every_character() {
+        let text = "    let answer = compute(first, second, third); // 日本語のコメント";
+        for width in [8, 13, 40, 200] {
+            let rows = fold(text, width);
+            use unicode_width::UnicodeWidthStr;
+            assert!(rows.iter().all(|r| r.width() <= width), "{rows:?}");
+            let joined: String = rows.concat();
+            assert_eq!(joined.replace(' ', ""), text.replace(' ', ""));
+        }
+        assert_eq!(fold("one two three", 8), ["one two", "three"]);
+        assert_eq!(fold("", 8), [""]);
+    }
+
+    #[test]
+    fn a_step_in_the_side_list_opens_its_details_on_every_page() {
+        let (_dir, mut app) = setup();
+        app.tools.push(Tool {
+            id: "t".into(),
+            title: "Read a file".into(),
+            status: "completed".into(),
+            input: "{}".into(),
+            content: "contents".into(),
+        });
+        app.set_page(Page::Settings);
+        let before = app.preferences.context_tokens;
+        app.hits = vec![(Rect::new(0, 0, 5, 5), Hit::Tool(0))];
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 1, 1)
+            .unwrap();
+        assert!(matches!(app.dialog, Some(Dialog::ToolDetails { .. })));
+        assert_eq!(app.preferences.context_tokens, before);
+    }
+
+    #[tokio::test]
+    async fn a_council_can_be_chosen_with_the_keyboard_alone() {
+        let (dir, mut app) = setup();
+        for name in ["one", "two", "three"] {
+            let agent = crate::agents::add_custom(dir.path(), name, "/bin/true").unwrap();
+            app.config
+                .profiles
+                .insert(name.into(), Profile::agent(&agent, None));
+        }
+        app.set_page(Page::Council);
+        // Asking without members offers them instead of failing.
+        app.council_editor.replace("Which parser?");
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app, 80, 24).contains("0 of 4 chosen"));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.council.picked.len(), 2);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.council.picked.len(), 1, "the same row stays selected");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.council_editor.text, "Which parser?");
+        press(&mut app, KeyCode::F(2));
+        assert!(app.dialog.is_some());
+    }
+
+    #[tokio::test]
+    async fn source_keys_act_on_the_highlighted_tile_only() {
+        let (dir, mut app) = setup();
+        for name in ["one", "two"] {
+            let agent = crate::agents::add_custom(dir.path(), name, "/bin/true").unwrap();
+            app.config
+                .profiles
+                .insert(name.into(), Profile::agent(&agent, None));
+        }
+        app.config.default_profile = "one".into();
+        app.set_page(Page::Connections);
+        app.refresh_sources();
+        app.source_group(1);
+        app.connection_selected = 1;
+        app.source_selected = app
+            .shown_sources()
+            .iter()
+            .position(|s| !matches!(s.key, crate::tui::sources::SourceKey::Connection(_)))
+            .unwrap();
+        press(&mut app, KeyCode::Delete);
+        assert!(app.dialog.is_none(), "nothing is offered for removal");
+        assert_eq!(app.source_group, 0, "but the saved ones are shown");
+        app.source_selected = 0;
+        press(&mut app, KeyCode::Delete);
+        assert!(render(&mut app, 80, 24).contains("Remove this connection?"));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.config.profiles.keys().collect::<Vec<_>>(), ["two"]);
+        assert!(
+            !app.sources.iter().any(|s| s.name == "one"),
+            "the tile went too"
+        );
+    }
+
+    #[tokio::test]
+    async fn escape_stops_the_answer_on_screen_and_not_a_download() {
+        let (_dir, mut app) = setup();
+        app.launch_transfer("Downloading model", |cancel, _| async move {
+            crate::models::cancelled(&cancel).await;
+            Ok(JobResult::Saved("stopped".into()))
+        })
+        .unwrap();
+        let cancelled = |app: &App| {
+            [&app.job, &app.transfer]
+                .into_iter()
+                .flatten()
+                .find(|j| j.label == "Downloading model")
+                .unwrap()
+                .cancel
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        app.set_page(Page::Chat);
+        app.connected = true;
+        app.busy = true;
+        let _ = app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!cancelled(&app));
+        // Other work may start beside it, and its end leaves the download alone.
+        app.busy = false;
+        app.launch_io("Reading", || Ok(JobResult::Saved("read".into())))
+            .unwrap();
+        let event = app.job_rx.recv().await.unwrap();
+        app.job_event(event).unwrap();
+        assert!(!cancelled(&app));
+        assert_eq!(app.job.as_ref().unwrap().label, "Downloading model");
+        // With nothing else going on, Escape is for the download.
+        press(&mut app, KeyCode::Esc);
+        assert!(cancelled(&app));
     }
 
     #[tokio::test]

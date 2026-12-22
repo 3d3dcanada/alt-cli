@@ -163,7 +163,9 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         send(b"\x15")
         paste("Project check")
         send(b"\r")
+        # The list reloads without its filter before anything can be chosen.
         send(b"/\x15\r")
+        wait_for(b"Project check")
         send(b"e")
         wait_for(b"Conversation exported")
         assert list((state / "exports").glob("*/conversation.md"))
@@ -222,11 +224,35 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         wait_for(b"Ready. Describe")
         children = [int(pid) for pid, parent in (line.split() for line in subprocess.check_output(["ps", "-eo", "pid=,ppid="], text=True).splitlines()) if int(parent) == process.pid]
         assert children
+        paste("typed before the end")
+        wait_for(b"typed before the end")
         process.send_signal(signal.SIGTERM)
         process.wait(timeout=8)
         assert process.returncode == 0
         assert termios.tcgetattr(slave) == original
         assert not any(Path(f"/proc/{pid}").exists() for pid in children), "SIGTERM left the engine behind"
+        # An unsent message outlives an ordinary end and a sudden one.
+        for last in (False, True):
+            while select.select([master], [], [], 0.1)[0]:
+                os.read(master, 65536)
+            screen = pyte.Screen(80, 24)
+            terminal_stream = pyte.ByteStream(screen)
+            process = subprocess.Popen(base + ["tui"], stdin=slave, stdout=slave, stderr=slave, cwd=project, env=terminal_env)
+            wait_for(b"unsent message")
+            send(b"\x1b2")
+            wait_for(b"typed before the end")
+            drafts = [json.loads(p.read_text()) for p in (state / "drafts").glob("*.json")]
+            assert [(d["text"], d["pid"]) for d in drafts] == [("typed before the end", process.pid)], drafts
+            if last:
+                send(b"\x15")
+                time.sleep(0.3)
+                send(b"\x11")
+                process.wait(timeout=8)
+                assert not list((state / "drafts").glob("*.json")), "A cleared message was kept"
+            else:
+                process.kill()
+                process.wait(timeout=8)
+                termios.tcsetattr(slave, termios.TCSANOW, original)
         process = subprocess.Popen(base + ["run", "wait", "--timeout", "60"], cwd=project,
                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                    env=terminal_env)
@@ -238,7 +264,7 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         deadline = time.monotonic() + 3
         while time.monotonic() < deadline and any(running(pid) for pid in children): time.sleep(0.05)
         assert not any(running(pid) for pid in children), "Abrupt parent death left a running engine"
-        print("PASS: first-run wizard, model selection, project picker, Unicode/multiline paste, brief delivery, tool rejection, cancellation, search/rename/export/resume, connection repair, GGUF import, navigation, resize, terminal restoration, SIGTERM cleanup, Linux parent-death cleanup.")
+        print("PASS: first-run wizard, model selection, project picker, Unicode/multiline paste, brief delivery, tool rejection, cancellation, search/rename/export/resume, connection repair, GGUF import, navigation, resize, terminal restoration, SIGTERM cleanup, unsent message kept across a restart and a kill, Linux parent-death cleanup.")
     finally:
         if process.poll() is None:
             process.send_signal(signal.SIGINT)

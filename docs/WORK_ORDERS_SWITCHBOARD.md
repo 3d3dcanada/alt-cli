@@ -17,6 +17,7 @@ interface that works with any subscription and any API. Built on
 | S09 | Relay: plan, build and review by different sources | `tui/relay.rs` |
 | S10 | Interface that fits the source in use; usage per source | `usage.rs`, `tui/view.rs` |
 | S11 | Schedules: messages and commands at set times | `schedule.rs`, `tui/schedules.rs`, [Schedules](SCHEDULES.md) |
+| S15 | Defects found by three independent reviews | `tui/draft.rs`, `workspace.rs`, `turns.rs`, `project.rs`, `config.rs`, `inference.rs`; [changelog](../CHANGELOG.md) |
 
 ## How it was checked
 

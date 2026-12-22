@@ -487,7 +487,7 @@ impl Transcoder {
                 .content
                 .iter()
                 .filter(|b| {
-                    b["type"] != "text" || b["text"].as_str().is_some_and(|t| !t.is_empty())
+                    b["type"] != "text" || b["text"].as_str().is_some_and(|t| !t.trim().is_empty())
                 })
                 .cloned()
                 .collect();

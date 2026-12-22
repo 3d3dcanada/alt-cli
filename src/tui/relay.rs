@@ -204,10 +204,20 @@ impl App {
             }
             "relay-start" => self.relay_start()?,
             "relay-resume" => {
+                ensure!(
+                    !self.busy && !self.connecting,
+                    "Wait for the current answer"
+                );
                 let run = self.relay.run.as_mut().context("No relay is running")?;
                 // A skipped step has nobody to resume with.
                 if run.steps[run.at].is_none() {
-                    run.at = run.after().unwrap_or(BUILD);
+                    let Some(next) = run.after() else {
+                        run.state = State::Finished;
+                        self.relay_disconnect();
+                        self.notify("Relay finished without its last step.");
+                        return Ok(());
+                    };
+                    run.at = next;
                 }
                 run.carry = true;
                 run.state = State::Next;
@@ -225,6 +235,11 @@ impl App {
             "relay-end" => {
                 let run = self.relay.run.as_mut().context("No relay is running")?;
                 if self.busy || self.connecting {
+                    // While it is paused, the answer on screen is the user's own.
+                    ensure!(
+                        run.state == State::Working,
+                        "Wait for the current answer or stop it, then end the relay"
+                    );
                     run.ending = true;
                     self.stop_turn()?;
                 } else {
@@ -337,6 +352,43 @@ impl App {
         Ok(())
     }
 
+    /// What the relay can do now, for the palette.
+    pub(super) fn relay_commands(&self) -> Vec<(String, String, MenuAction)> {
+        let Some(run) = &self.relay.run else {
+            return Vec::new();
+        };
+        let entry = |label: &str, hint: &str, action: &str| {
+            (
+                label.to_owned(),
+                hint.to_owned(),
+                MenuAction::Manager {
+                    action: action.into(),
+                    state: json!({}),
+                },
+            )
+        };
+        let mut found = Vec::new();
+        match &run.state {
+            State::Paused(_) => found.push(entry(
+                "Relay: continue",
+                "Try the paused step again",
+                "relay-resume",
+            )),
+            State::Finished => found.push(entry(
+                "Relay: fix what the review found",
+                "The builder goes on from the review",
+                "relay-fix",
+            )),
+            _ => {}
+        }
+        found.push(entry(
+            "Relay: end",
+            "The conversation stays as it is",
+            "relay-end",
+        ));
+        found
+    }
+
     fn relay_disconnect(&mut self) {
         self.workspace = None;
         self.connected = false;
@@ -434,6 +486,28 @@ mod tests {
             // The project's own setting is untouched.
             assert_eq!(app.preferences.access_policy, Policy::Trusted);
         }
+    }
+
+    #[tokio::test]
+    async fn skipping_the_review_ends_the_relay_and_never_builds_twice() {
+        let data = tempfile::tempdir().unwrap();
+        let mut app = App::load(data.path().into(), "goose".into(), None).unwrap();
+        let mut paused = run([None, Some("one"), Some("two")], 2);
+        paused.state = State::Paused("limit".into());
+        app.relay.run = Some(paused);
+        app.manage_relay("relay-set", json!({"step":2})).unwrap();
+        assert!(app.relay.run.as_ref().unwrap().state == State::Finished);
+        assert!(app.pending_prompt.is_none() && app.job.is_none());
+        // Ending a paused relay works at once, and never cuts the user's own answer.
+        let mut paused = run([None, Some("one"), Some("two")], 2);
+        paused.state = State::Paused("limit".into());
+        app.relay.run = Some(paused);
+        app.busy = true;
+        assert!(app.manage_relay("relay-end", json!({})).is_err());
+        assert!(app.busy);
+        app.busy = false;
+        app.manage_relay("relay-end", json!({})).unwrap();
+        assert!(app.relay.run.is_none());
     }
 
     fn run(steps: [Option<&str>; 3], at: usize) -> Run {

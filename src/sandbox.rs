@@ -207,7 +207,7 @@ pub async fn run(
         "Review only does not execute project code. Choose Guided changes to run isolated checks"
     );
     let (spec, hash, files) = {
-        let p = Project::open(&data, &cwd)?;
+        let p = Project::open_waiting(&data, &cwd)?;
         let spec = p
             .checks()?
             .into_iter()
@@ -408,24 +408,27 @@ pub async fn run(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::process::configure(&mut command);
+        // Guided's limits stay Guided's: Full access runs what the user can run.
         #[cfg(unix)]
-        unsafe {
-            command.pre_exec(|| {
-                // Bound generated files and open descriptors. Wall-time and output are bounded separately.
-                for (resource, limit) in [
-                    (nix::libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
-                    (nix::libc::RLIMIT_NOFILE, 256),
-                ] {
-                    let value = nix::libc::rlimit {
-                        rlim_cur: limit,
-                        rlim_max: limit,
-                    };
-                    if nix::libc::setrlimit(resource, &value) != 0 {
-                        return Err(std::io::Error::last_os_error());
+        if policy == Policy::Guided {
+            unsafe {
+                command.pre_exec(|| {
+                    // Bound generated files and open descriptors. Wall-time and output are bounded separately.
+                    for (resource, limit) in [
+                        (nix::libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
+                        (nix::libc::RLIMIT_NOFILE, 256),
+                    ] {
+                        let value = nix::libc::rlimit {
+                            rlim_cur: limit,
+                            rlim_max: limit,
+                        };
+                        if nix::libc::setrlimit(resource, &value) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
                     }
-                }
-                Ok(())
-            });
+                    Ok(())
+                });
+            }
         }
         match command.spawn() {
             Err(e) => {
@@ -498,7 +501,7 @@ pub async fn run(
                         );
                     }
                     result.structured = Some(outcome);
-                    let p = Project::open(&data, &cwd)?;
+                    let p = Project::open_waiting(&data, &cwd)?;
                     crate::config::atomic_write(
                         &p.state
                             .join("check-reports")
@@ -528,7 +531,7 @@ pub async fn run(
         result.error = Some("The runner reported zero tests. Configure a check that actually exercises the required behavior.".into());
     }
     result.elapsed_ms = started.elapsed().as_millis();
-    Project::open(&data, &cwd)?.save_check(&result)?;
+    Project::open_waiting(&data, &cwd)?.save_check(&result)?;
     Ok(result)
 }
 pub fn suggested(cwd: &Path) -> Vec<CheckSpec> {
@@ -706,7 +709,7 @@ pub async fn terminal(
         }
     }
     result.elapsed_ms = started.elapsed().as_millis();
-    let p = Project::open(data, cwd)?;
+    let p = Project::open_waiting(data, cwd)?;
     crate::config::atomic_write(
         &p.state.join(format!("terminal-{}.json", result.id)),
         &serde_json::to_vec_pretty(&result)?,

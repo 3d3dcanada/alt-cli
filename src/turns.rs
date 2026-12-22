@@ -7,11 +7,7 @@
 use crate::project::{Change, Project, digest};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    time::{Duration, Instant},
-};
+use std::{collections::BTreeMap, path::PathBuf};
 
 /// Identity of a file's content without reading it: size, mtime, ctime.
 pub(crate) type Stamp = (u64, i64, i64, i64, i64);
@@ -19,7 +15,8 @@ pub(crate) type Stamp = (u64, i64, i64, i64, i64);
 pub(crate) struct Kept {
     pub stamp: Stamp,
     pub mode: u32,
-    /// `None` for a file too large or not text: noticed, but not restorable.
+    /// `None` for something noticed but not restorable: a file too large, not text
+    /// or never read by Alt, a link, or a folder Alt cannot open.
     pub text: Option<String>,
 }
 
@@ -36,7 +33,7 @@ pub struct TurnFile {
     pub path: String,
     pub added: usize,
     pub removed: usize,
-    /// "new", "deleted" or "changed".
+    /// "new", "deleted", "changed" or "permissions".
     pub kind: String,
 }
 
@@ -45,7 +42,7 @@ pub struct Turn {
     pub id: String,
     pub source: String,
     pub files: Vec<TurnFile>,
-    /// Changed, but too large or not text, so Alt cannot restore them.
+    /// Changed, but Alt cannot restore them (see `Kept::text`).
     #[serde(default)]
     pub unrestorable: Vec<String>,
     #[serde(default)]
@@ -89,22 +86,9 @@ impl Turn {
     }
 }
 
-/// The project lock is held briefly by other Alt actions; wait for them.
-fn open(data: &Path, cwd: &Path) -> Result<Project> {
-    let end = Instant::now() + Duration::from_secs(5);
-    loop {
-        match Project::open(data, cwd) {
-            Err(e) if Instant::now() < end && format!("{e:#}").contains("Another Alt action") => {
-                std::thread::sleep(Duration::from_millis(50));
-            }
-            other => return other,
-        }
-    }
-}
-
 pub async fn begin(data: PathBuf, cwd: PathBuf, task: String, goal: String) -> Result<Baseline> {
     tokio::task::spawn_blocking(move || {
-        let project = open(&data, &cwd)?;
+        let project = Project::open_waiting(&data, &cwd)?;
         project.start_task(&task, &crate::project::bounded(&goal, 4000))?;
         Ok(Baseline {
             seq: project.journal_position()?,
@@ -121,8 +105,10 @@ pub async fn finish(
     source: String,
     before: Baseline,
 ) -> Result<Turn> {
-    tokio::task::spawn_blocking(move || open(&data, &cwd)?.record_turn(&task, &source, &before))
-        .await?
+    tokio::task::spawn_blocking(move || {
+        Project::open_waiting(&data, &cwd)?.record_turn(&task, &source, &before)
+    })
+    .await?
 }
 
 impl Project {
@@ -133,6 +119,12 @@ impl Project {
             ..Turn::default()
         };
         let now = self.survey(Some(&before.files))?;
+        self.journal_room()?;
+        // All of it or none: a turn recorded by half could only be undone by half.
+        let recording = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
         // What Alt's own tools journalled during the turn, oldest first.
         let mut journalled = self.applied_since(before.seq, task)?;
         let mut paths: Vec<&String> = before.files.keys().chain(now.keys()).collect();
@@ -146,8 +138,16 @@ impl Project {
             {
                 continue;
             }
-            let restorable = |side: Option<&Kept>| side.is_none_or(|k| k.text.is_some());
-            if !restorable(old) || !restorable(new) {
+            // Something Alt could not look into may have held the file before.
+            let unseen = |files: &BTreeMap<String, Kept>| {
+                path.match_indices('/')
+                    .any(|(end, _)| files.get(&path[..end]).is_some_and(|k| k.text.is_none()))
+            };
+            let restorable = |side: Option<&Kept>, files| match side {
+                Some(kept) => kept.text.is_some(),
+                None => !unseen(files),
+            };
+            if !restorable(old, &before.files) || !restorable(new, &now) {
                 turn.unrestorable.push(path.clone());
                 continue;
             }
@@ -159,13 +159,19 @@ impl Project {
                 Some(change) => change.after.clone(),
                 None => old.and_then(|k| k.text.clone()),
             };
-            if start == after {
+            let modes = (
+                old.or(new).map_or(0o644, |k| k.mode),
+                new.or(old).map_or(0o644, |k| k.mode),
+            );
+            if start == after && modes.0 == modes.1 {
                 continue;
             }
-            let mode = old.or(new).map_or(0o644, |k| k.mode);
-            found.push(self.journal(task, path, start, after, mode, source)?);
+            found.push(self.journal(task, path, start, after, modes, source)?);
         }
         journalled.extend(found);
+        // A step of Alt's own on a file that ended up unrestorable stays on Task
+        // progress; as part of the turn it would keep the rest from being undone.
+        journalled.retain(|c| !turn.unrestorable.contains(&c.path));
         for change in &mut journalled {
             change.turn = Some(turn.id.clone());
             self.save_change(change)?;
@@ -178,8 +184,16 @@ impl Project {
                 .and_modify(|e| e.1 = change)
                 .or_insert((change, change));
         }
-        for (path, (first, last)) in by_path {
-            if first.before == last.after {
+        let by_mode: BTreeMap<&str, (u32, u32)> = by_path
+            .iter()
+            .map(|(path, (first, last))| {
+                (*path, (first.mode, last.mode_after.unwrap_or(last.mode)))
+            })
+            .collect();
+        for (path, (first, last)) in &by_path {
+            let path = *path;
+            let modes = by_mode.get(path).copied().unwrap_or_default();
+            if first.before == last.after && modes.0 == modes.1 {
                 continue;
             }
             let (mut added, mut removed) = (0, 0);
@@ -203,6 +217,7 @@ impl Project {
                 kind: match (&first.before, &last.after) {
                     (None, _) => "new",
                     (_, None) => "deleted",
+                    (a, b) if a == b => "permissions",
                     _ => "changed",
                 }
                 .into(),
@@ -215,38 +230,26 @@ impl Project {
                 "Run the configured checks against the changed files",
             )?;
         }
+        recording.commit()?;
         Ok(turn)
-    }
-
-    fn turn_changes(&self, turn: &str) -> Result<Vec<Change>> {
-        Ok(self
-            .changes(None)?
-            .into_iter()
-            .filter(|c| c.turn.as_deref() == Some(turn))
-            .collect())
     }
 
     /// The whole difference a turn made, one unified diff per file.
     pub fn turn_diff(&self, turn: &str) -> Result<String> {
-        let mut files: BTreeMap<String, (Change, Option<String>)> = BTreeMap::new();
-        // Newest first: the last one seen for a path holds its original text.
+        let mut files: BTreeMap<String, Change> = BTreeMap::new();
         for change in self.turn_changes(turn)? {
+            let mode = change.mode_after.unwrap_or(change.mode);
             files
                 .entry(change.path.clone())
-                .and_modify(|e| e.0 = change.clone())
-                .or_insert_with(|| (change.clone(), change.after.clone()));
+                .and_modify(|whole| {
+                    whole.after = change.after.clone();
+                    whole.mode_after = (whole.mode != mode).then_some(mode);
+                })
+                .or_insert(change);
         }
         let mut out = String::new();
-        for (path, (first, after)) in files {
-            out.push_str(&format!("File: {path}\n"));
-            out.push_str(
-                &Change {
-                    after,
-                    ..first.clone()
-                }
-                .diff(),
-            );
-            out.push('\n');
+        for (path, whole) in files {
+            out.push_str(&format!("File: {path}\n{}\n", whole.diff()));
         }
         ensure!(!out.is_empty(), "That turn is no longer in the journal");
         Ok(out)
@@ -262,7 +265,7 @@ impl Project {
     fn replay(&self, turn: &str, undo: bool) -> Result<usize> {
         let wanted = if undo { "applied" } else { "undone" };
         let mut files: BTreeMap<String, Vec<Change>> = BTreeMap::new();
-        for change in self.turn_changes(turn)?.into_iter().rev() {
+        for change in self.turn_changes(turn)? {
             if change.status == wanted {
                 files.entry(change.path.clone()).or_default().push(change);
             }
@@ -290,22 +293,39 @@ impl Project {
                 }
             );
         }
-        for steps in files.values_mut() {
-            // A crash part way leaves "applying", which opening the project settles.
+        let total = files.len();
+        for (done, steps) in files.values_mut().enumerate() {
+            // A crash part way is settled when the project is opened again.
             for change in steps.iter_mut() {
-                change.status = "applying".into();
+                change.status = if undo { "turn-undoing" } else { "turn-redoing" }.into();
                 self.save_change(change)?;
             }
             let (first, last) = (&steps[0], &steps[steps.len() - 1]);
-            if undo {
-                self.write_image(last, first.before.as_deref())?;
+            let modes = (first.mode, last.mode_after.unwrap_or(last.mode));
+            // Permissions someone changed since then are theirs to keep.
+            let now = self.mode(&first.path).ok();
+            let written = if undo {
+                let mode = now.filter(|now| *now != modes.1).unwrap_or(modes.0);
+                self.write_image(last, first.before.as_deref(), mode)
             } else {
-                self.write_image(first, last.after.as_deref())?;
+                let mode = now.filter(|now| *now != modes.0).unwrap_or(modes.1);
+                self.write_image(first, last.after.as_deref(), mode)
+            };
+            self.settle(steps)?;
+            if written.is_err() && steps[0].before_hash == steps[steps.len() - 1].after_hash {
+                // Only permissions differ, so the content cannot tell.
+                for change in steps.iter_mut() {
+                    change.status = wanted.into();
+                    self.save_change(change)?;
+                }
             }
-            for change in steps.iter_mut() {
-                change.status = if undo { "undone" } else { "applied" }.into();
-                self.save_change(change)?;
-            }
+            written.with_context(|| {
+                format!(
+                    "Stopped at {}: {done} of {total} files were changed back. Fix that file and {} again for the rest",
+                    steps[0].path,
+                    if undo { "undo" } else { "redo" }
+                )
+            })?;
         }
         for task in files.values().flatten().map(|c| &c.task).take(1) {
             self.phase(task, "Test", "Files changed back; run checks again")?;
@@ -319,10 +339,9 @@ impl Project {
         path: &str,
         before: Option<String>,
         after: Option<String>,
-        mode: u32,
+        (mode, mode_after): (u32, u32),
         source: &str,
     ) -> Result<Change> {
-        self.journal_room()?;
         let hash = |text: &Option<String>| text.as_ref().map(|t| digest(t.as_bytes()));
         let change = Change {
             id: uuid::Uuid::new_v4().to_string(),
@@ -335,6 +354,7 @@ impl Project {
             after,
             status: "applied".into(),
             mode,
+            mode_after: (mode != mode_after).then_some(mode_after),
             reason: format!("Changed while {source} was working"),
             matched: None,
             turn: None,
@@ -473,7 +493,7 @@ mod tests {
                     "a",
                     Some(old.into()),
                     Some(new.into()),
-                    0o644,
+                    (0o644, 0o644),
                     "Alt",
                 )
                 .unwrap();
@@ -515,11 +535,148 @@ mod tests {
         desk.write("a", "1\n");
         let held = desk.project();
         let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(300));
+            std::thread::sleep(std::time::Duration::from_millis(300));
             drop(held);
         });
         assert!(desk.finish(before).await.is_empty());
         release.join().unwrap();
         assert!(desk.project().changes(None).unwrap().is_empty());
+    }
+
+    /// A link, a private folder or a file Alt never reads was there before; what
+    /// replaced it is not a new file that undo may remove.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn undo_never_removes_what_replaced_something_alt_could_not_read() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let desk = Desk::new(&[
+            ("real/kept.txt", "kept\n"),
+            ("a.txt", "1\n"),
+            (".env", "KEY=1\n"),
+        ]);
+        let at = |path: &str| desk.work.path().join(path);
+        symlink("real/kept.txt", at("link.txt")).unwrap();
+        symlink("real", at("folder")).unwrap();
+        let before = desk.begin().await;
+        fs::remove_file(at("link.txt")).unwrap();
+        desk.write("link.txt", "now a file\n");
+        fs::remove_file(at("folder")).unwrap();
+        desk.write("folder/inside.txt", "now a folder\n");
+        desk.write(".env", "KEY=2\n");
+        desk.write("a.txt", "2\n");
+        let turn = desk.finish(before).await;
+        assert_eq!(
+            turn.unrestorable,
+            [".env", "folder", "folder/inside.txt", "link.txt"]
+        );
+        assert_eq!(desk.project().undo_turn(&turn.id).unwrap(), 1);
+        assert_eq!(desk.read("a.txt").unwrap(), "1\n");
+        assert_eq!(desk.read("link.txt").unwrap(), "now a file\n");
+        assert_eq!(desk.read("folder/inside.txt").unwrap(), "now a folder\n");
+        assert_eq!(desk.read(".env").unwrap(), "KEY=2\n");
+        let journal = format!("{:?}", desk.project().changes(None).unwrap());
+        assert!(!journal.contains("KEY="), "a file Alt never reads was read");
+
+        // Permissions belong to a change too.
+        fs::set_permissions(at("a.txt"), fs::Permissions::from_mode(0o644)).unwrap();
+        desk.write("run.sh", "echo 1\n");
+        fs::set_permissions(at("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+        let mode = |path: &str| fs::metadata(at(path)).unwrap().permissions().mode() & 0o777;
+        let before = desk.begin().await;
+        fs::remove_file(at("run.sh")).unwrap();
+        desk.write("run.sh", "echo 2\n");
+        fs::set_permissions(at("run.sh"), fs::Permissions::from_mode(0o600)).unwrap();
+        fs::set_permissions(at("a.txt"), fs::Permissions::from_mode(0o600)).unwrap();
+        let turn = desk.finish(before).await;
+        let kinds: Vec<_> = turn.files.iter().map(|f| f.kind.as_str()).collect();
+        assert_eq!(kinds, ["permissions", "changed"]);
+        let diff = desk.project().turn_diff(&turn.id).unwrap();
+        assert!(diff.contains("Permissions 755 → 600"), "{diff}");
+        desk.project().undo_turn(&turn.id).unwrap();
+        assert_eq!((mode("run.sh"), mode("a.txt")), (0o755, 0o644));
+        desk.project().redo_turn(&turn.id).unwrap();
+        assert_eq!((mode("run.sh"), mode("a.txt")), (0o600, 0o600));
+        // Someone's own choice since then stays.
+        fs::set_permissions(at("run.sh"), fs::Permissions::from_mode(0o700)).unwrap();
+        desk.project().undo_turn(&turn.id).unwrap();
+        assert_eq!(desk.read("run.sh").unwrap(), "echo 1\n");
+        assert_eq!(mode("run.sh"), 0o700);
+    }
+
+    #[tokio::test]
+    async fn an_interrupted_undo_is_settled_by_what_is_on_disk() {
+        let desk = Desk::new(&[("a", "0\n"), ("b", "0\n"), ("c", "0\n")]);
+        let before = desk.begin().await;
+        for name in ["a", "b", "c"] {
+            desk.write(name, "2\n");
+        }
+        let turn = desk.finish(before).await;
+        // A second step on each file, as Alt's own edits would leave.
+        let project = desk.project();
+        for change in project.turn_changes(&turn.id).unwrap() {
+            let mut next = project
+                .journal(
+                    "task",
+                    &change.path,
+                    Some("2\n".into()),
+                    Some("3\n".into()),
+                    (0o644, 0o644),
+                    "Alt",
+                )
+                .unwrap();
+            next.turn = Some(turn.id.clone());
+            next.status = "turn-undoing".into();
+            project.save_change(&next).unwrap();
+            project
+                .save_change(&Change {
+                    status: "turn-undoing".into(),
+                    ..change
+                })
+                .unwrap();
+        }
+        drop(project);
+        // The crash came after "a" was restored, before "b", and "c" is now a folder.
+        desk.write("a", "0\n");
+        desk.write("b", "3\n");
+        fs::remove_file(desk.work.path().join("c")).unwrap();
+        desk.write("c/d", "mine\n");
+        let project = desk.project();
+        let mut found: Vec<_> = project
+            .turn_changes(&turn.id)
+            .unwrap()
+            .into_iter()
+            .map(|c| (c.path, c.status))
+            .collect();
+        found.sort();
+        found.dedup();
+        let expected = [("a", "undone"), ("b", "applied"), ("c", "conflict")];
+        assert_eq!(
+            found,
+            expected.map(|(p, s)| (p.to_owned(), s.to_owned())),
+            "every step of a file settles the same way"
+        );
+        assert_eq!(project.undo_turn(&turn.id).unwrap(), 1);
+        assert_eq!(desk.read("b").unwrap(), "0\n");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_file_that_cannot_be_written_leaves_the_others_as_recorded() {
+        use std::os::unix::fs::PermissionsExt;
+        let desk = Desk::new(&[("a", "0\n"), ("deep/b", "0\n")]);
+        let before = desk.begin().await;
+        desk.write("a", "1\n");
+        desk.write("deep/b", "1\n");
+        let turn = desk.finish(before).await;
+        let deep = desk.work.path().join("deep");
+        fs::set_permissions(&deep, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(deep.join("probe"), "").is_ok() {
+            return; // Permissions do not bind the administrator.
+        }
+        let error = format!("{:#}", desk.project().undo_turn(&turn.id).unwrap_err());
+        assert!(error.contains("1 of 2 files"), "{error}");
+        fs::set_permissions(&deep, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(desk.project().undo_turn(&turn.id).unwrap(), 1);
+        assert_eq!(desk.read("deep/b").unwrap(), "0\n");
     }
 }

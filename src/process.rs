@@ -22,6 +22,15 @@ pub fn configure(command: &mut tokio::process::Command) {
     }
 }
 
+/// End a program's whole group, also after the program itself has gone.
+#[cfg(unix)]
+pub fn kill_group(id: u32) {
+    let _ = nix::sys::signal::killpg(
+        nix::unistd::Pid::from_raw(id as i32),
+        nix::sys::signal::Signal::SIGKILL,
+    );
+}
+
 pub async fn shutdown_signal() {
     #[cfg(unix)]
     {

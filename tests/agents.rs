@@ -366,3 +366,194 @@ async fn an_agents_own_edits_can_be_reviewed_and_undone() {
         .unwrap();
     assert!(saved.iter().any(|e| e["type"] == "changes"));
 }
+
+#[tokio::test]
+async fn leaving_mid_turn_still_records_what_the_agent_changed() {
+    let desk = Desk::new(true);
+    let mut workspace = Workspace::start(desk.options(Policy::Trusted));
+    let session = ready(&mut workspace).await;
+    workspace
+        .send(Command::Prompt {
+            text: "edit the note, then slow".into(),
+            brief: String::new(),
+        })
+        .unwrap();
+    // The agent writes without telling Alt, as an agent on Full access may.
+    loop {
+        if let Update::Event(Event::Update(p)) = next(&mut workspace).await
+            && p["update"]["sessionUpdate"] == "agent_message_chunk"
+        {
+            break;
+        }
+    }
+    let note = desk.project.path().join("note.txt");
+    std::fs::write(&note, "changed behind the screen\n").unwrap();
+    drop(workspace);
+    alt_cli::workspace::settle_retired().await;
+    let saved = Store::open(desk.root.path())
+        .unwrap()
+        .history(&session.id)
+        .unwrap();
+    let turn = saved
+        .iter()
+        .find(|e| e["type"] == "changes")
+        .expect("the turn's changes are kept");
+    let project = alt_cli::project::Project::open(desk.root.path(), desk.project.path()).unwrap();
+    project
+        .undo_turn(turn["data"]["id"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&note).unwrap(), "hello\n");
+}
+
+#[tokio::test]
+async fn a_transcript_goes_along_until_a_source_has_answered_it() {
+    let desk = Desk::new(true);
+    let mut options = desk.options(Policy::Guided);
+    options.handoff = Some(Handoff {
+        from: "Other".into(),
+        messages: vec![("User".into(), "What is Cedar?".into())],
+    });
+    let mut workspace = Workspace::start(options);
+    let session = ready(&mut workspace).await;
+    // This source fails before it answers, so it never read the transcript.
+    workspace
+        .send(Command::Prompt {
+            text: "expired".into(),
+            brief: String::new(),
+        })
+        .unwrap();
+    while !matches!(next(&mut workspace).await, Update::SignIn(_)) {}
+    workspace.stop().await;
+    std::fs::write(desk.home.path().join("signed-in"), "yes").unwrap();
+    let mut options = desk.options(Policy::Guided);
+    options.resume = Some(session);
+    let mut workspace = Workspace::start(options);
+    ready(&mut workspace).await;
+    let (said, _) = turn(&mut workspace, "and now?", |_| None).await;
+    assert!(said.contains("carried a transcript"), "{said}");
+    let (said, _) = turn(&mut workspace, "again", |_| None).await;
+    assert!(said.contains("came alone"), "{said}");
+}
+
+#[test]
+fn a_transcript_with_one_huge_message_still_says_something() {
+    let huge = "é".repeat(5000);
+    let text = agents::handoff(&[("User".into(), huge)], "Other", 2000);
+    assert!(text.contains("éé") && text.len() < 2400, "{}", text.len());
+}
+
+/// `alt run` and `alt plain` with a vendor's agent.
+mod commands {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        process::{Command as Program, Stdio},
+        time::Instant,
+    };
+
+    fn alt(desk: &Desk) -> Program {
+        let mut config = alt_cli::config::Config::default();
+        config
+            .upsert("Fixture".into(), desk.profile.clone())
+            .unwrap();
+        config.default_profile = "Fixture".into();
+        config.save(desk.root.path()).unwrap();
+        let mut program = Program::new(env!("CARGO_BIN_EXE_alt"));
+        program
+            .arg("--data-dir")
+            .arg(desk.root.path())
+            .current_dir(desk.project.path());
+        program
+    }
+    fn note(desk: &Desk) -> String {
+        std::fs::read_to_string(desk.project.path().join("note.txt")).unwrap()
+    }
+
+    #[test]
+    fn review_only_refuses_an_agents_edit_whatever_was_opted_in() {
+        for (access, expected) in [("review-only", "hello\n"), ("trusted", "hello there\n")] {
+            let desk = Desk::new(true);
+            let output = alt(&desk)
+                .args(["--access", access, "run", "edit the note"])
+                .args(["--allow-tools", "--allow-terminal"])
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert_eq!(note(&desk), expected, "{access}: {output:?}");
+        }
+    }
+
+    #[test]
+    fn plain_mode_ends_when_asked_to_while_it_waits_for_a_line() {
+        let desk = Desk::new(true);
+        let mut child = alt(&desk)
+            .arg("plain")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = child.stdout.take().unwrap();
+        let mut seen = String::new();
+        while !seen.contains("You>") {
+            let mut chunk = [0u8; 256];
+            let n = out.read(&mut chunk).unwrap();
+            assert!(n > 0, "{seen}");
+            seen.push_str(&String::from_utf8_lossy(&chunk[..n]));
+        }
+        let started = Instant::now();
+        nix::sys::signal::kill(
+            nix::unistd::Pid::from_raw(child.id() as i32),
+            nix::sys::signal::Signal::SIGTERM,
+        )
+        .unwrap();
+        while child.try_wait().unwrap().is_none() {
+            assert!(
+                started.elapsed() < Duration::from_secs(10),
+                "Alt waited for a line that never came"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn a_turn_whose_reader_left_is_stopped_and_recorded() {
+        let desk = Desk::new(true);
+        let mut child = alt(&desk)
+            .args(["--access", "trusted", "run", "slow please", "--json"])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Read a little, then leave, as `head -1` does.
+        let mut out = child.stdout.take().unwrap();
+        out.read_exact(&mut [0u8; 8]).unwrap();
+        drop(out);
+        let started = Instant::now();
+        let output = child.wait_with_output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        assert!(started.elapsed() < Duration::from_secs(20), "{said}");
+        assert!(!said.contains("panicked"), "{said}");
+        let store = Store::open(desk.root.path()).unwrap();
+        let (session, ..) = &store.list().unwrap()[0];
+        let saved = store.history(session).unwrap();
+        assert!(saved.iter().any(|e| e["type"] == "turn_end"), "{saved:?}");
+    }
+
+    #[test]
+    fn a_listing_cut_short_by_its_reader_ends_quietly() {
+        let desk = Desk::new(true);
+        let mut child = alt(&desk)
+            .arg("agents")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stdout.take());
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            !String::from_utf8_lossy(&output.stderr).contains("panicked"),
+            "{output:?}"
+        );
+        std::io::stderr().flush().unwrap();
+    }
+}

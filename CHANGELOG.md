@@ -31,6 +31,34 @@
 - **Home** starts with a message box; typing anywhere on it begins a message.
 - Approvals show the change first, in colour, and offer an agent's own "always".
 - Fixed: several workspaces writing at once could fail with "database is locked".
+- Fixed, safety: opening a project could run the plugin hooks it ships
+  (`.agents/plugins`), because the engine started inside it. It now starts in an empty
+  folder of Alt's own.
+- Fixed, safety: Review only is enforced for vendor agents in `alt run` and `alt plain` too.
+- Fixed, safety: two open windows no longer overwrite each other's settings; an old window
+  could bring back Full access.
+- Fixed: **Stop** ends the model request and an external tool at once, stops tools that were
+  waiting, and keeps the engine running for the next message. Leaving a conversation or
+  losing the engine still records the last turn's changes for undo.
+- Fixed: a transcript carried to a new source is kept until that source has answered.
+- Fixed: a key pasted into the key-name field is refused and never saved or repeated.
+- Fixed: named pipes in a project, `alt restore` to a relative folder, `alt plain` ignoring a
+  request to end, and output piped to `head`.
+- Fixed: undo records a message's changes completely or not at all, finishes an undo that was
+  interrupted, keeps file permissions, and says what it cannot undo. Links, private files such
+  as `.env` and folders Alt cannot open are never read or removed.
+- Fixed: an unsent message is kept through a failed connection, a switch, a new conversation,
+  quitting and a crash. A message a broken connection never answered comes back to the box.
+- Fixed: a form comes back after a message or question on top of it, and quitting asks first.
+- A download or install goes on in the background while you work.
+- Fixed: skipping the review in a relay ran the build again; Esc could stop a download instead
+  of the answer on screen; typing could reach a terminal program while Alt asked for approval;
+  E, T and Delete on Sources could act on another connection than the highlighted one; a click
+  on an activity row could change a setting.
+- Long questions and approvals scroll and show that more follows. Large folders, long lines
+  and long results no longer slow the screen down.
+- Council members can be chosen with the keyboard (`F2`); council and relay actions are in the
+  palette.
 - `alt agents` and `alt keys` for the command line.
 
 ## Unreleased — 0.8 motion (work orders in docs/WORK_ORDERS_0.8_MOTION.md)

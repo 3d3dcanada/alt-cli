@@ -6,13 +6,23 @@ use unicode_width::UnicodeWidthStr;
 pub struct Editor {
     pub text: String,
     pub cursor: usize,
+    /// Changed by hand since it was filled in.
+    touched: bool,
 }
 
 impl Editor {
     pub fn new(text: impl Into<String>) -> Self {
         let text = text.into();
         let cursor = text.len();
-        Self { text, cursor }
+        Self {
+            text,
+            cursor,
+            touched: false,
+        }
+    }
+    /// Whether someone typed here, so that throwing it away would lose work.
+    pub fn edited(&self) -> bool {
+        self.touched && !self.text.trim().is_empty()
     }
     pub fn replace(&mut self, text: impl Into<String>) {
         *self = Self::new(text);
@@ -20,6 +30,7 @@ impl Editor {
     pub fn clear(&mut self) {
         self.text.clear();
         self.cursor = 0;
+        self.touched = true;
     }
     /// Editor capacity in bytes; larger input is refused, not truncated.
     pub const LIMIT: usize = 64 * 1024;
@@ -43,6 +54,7 @@ impl Editor {
         if self.text.len() + clean.len() > Self::LIMIT {
             return false;
         }
+        self.touched = true;
         self.text.insert_str(self.cursor, &clean);
         self.cursor += clean.len();
         true
@@ -73,11 +85,13 @@ impl Editor {
             KeyCode::Left => self.cursor = self.previous(),
             KeyCode::Right => self.cursor = self.next(),
             KeyCode::Backspace => {
+                self.touched = true;
                 let previous = self.previous();
                 self.text.drain(previous..self.cursor);
                 self.cursor = previous;
             }
             KeyCode::Delete => {
+                self.touched = true;
                 let next = self.next();
                 self.text.drain(self.cursor..next);
             }
@@ -136,12 +150,18 @@ impl Editor {
             .rfind('\n')
             .map(|i| i + 1)
             .unwrap_or(0);
-        let mut start = line_start;
-        for (i, g) in self.text[line_start..self.cursor].grapheme_indices(true) {
-            if self.text[start..self.cursor].width() < width.max(1) {
+        // Walk back from the cursor while it fits, so a long line costs only
+        // what is shown.
+        let (mut start, mut used) = (self.cursor, 0);
+        for (i, g) in self.text[line_start..self.cursor]
+            .grapheme_indices(true)
+            .rev()
+        {
+            used += g.width();
+            if used >= width.max(1) {
                 break;
             }
-            start = line_start + i + g.len();
+            start = line_start + i;
         }
         let text = self.text[start..]
             .split('\n')

@@ -739,16 +739,25 @@ pub(super) fn council(frame: &mut Frame, app: &mut App, area: Rect) {
         Rect::new(rows[0].x, rows[0].y, rows[0].width, 1),
     );
     let names: Vec<String> = app.config.profiles.keys().cloned().collect();
-    let picks = names
+    // Ticked ones first, so what will be asked is on screen even in a long row.
+    let (mut order, rest): (Vec<_>, Vec<_>) = names
         .into_iter()
-        .map(|name| {
+        .partition(|name| app.council.picked.contains(name));
+    order.extend(rest);
+    let choose = (
+        "Members…".to_owned(),
+        false,
+        Hit::Manage("council-pick".into(), json!({})),
+    );
+    let picks = std::iter::once(choose)
+        .chain(order.into_iter().map(|name| {
             let on = app.council.picked.contains(&name);
             (
                 format!("{} {}", if on { "☑" } else { "☐" }, fit(&name, 20)),
                 on,
                 Hit::Manage("council-toggle".into(), json!({"name":name})),
             )
-        })
+        }))
         .collect();
     tabs(
         frame,
@@ -769,7 +778,7 @@ pub(super) fn council(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     if !started {
         frame.render_widget(
-            Paragraph::new("Tick two to four sources above, type a question and press Enter.\n\nEveryone gets the same question about this project. Compare the answers, then continue with the one you trust, or let one member merge them.\n\nEach source counts against its own plan or key.")
+            Paragraph::new("Tick two to four sources above (or press F2), type a question and press Enter.\n\nEveryone gets the same question about this project. Compare the answers, then continue with the one you trust, or let one member merge them.\n\nEach source counts against its own plan or key.")
                 .wrap(Wrap { trim: false })
                 .style(style(TEXT())),
             inset(rows[2], 1, 1),
@@ -817,27 +826,44 @@ pub(super) fn council(frame: &mut Frame, app: &mut App, area: Rect) {
                 Span::styled(format!(" · {note} "), style(MUTED())),
             ]);
             let inner = inset(rect, 2, 1);
-            let mut laid =
-                markdown::render(&member.answer, inner.width as usize, TEXT(), &theme::cur());
-            if let MemberState::Failed(reason) = &member.state {
-                laid.extend(markdown::plain(reason, inner.width as usize, BAD()));
-            }
+            let failed = match &member.state {
+                MemberState::Failed(reason) => Some(reason.as_str()),
+                _ => None,
+            };
+            // An answer only grows, so its length says whether it changed.
+            let id = super::identity(&format!("{}{failed:?}", member.answer.len()), inner.width);
+            let laid = match &member.laid {
+                Some((known, laid)) if *known == id => laid.clone(),
+                _ => {
+                    let mut laid = markdown::render(
+                        &member.answer,
+                        inner.width as usize,
+                        TEXT(),
+                        &theme::cur(),
+                    );
+                    if let Some(reason) = failed {
+                        laid.extend(markdown::plain(reason, inner.width as usize, BAD()));
+                    }
+                    std::rc::Rc::new(laid)
+                }
+            };
             let view = inner.height.saturating_sub(1) as usize;
             let bottom = laid.len().saturating_sub(view);
             let scroll = member.scroll.min(bottom);
             let done = member.state == MemberState::Done;
             frame.render_widget(block(title, focused), rect);
             app.council.members[index].scroll = scroll;
+            app.council.members[index].laid = Some((id, laid.clone()));
             app.hits.push((
                 rect,
                 Hit::Manage("council-focus".into(), json!({"index":index})),
             ));
-            for (y, row) in laid.into_iter().skip(scroll).take(view).enumerate() {
+            for (y, row) in laid.iter().skip(scroll).take(view).enumerate() {
                 let line = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
-                frame.render_widget(Paragraph::new(row.line), line);
-                if let Some(copy) = row.copy {
+                frame.render_widget(Paragraph::new(row.line.clone()), line);
+                if let Some(copy) = &row.copy {
                     app.hits
-                        .push((line, Hit::Manage("copy".into(), json!({"text":&*copy}))));
+                        .push((line, Hit::Manage("copy".into(), json!({"text":&**copy}))));
                 }
             }
             if done {
@@ -1244,7 +1270,10 @@ fn turn_card(
             "deleted" => ("−", BAD()),
             _ => ("~", WARN()),
         };
-        let counts = format!("+{} −{}", file.added, file.removed);
+        let counts = match file.kind.as_str() {
+            "permissions" => "permissions".into(),
+            _ => format!("+{} −{}", file.added, file.removed),
+        };
         let path = fit(&file.path, width.saturating_sub(counts.width() + 6));
         rows.push((
             Line::from(vec![
@@ -1276,7 +1305,7 @@ fn turn_card(
             line(
                 fit(
                     &format!(
-                        "  Also changed, too large or not text to undo: {}",
+                        "  Also changed, but Alt cannot undo it: {}",
                         turn.unrestorable.join(", ")
                     ),
                     width,

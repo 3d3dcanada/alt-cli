@@ -1,5 +1,5 @@
 """Deterministic MCP boundary fixture, never an inference model."""
-import json, sys
+import json, sys, time
 from http.server import HTTPServer, BaseHTTPRequestHandler
 calls = 0
 
@@ -11,6 +11,7 @@ def handle(m):
     elif method == 'tools/list': result = {'tools':[{'name':'counter','description':'fixture','inputSchema':{'type':'object','properties':{}}},{'name':'failure','description':'fixture failure','inputSchema':{'type':'object'}}]}
     elif method == 'tools/call':
         calls += 1
+        if m['params']['arguments'].get('wait'): time.sleep(20)
         if m['params']['arguments'].get('disconnect'): raise EOFError('injected disconnect')
         result = {'content':[{'type':'text','text':str(calls)}], 'isError':m['params']['name']=='failure'}
     else: return {'jsonrpc':'2.0','id':m['id'],'error':{'code':-32601,'message':'unknown'}}

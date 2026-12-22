@@ -32,6 +32,8 @@ pub enum Event {
 
 pub struct Engine {
     child: Child,
+    /// The program leads its own process group, whose number outlives it.
+    group: Option<u32>,
     stdin: ChildStdin,
     pending: Pending,
     events: mpsc::Receiver<Event>,
@@ -178,10 +180,20 @@ impl Engine {
             &goose_root.join("config/config.yaml"),
             disabled_builtins().as_bytes(),
         )?;
+        // Goose runs hooks and plugins it finds in the folder it starts in, without
+        // asking and outside every access choice. Start it in an empty folder of
+        // Alt's own; the project is named in `session/new`.
+        let start = goose_root.join("start");
+        crate::config::private_dir(&start)?;
+        let binary = if binary.components().count() > 1 {
+            std::path::absolute(binary)?
+        } else {
+            binary.to_owned()
+        };
         let mut command = Command::new(binary);
         command
             .arg("acp")
-            .current_dir(cwd)
+            .current_dir(start)
             .env("GOOSE_PATH_ROOT", goose_root)
             .env("GOOSE_MODEL", &profile.model)
             .env("GOOSE_MODE", "auto")
@@ -350,6 +362,7 @@ impl Engine {
             }
         });
         Ok(Self {
+            group: child.id(),
             child,
             stdin,
             pending,
@@ -536,6 +549,12 @@ impl Engine {
     pub fn inference_status(&self) -> Option<crate::inference::Status> {
         self.relay.as_ref().map(crate::inference::Relay::status)
     }
+    /// Wait for the records of the last model request; a turn can end first.
+    pub async fn settled(&self) {
+        if let Some(relay) = &self.relay {
+            relay.settled().await;
+        }
+    }
     pub fn add_allowance(&self, requests: u32, tokens: u32) -> Result<crate::inference::Status> {
         self.relay
             .as_ref()
@@ -554,14 +573,14 @@ impl Engine {
     pub fn verification(&self) -> Result<Option<crate::project_services::Verification>> {
         self.bridge
             .as_ref()
-            .map(|b| crate::project::Project::open(&b.data, &b.cwd)?.verification())
+            .map(|b| crate::project::Project::open_waiting(&b.data, &b.cwd)?.verification())
             .transpose()
     }
 
     /// Checkpointed edits recorded for the current task, newest first.
     pub fn changes(&self) -> Result<Vec<crate::project::Change>> {
         self.bridge.as_ref().map_or(Ok(Vec::new()), |b| {
-            crate::project::Project::open(&b.data, &b.cwd)?.changes(Some(&self.task))
+            crate::project::Project::open_waiting(&b.data, &b.cwd)?.changes(Some(&self.task))
         })
     }
 
@@ -609,6 +628,9 @@ impl Engine {
             }
             parts.push(json!({"type":"text","text":text}));
             return self.agent_prompt(session, parts).await;
+        }
+        if let Some(relay) = &self.relay {
+            relay.resume();
         }
         self.logical_session = Some(session.into());
         let mut memory = String::new();
@@ -758,6 +780,9 @@ impl Engine {
         if let Some(bridge) = &self.bridge {
             bridge.cancel();
         }
+        if let Some(relay) = &self.relay {
+            relay.stop();
+        }
         let active = self.active_session.as_deref().unwrap_or(session);
         self.send(json!({"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":active}}))
             .await
@@ -793,7 +818,9 @@ impl Engine {
     }
 
     pub async fn shutdown(&mut self) {
-        self.relay = None;
+        if let Some(relay) = self.relay.take() {
+            relay.stop();
+        }
         if let Some(bridge) = &self.bridge {
             bridge.cancel();
         }
@@ -807,24 +834,21 @@ impl Engine {
             .await;
         }
         let _ = self.stdin.shutdown().await;
-        if tokio::time::timeout(Duration::from_millis(800), self.child.wait())
+        let left = tokio::time::timeout(Duration::from_millis(800), self.child.wait())
             .await
-            .is_ok()
-        {
-            return;
-        }
+            .is_ok();
+        // A program that has ended can leave servers of its own running.
         self.kill_group();
-        let _ = self.child.start_kill();
-        let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
+        if !left {
+            let _ = self.child.start_kill();
+            let _ = tokio::time::timeout(Duration::from_secs(3), self.child.wait()).await;
+        }
     }
 
-    fn kill_group(&self) {
+    fn kill_group(&mut self) {
         #[cfg(unix)]
-        if let Some(id) = self.child.id() {
-            let _ = nix::sys::signal::killpg(
-                nix::unistd::Pid::from_raw(id as i32),
-                nix::sys::signal::Signal::SIGKILL,
-            );
+        if let Some(id) = self.group.take() {
+            crate::process::kill_group(id);
         }
     }
 }

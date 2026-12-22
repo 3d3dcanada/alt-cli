@@ -270,3 +270,27 @@ fn dependency_symlinks_track_target_changes_without_following_cycles_forever() {
     fs::write(library.path().join("package.js"), "after!").unwrap();
     assert_ne!(verification::dependencies(project.path()).unwrap(), before);
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_named_pipe_in_place_of_a_report_or_a_file_is_refused_not_waited_for() {
+    let root = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    let pipe = cwd.path().join("notes.txt");
+    assert!(
+        std::process::Command::new("mkfifo")
+            .arg(&pipe)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let project = Project::open(root.path(), cwd.path()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(project.read("t", "notes.txt", 1, 10).map(|_| ()));
+    });
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .expect("reading a pipe must not hang");
+    assert!(result.is_err());
+}

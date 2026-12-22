@@ -187,6 +187,7 @@ pub struct Bridge {
     pub policy: Policy,
     pub tool_profile: ToolProfile,
     attached: Arc<AtomicUsize>,
+    stops: Arc<AtomicUsize>,
 }
 #[derive(Clone)]
 struct Service {
@@ -200,6 +201,15 @@ struct Service {
     cancel: Arc<AtomicBool>,
     extensions: Arc<crate::extensions::Manager>,
     attached: Arc<AtomicUsize>,
+    /// Counts stops, so a tool from before one never runs after it.
+    stops: Arc<AtomicUsize>,
+}
+impl Service {
+    async fn stopped_since(&self, stops: usize) {
+        while self.stops.load(Ordering::SeqCst) == stops {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
 }
 /// Sent by `alt tool-server` when an engine session completes the MCP handshake.
 /// Never a tool: it is counted before dispatch and never journaled.
@@ -215,6 +225,7 @@ impl Bridge {
         let context = Arc::new(Mutex::new(ContextState::default()));
         let cancel = Arc::new(AtomicBool::new(false));
         let attached = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
         let service = Service {
             data: data.into(),
             cwd: cwd.into(),
@@ -226,15 +237,30 @@ impl Bridge {
             cancel: cancel.clone(),
             extensions: Arc::default(),
             attached: attached.clone(),
+            stops: stops.clone(),
         };
         let listener = tokio::spawn(async move {
-            // One tool at a time keeps ordering and checkpoint ownership deterministic.
-            while let Ok((stream, _)) = socket.accept().await {
-                if let Err(e) = serve_connection(stream, &service).await {
-                    let _ = service
-                        .events
-                        .send(Event::Log(format!("Alt tool connection: {e:#}")))
-                        .await;
+            // One tool at a time keeps ordering and checkpoint ownership
+            // deterministic. Connections are read at once, though: a new session
+            // must be able to say it is there while an old tool winds down.
+            let service = Arc::new(service);
+            let turn = Arc::new(tokio::sync::Mutex::new(()));
+            let mut open = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = socket.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let (service, turn) = (service.clone(), turn.clone());
+                        open.spawn(async move {
+                            if let Err(e) = serve_connection(stream, &service, &turn).await {
+                                let _ = service
+                                    .events
+                                    .send(Event::Log(format!("Alt tool connection: {e:#}")))
+                                    .await;
+                            }
+                        });
+                    }
+                    _ = open.join_next(), if !open.is_empty() => {}
                 }
             }
         });
@@ -251,6 +277,7 @@ impl Bridge {
             policy,
             tool_profile: crate::config::Preferences::load(data)?.tool_profile,
             attached,
+            stops,
         })
     }
     /// How many engine sessions have attached Alt's tool server so far.
@@ -274,6 +301,7 @@ impl Bridge {
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.stops.fetch_add(1, Ordering::SeqCst);
         self.decisions.lock().expect("tool decisions").clear();
     }
     pub fn extensions(&self) -> Result<Value> {
@@ -302,7 +330,11 @@ struct Request {
     name: String,
     arguments: Value,
 }
-async fn serve_connection(stream: UnixStream, s: &Service) -> Result<()> {
+async fn serve_connection(
+    stream: UnixStream,
+    s: &Service,
+    turn: &tokio::sync::Mutex<()>,
+) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -316,12 +348,18 @@ async fn serve_connection(stream: UnixStream, s: &Service) -> Result<()> {
         s.attached.fetch_add(1, Ordering::SeqCst);
         return Ok(());
     }
+    let stops = s.stops.load(Ordering::SeqCst);
     let context = s.context.lock().expect("context").clone();
+    let _turn = turn.lock().await;
     let signature = project::digest(&serde_json::to_vec(&request)?);
     let id = format!("alt:{}", uuid::Uuid::new_v4());
-    let result = execute(s, &context, &id, &request, &signature).await;
+    let result = if s.stops.load(Ordering::SeqCst) == stops {
+        execute(s, &context, &id, &request, &signature).await
+    } else {
+        Err(anyhow::anyhow!("Task was stopped"))
+    };
     let failed = result.as_ref().map(tool_failed).unwrap_or(true);
-    if let Ok(p) = Project::open(&s.data, &s.cwd) {
+    if let Ok(p) = Project::open_waiting(&s.data, &s.cwd) {
         let _ = p.attempt(&context.task, &signature, Some(failed));
     }
     let value = match result {
@@ -706,7 +744,7 @@ async fn execute(
         s.tool_profile.label()
     );
     if s.policy != Policy::Trusted {
-        Project::open(&s.data, &s.cwd)?.attempt(&c.task, signature, None)?;
+        Project::open_waiting(&s.data, &s.cwd)?.attempt(&c.task, signature, None)?;
     }
     match r.name.as_str() {
         "extension" => {
@@ -719,13 +757,15 @@ async fn execute(
                 .context("Missing connection")?;
             let tool = r.arguments["tool"].as_str().context("Missing tool name")?;
             approve_scoped(s,c,id,&format!("External tool · {name}/{tool}"),&r.arguments,"Runs the selected external server tool with its configured host/network access. External side effects cannot be undone.",ApprovalScope::Host).await?;
-            s.extensions
-                .call(&s.data, name, tool, r.arguments["arguments"].clone())
-                .await
+            let stops = s.stops.load(Ordering::SeqCst);
+            tokio::select! {
+                result = s.extensions.call(&s.data, name, tool, r.arguments["arguments"].clone()) => result,
+                _ = s.stopped_since(stops) => bail!("Stopped. The external tool may still finish on its own server; its result is not used"),
+            }
         }
         "list" => {
             ensure!(r.arguments == json!({}), "list takes no arguments");
-            let p = Project::open(&s.data, &s.cwd)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             let files = p.browse()?;
             Ok(
                 json!({"files":files.iter().take(256).collect::<Vec<_>>(),"total_files":files.len(),"files_omitted":files.len().saturating_sub(256),"checks":p.checks()?,"verification":p.verification()?,"access":s.policy.label(),"alt_cli":std::env::current_exe()?,"data_directory":s.data,"workflow_help":"Use search for files beyond this bounded listing. Full access: use alt_cli --data-dir data_directory packs --help or jobs --help for structured workflows and persistent terminals. Quote paths as shell arguments. Call --help for exact options before a new command."}),
@@ -733,11 +773,13 @@ async fn execute(
         }
         "read" => {
             let a: ReadArgs = serde_json::from_value(r.arguments.clone())?;
-            Project::open(&s.data, &s.cwd)?.read(&c.task, &a.path, a.start_line, a.lines)
+            Project::open_waiting(&s.data, &s.cwd)?.read(&c.task, &a.path, a.start_line, a.lines)
         }
         "search" => {
             let a: SearchArgs = serde_json::from_value(r.arguments.clone())?;
-            Ok(json!(Project::open(&s.data, &s.cwd)?.search(&a.query)?))
+            Ok(json!(
+                Project::open_waiting(&s.data, &s.cwd)?.search(&a.query)?
+            ))
         }
         "skill" => {
             let action = r.arguments["action"].as_str().unwrap_or("list");
@@ -802,7 +844,7 @@ async fn execute(
             }
         }
         "evidence" => {
-            let p = Project::open(&s.data, &s.cwd)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             let id = r.arguments["id"]
                 .as_str()
                 .context("Evidence id is required")?;
@@ -824,7 +866,7 @@ async fn execute(
                 matches!(a.kind.as_str(), "plan" | "decision" | "next" | "hypothesis"),
                 "Model memory supports plan, decision, next; verification comes from actual tool results"
             );
-            Project::open(&s.data, &s.cwd)?.note(
+            Project::open_waiting(&s.data, &s.cwd)?.note(
                 &c.task,
                 &a.kind,
                 &a.text,
@@ -840,7 +882,7 @@ async fn execute(
             );
             let (change, path, operation, reason) = if r.name == "edit_text" {
                 let a: TextEditArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_text_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_text_edit(
                     &c.task,
                     &a.path,
                     &a.handle,
@@ -850,7 +892,7 @@ async fn execute(
                 (change, a.path, "handle".into(), a.reason)
             } else if r.name == "replace_file" {
                 let a: TextCreateArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_replace_file(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_replace_file(
                     &c.task,
                     &a.path,
                     &a.new_text,
@@ -859,7 +901,7 @@ async fn execute(
                 (change, a.path, "replace whole file".into(), a.reason)
             } else if r.name == "create_file" {
                 let a: TextCreateArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_edit(
                     &c.task,
                     &a.path,
                     None,
@@ -871,7 +913,7 @@ async fn execute(
                 (change, a.path, "create".into(), a.reason)
             } else if r.name == "edit_lines" {
                 let a: LinesEditArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_lines_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_lines_edit(
                     &c.task,
                     &a.path,
                     Some(&a.handle),
@@ -882,12 +924,12 @@ async fn execute(
                 (change, a.path, "handle".into(), a.reason)
             } else if r.name == "create_lines" {
                 let a: CreateFileArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?
+                let change = Project::open_waiting(&s.data, &s.cwd)?
                     .prepare_lines_edit(&c.task, &a.path, None, &a.lines, "create", &a.reason)?;
                 (change, a.path, "create".into(), a.reason)
             } else if r.name == "delete_file" {
                 let a: DeleteFileArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_lines_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_lines_edit(
                     &c.task,
                     &a.path,
                     Some(&a.handle),
@@ -903,7 +945,7 @@ async fn execute(
                     "new_text is required for create/replace. Send old_text and new_text as separate native tool arguments, not a JSON example inside a string."
                 );
                 let change = {
-                    let project = Project::open(&s.data, &s.cwd)?;
+                    let project = Project::open_waiting(&s.data, &s.cwd)?;
                     if a.operation == "handle" {
                         project.prepare_handle_edit(
                             &c.task,
@@ -950,11 +992,11 @@ async fn execute(
             )
             .await
             {
-                Project::open(&s.data, &s.cwd)?.reject(&change.id)?;
+                Project::open_waiting(&s.data, &s.cwd)?.reject(&change.id)?;
                 return Err(e);
             }
-            let applied = Project::open(&s.data, &s.cwd)?.apply(&change.id, s.policy)?;
-            let p = Project::open(&s.data, &s.cwd)?;
+            let applied = Project::open_waiting(&s.data, &s.cwd)?.apply(&change.id, s.policy)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             let syntax = p
                 .bytes(&applied.path)?
                 .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -977,7 +1019,7 @@ async fn execute(
         }
         "run_check" => {
             let a: CheckArgs = serde_json::from_value(r.arguments.clone())?;
-            let checks = Project::open(&s.data, &s.cwd)?.checks()?;
+            let checks = Project::open_waiting(&s.data, &s.cwd)?.checks()?;
             let check = checks.iter().find(|v| v.name == a.name).with_context(|| {
                 format!(
                     "No configured check named {:?}. {}",
@@ -1000,7 +1042,7 @@ async fn execute(
             )
             .await?;
             let mut value = serde_json::to_value(&result)?;
-            let p = Project::open(&s.data, &s.cwd)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             value["workflow"] = crate::workflow::packet(&p, &c.task)?;
             if crate::workflow::not_run(&result) {
                 value["next_action"] = json!(crate::workflow::NOT_RUN);

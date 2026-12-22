@@ -79,8 +79,14 @@ class Desk:
         self.pump(0.12)
 
     def click(self, needle, dx=1, timeout=10):
-        """Click visible text, the way a person would."""
+        """Click visible text once it holds still, the way a person would."""
         self.wait(needle, timeout)
+        end = time.monotonic() + 1.5
+        while time.monotonic() < end:
+            before = self.text
+            self.pump(0.12)
+            if before == self.text and needle in before:
+                break
         for y, row in enumerate(self.screen.display):
             x = row.find(needle)
             if x >= 0:

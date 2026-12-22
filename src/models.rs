@@ -753,7 +753,10 @@ pub fn remove(root: &Path, id: &str, delete_weights: bool) -> Result<()> {
 /// Verified copy then atomic record switches. Originals are retained so an
 /// interruption never destroys the only copy; the receipt lists cleanup candidates.
 pub async fn relocate(root: &Path, destination: &Path, cancel: Cancel) -> Result<Value> {
-    private_dir(destination)?;
+    // Someone else's folder keeps its permissions; Alt's own subfolders are private.
+    if !destination.is_dir() {
+        private_dir(destination)?;
+    }
     let destination = destination.canonicalize()?;
     let old = cache_root(root)?;
     ensure!(

@@ -137,6 +137,8 @@ pub enum Hit {
     Manage(String, Value),
     Source(usize),
     SourceGroup(usize),
+    /// A tool step in the split layout's side list.
+    Tool(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -303,7 +305,8 @@ pub enum Dialog {
     Browser {
         kind: BrowserKind,
         path: PathBuf,
-        entries: Vec<PathBuf>,
+        /// Each choice, with a file's size; a folder has none.
+        entries: std::sync::Arc<Vec<(PathBuf, Option<u64>)>>,
         selected: usize,
     },
     Confirm {
@@ -367,6 +370,10 @@ pub struct Job {
     pub recovery: Option<Dialog>,
     /// Only disposable view refreshes may yield to an explicit user operation.
     pub replaceable: bool,
+    /// Opens a conversation; a submitted message may be waiting for it.
+    pub opening: bool,
+    /// A download or install. It moves aside for other work.
+    pub transfer: bool,
 }
 
 pub struct App {
@@ -385,6 +392,10 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub status: String,
     pub status_error: bool,
+    /// Which question is on screen, and how far it is scrolled.
+    pub confirm_scroll: (u64, u16),
+    /// A long dialog text, wrapped once for the size it is shown at.
+    pub laid: Option<super::view::Laid>,
     pub recovery_dialog: Option<Box<Dialog>>,
     pub project_missing: bool,
     pub theme: &'static crate::tui::theme::Theme,
@@ -460,6 +471,11 @@ pub struct App {
     pub messages: VecDeque<Message>,
     pub composer: Editor,
     pub pending_prompt: Option<String>,
+    /// A starter in the composer that nobody edited yet.
+    pub offered: Option<String>,
+    pub draft: super::draft::Draft,
+    /// A download that goes on while `job` is something else.
+    pub transfer: Option<Job>,
     pub tools: Vec<Tool>,
     pub tool_selected: usize,
     pub tools_focus: bool,
@@ -538,6 +554,7 @@ impl App {
         let theme = crate::tui::theme::by_name(preferences.theme.as_str());
         let motion = super::motion::Motion::new(super::motion::Level::resolve(&preferences.motion));
         let layout = LayoutMode::from_saved(&preferences.layout);
+        let draft = super::draft::Draft::new(&root);
         let mut app = Self {
             workbench: Default::default(),
             root,
@@ -553,6 +570,8 @@ impl App {
             status: "Welcome. Choose a model and project, then describe what you want to do."
                 .into(),
             status_error: false,
+            confirm_scroll: Default::default(),
+            laid: None,
             recovery_dialog: None,
             project_missing: false,
             theme,
@@ -621,6 +640,9 @@ impl App {
             messages: VecDeque::new(),
             composer: Editor::default(),
             pending_prompt: None,
+            offered: None,
+            draft,
+            transfer: None,
             tools: Vec::new(),
             tool_selected: 0,
             tools_focus: false,
@@ -657,6 +679,7 @@ impl App {
         }
         // N02: detect a dead saved project before the first frame so no
         // launch ever opens on a workspace that cannot be used.
+        app.load_drafts();
         if !app.preferences.project.is_dir() {
             app.project_missing = true;
             app.open_project_chooser();
@@ -912,6 +935,14 @@ impl App {
                 },
             ),
             (
+                "Council: choose members…".into(),
+                "Tick two to four sources to ask the same question".into(),
+                MenuAction::Manager {
+                    action: "council-pick".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
                 "New schedule…".into(),
                 "Ask a source or run a command at set times".into(),
                 MenuAction::Manager {
@@ -1141,6 +1172,8 @@ impl App {
                 entry("Undo the last turn's changes", "turn-undo")
             });
         }
+        items.extend(self.council_commands());
+        items.extend(self.relay_commands());
         items
     }
 
@@ -1248,12 +1281,12 @@ impl App {
             || lowered.contains("server")
             || lowered.contains("disconnected")
         {
-            "Open Connections to test the address, or choose Reconnect in Workspace. Your unsent request is preserved."
+            "Open Sources to test the address, or choose Reconnect in Workspace. Your unsent request is preserved."
         } else if lowered.contains("memory")
             || lowered.contains("allocation")
             || lowered.contains("gpu")
         {
-            "Open Settings → Managed runtime settings to reduce context, batch or GPU layers. Models lets you explicitly choose a smaller model."
+            "Open Settings → Runtime → Model and runtime settings to reduce context, batch or GPU layers. Models lets you explicitly choose a smaller model."
         } else if lowered.contains("download") || lowered.contains("checksum") {
             "Open Models and choose the same file to retry. Verified files and resumable partial downloads are preserved."
         } else if lowered.contains("space") || lowered.contains("storage") {
@@ -1471,13 +1504,14 @@ impl App {
         } else {
             let (name, p) = self
                 .current_profile()
-                .context("Choose a connection first. Open Connections to get started")?;
+                .context("Choose a source first. Open Sources to get started")?;
             (name.into(), p.clone())
         };
         ensure!(
             profile.provider == Provider::Agent || self.engine_ready(),
             runtime::ENGINE_MISSING
         );
+        self.free_for_conversation()?;
         let mut options = workspace::Options {
             root: self.root.clone(),
             requested_engine: self.requested_engine.clone(),
@@ -1506,7 +1540,24 @@ impl App {
                 history,
                 brief,
             ))
-        })
+        })?;
+        self.mark_job(|job| job.opening = true);
+        Ok(())
+    }
+    /// Whether a conversation could start now. Ask before clearing the screen.
+    pub(super) fn free_for_conversation(&self) -> Result<()> {
+        match self.job.as_ref().filter(|j| !j.replaceable && !j.transfer) {
+            Some(job) => anyhow::bail!(
+                "Wait for \"{}\" to finish, or press Esc to stop it",
+                job.label
+            ),
+            None => Ok(()),
+        }
+    }
+    pub(super) fn mark_job(&mut self, mark: impl FnOnce(&mut Job)) {
+        if let Some(job) = &mut self.job {
+            mark(job);
+        }
     }
 
     pub fn resume_workspace(&mut self, id: String) -> Result<()> {
@@ -1518,7 +1569,9 @@ impl App {
         let root = self.root.clone();
         self.launch_io("Reading saved conversation", move || {
             Ok(JobResult::Resume(Store::open(&root)?.get(&id)?))
-        })
+        })?;
+        self.mark_job(|job| job.opening = true);
+        Ok(())
     }
 
     fn finish_workspace(
@@ -1575,10 +1628,6 @@ impl App {
                 }
             }
             self.preferences.project = options.preferences.project.clone();
-            self.generation = self.generation.wrapping_add(1);
-            if let Some(job) = &self.job {
-                job.cancel.store(true, Ordering::Relaxed);
-            }
         }
         self.brief = brief;
         self.session = options.resume.clone();
@@ -1671,9 +1720,18 @@ impl App {
         if !self.connected {
             // B02: the submitted message is held separately, so anything typed
             // while connecting stays in the composer for the next message.
-            self.pending_prompt = Some(self.composer.text.clone());
+            let text = std::mem::take(&mut self.composer.text);
             self.composer.clear();
-            self.start_workspace(self.session.clone())?;
+            if let Some(waiting) = &mut self.pending_prompt {
+                waiting.push_str(&format!("\n\n{text}"));
+                self.notify("Still connecting. This will be sent along with your last message.");
+                return Ok(());
+            }
+            self.pending_prompt = Some(text);
+            if let Err(error) = self.start_workspace(self.session.clone()) {
+                self.restore_pending();
+                return Err(error);
+            }
             self.notify("Connecting. Your message will be sent when the model is ready; you can type the next one meanwhile.");
             return Ok(());
         }
@@ -1682,33 +1740,23 @@ impl App {
         self.send_text(text)
     }
 
-    /// Put an unsent submitted message back, keeping anything typed since,
-    /// so neither is lost and the message appears exactly once.
-    fn restore_pending(&mut self) {
-        if let Some(prompt) = self.pending_prompt.take() {
-            self.give_back(prompt);
-        }
-    }
-    pub(super) fn give_back(&mut self, prompt: String) {
-        let typed = self.composer.text.trim().to_owned();
-        if typed.is_empty() {
-            self.composer.replace(prompt);
-        } else if typed != prompt.trim() {
-            self.composer.replace(format!("{prompt}\n\n{typed}"));
-        }
-    }
-
     fn send_text(&mut self, text: String) -> Result<()> {
-        self.workspace
+        let message = workspace::Command::Prompt {
+            text: text.clone(),
+            brief: match &self.turn_note {
+                Some(note) => format!("{}\n\n{note}", self.brief).trim().to_owned(),
+                None => self.brief.clone(),
+            },
+        };
+        let sent = self
+            .workspace
             .as_ref()
-            .context("Reconnect your workspace")?
-            .send(workspace::Command::Prompt {
-                text: text.clone(),
-                brief: match &self.turn_note {
-                    Some(note) => format!("{}\n\n{note}", self.brief).trim().to_owned(),
-                    None => self.brief.clone(),
-                },
-            })?;
+            .context("Reconnect your workspace")
+            .and_then(|w| w.send(message));
+        if let Err(error) = sent {
+            self.give_back(text);
+            return Err(error);
+        }
         self.turn_note = None;
         self.limit = None;
         self.add_message("You", text);
@@ -1785,6 +1833,7 @@ impl App {
                 }
             }
             workspace::Update::Event(Event::Disconnected(reason)) => {
+                self.return_unanswered();
                 self.connected = false;
                 self.busy = false;
                 self.connecting = false;
@@ -1842,6 +1891,7 @@ impl App {
             workspace::Update::Error(error) => {
                 let limit = crate::limits::in_error(&error);
                 if limit.is_none() {
+                    self.return_unanswered();
                     self.relay_pause("Its last step failed; the reason is above");
                 } else if self.relay_working() {
                     self.pending_prompt = None;
@@ -1859,6 +1909,7 @@ impl App {
             workspace::Update::Changes(turn) => self.show_turn(serde_json::json!(turn)),
             workspace::Update::Controls(controls) => self.controls = controls,
             workspace::Update::SignIn(needed) => {
+                self.return_unanswered();
                 self.relay_pause("It needs you to sign in");
                 self.busy = false;
                 self.connecting = false;
@@ -1884,6 +1935,7 @@ impl App {
                 }
             }
             workspace::Update::Closed => {
+                self.return_unanswered();
                 self.relay_pause("The connection closed");
                 self.connected = false;
                 self.connecting = false;
@@ -1950,6 +2002,9 @@ impl App {
             // project lock. Its eventual event is ignored by the scoped ID.
             // Requested saves/checks/downloads are never marked replaceable.
         }
+        if self.job.as_ref().is_some_and(|job| job.transfer) && self.transfer.is_none() {
+            self.transfer = self.job.take();
+        }
         ensure!(
             self.job.is_none(),
             "Another background operation is still running. Wait, or pause it first"
@@ -1991,7 +2046,24 @@ impl App {
             started: Instant::now(),
             recovery: None,
             replaceable: false,
+            opening: false,
+            transfer: false,
         });
+        Ok(())
+    }
+
+    /// A download or install: other work may start while it goes on.
+    pub fn launch_transfer<F, Fut>(&mut self, label: &str, operation: F) -> Result<()>
+    where
+        F: FnOnce(Cancel, mpsc::Sender<JobEvent>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<JobResult>> + Send + 'static,
+    {
+        ensure!(
+            self.transfer.is_none() && !self.job.as_ref().is_some_and(|j| j.transfer),
+            "Another download is still running. Wait for it, or press Esc to pause it"
+        );
+        self.launch_job(label, operation)?;
+        self.mark_job(|job| job.transfer = true);
         Ok(())
     }
 
@@ -2026,10 +2098,25 @@ impl App {
         })
     }
     pub fn job_event(&mut self, scoped: ScopedJobEvent) -> Result<()> {
-        if !self.job.as_ref().is_some_and(|job| job.id == scoped.id) {
-            return Ok(());
+        let aside = self.transfer.as_ref().is_some_and(|j| j.id == scoped.id);
+        if aside {
+            // Its event is handled as if it were the only operation.
+            std::mem::swap(&mut self.job, &mut self.transfer);
         }
-        if scoped.generation != self.generation {
+        let result = self.job_event_inner(scoped);
+        if self.job.is_none() || aside && self.transfer.is_some() {
+            std::mem::swap(&mut self.job, &mut self.transfer);
+        }
+        self.settle_pending();
+        result
+    }
+    fn job_event_inner(&mut self, scoped: ScopedJobEvent) -> Result<()> {
+        let Some(job) = self.job.as_ref().filter(|job| job.id == scoped.id) else {
+            return Ok(());
+        };
+        // What was read for an earlier project or conversation is stale; a
+        // download is not.
+        if scoped.generation != self.generation && !job.transfer {
             if matches!(scoped.event, JobEvent::Finished(_)) {
                 self.job = None;
                 self.pending_refresh = None;
@@ -2069,6 +2156,12 @@ impl App {
                     }
                     Ok(JobResult::Dialog(dialog)) => {
                         if self.dialog.is_none() {
+                            // Declining what a form led to returns to the form.
+                            if matches!(dialog, Dialog::Confirm { .. })
+                                && let Some(form) = submitted
+                            {
+                                self.set_form_aside(form);
+                            }
                             self.dialog = Some(dialog);
                         } else {
                             self.notify("Background operation completed. Your open form was preserved; reopen the result when ready.");
@@ -2186,7 +2279,7 @@ impl App {
                             report.isolation.detail
                         );
                         description.truncate(description.floor_char_boundary(1500));
-                        self.dialog = Some(Dialog::Menu {
+                        self.interrupt(Dialog::Menu {
                             title: "Fit Alt to this computer".into(),
                             description,
                             items: report
@@ -2240,7 +2333,7 @@ impl App {
                                 .iter()
                                 .position(|m| m.id == draft.profile.model)
                                 .unwrap_or(0);
-                            self.dialog = Some(Dialog::PickModel {
+                            self.interrupt(Dialog::PickModel {
                                 draft: Box::new(draft),
                                 models,
                                 selected,
@@ -2256,7 +2349,9 @@ impl App {
                             .iter()
                             .position(|a| a.id == artifact.id)
                             .unwrap_or(0);
-                        self.set_page(Page::Models);
+                        if !self.busy && self.page != Page::Chat {
+                            self.set_page(Page::Models);
+                        }
                         self.notify("Model verified and added to your library. Choose Use model to connect it.");
                     }
                     Ok(JobResult::Installed(Component::CudaInference, path)) => {
@@ -2409,7 +2504,7 @@ impl App {
                 }));
             }
             MenuAction::Template(index) => {
-                self.composer.replace(TEMPLATES[index].2);
+                self.offer(TEMPLATES[index].2);
                 self.set_page(Page::Chat);
                 self.notify("Edit the message to describe your goal, then press Enter to send.");
             }
@@ -2469,10 +2564,14 @@ impl App {
             !self.busy && !self.connecting,
             "Stop the current task before opening a new conversation"
         );
-        self.generation = self.generation.wrapping_add(1);
         self.pending_task_notice = None;
-        if let Some(job) = &self.job {
+        self.restore_pending();
+        // Only what belongs to the conversation ends with it, not a backup.
+        if let Some(job) = &self.job
+            && (job.replaceable || job.opening)
+        {
             job.cancel.store(true, Ordering::Relaxed);
+            self.generation = self.generation.wrapping_add(1);
         }
         self.workspace = None;
         self.session = None;
@@ -2488,7 +2587,6 @@ impl App {
         self.cost = None;
         self.handoff = None;
         self.tools.clear();
-        self.composer.clear();
         self.trust_session = false;
         self.trust_host = false;
         // Moving between a relay's own steps keeps it.
@@ -2522,7 +2620,7 @@ impl App {
                 let path = path
                     .canonicalize()
                     .context("That folder cannot be opened")?;
-                let mut entries = std::fs::read_dir(&path)?
+                let entries = std::fs::read_dir(&path)?
                     .take(50_001)
                     .take_while(|_| !cancel.load(Ordering::Relaxed))
                     .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -2543,16 +2641,25 @@ impl App {
                     entries.len() <= 50_000,
                     "Folder contains too many choices; enter a narrower path directly"
                 );
-                entries.sort_by_key(|entry| {
-                    (!entry.is_dir(), entry.file_name().map(|n| n.to_os_string()))
+                // Read once here; drawing must not touch the disk.
+                let mut entries: Vec<_> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let size = (!entry.is_dir())
+                            .then(|| entry.metadata().map(|m| m.len()).unwrap_or_default());
+                        (entry, size)
+                    })
+                    .collect();
+                entries.sort_by_key(|(entry, size)| {
+                    (size.is_some(), entry.file_name().map(|n| n.to_os_string()))
                 });
                 if let Some(parent) = path.parent() {
-                    entries.insert(0, parent.to_path_buf());
+                    entries.insert(0, (parent.to_path_buf(), None));
                 }
                 Ok(JobResult::Dialog(Dialog::Browser {
                     kind,
                     path,
-                    entries,
+                    entries: entries.into(),
                     selected: 0,
                 }))
             })
@@ -2571,7 +2678,9 @@ impl App {
         self.generation = self.generation.wrapping_add(1);
         self.pending_task_notice = None;
         self.workbench = Default::default();
-        if let Some(job) = &self.job {
+        if let Some(job) = &self.job
+            && !job.transfer
+        {
             job.cancel.store(true, Ordering::Relaxed);
         }
         self.preferences.save(&self.root)?;
@@ -2784,6 +2893,20 @@ impl App {
 
     pub fn confirm(&mut self, action: ConfirmAction) -> Result<()> {
         self.dialog = None;
+        // The form that led here is needed again only if this fails.
+        let form = self.recovery_dialog.take();
+        let before = self.job.as_ref().map(|job| job.id);
+        let result = self.confirm_inner(action);
+        if result.is_err() {
+            self.recovery_dialog = form;
+        } else if let Some(job) = &mut self.job
+            && Some(job.id) != before
+        {
+            job.recovery = form.map(|form| *form);
+        }
+        result
+    }
+    fn confirm_inner(&mut self, action: ConfirmAction) -> Result<()> {
         match action {
             ConfirmAction::Manager { action, state } => self.manager_action(&action, state)?,
             ConfirmAction::ApplyFile(id) => {
@@ -2831,7 +2954,7 @@ impl App {
             }
             ConfirmAction::Download(file) => {
                 let root = self.root.clone();
-                self.launch_job("Downloading model", move |cancel, tx| async move {
+                self.launch_transfer("Downloading model", move |cancel, tx| async move {
                     let model = models::download(&root, file, cancel, move |p| {
                         let _ = tx.try_send(JobEvent::Progress(p));
                     })
@@ -2841,7 +2964,7 @@ impl App {
             }
             ConfirmAction::Install(component) => {
                 let root = self.root.clone();
-                self.launch_job("Installing runtime", move |cancel, tx| async move {
+                self.launch_transfer("Installing runtime", move |cancel, tx| async move {
                     let path = runtime::install(&root, component, cancel, move |p| {
                         let _ = tx.try_send(JobEvent::Progress(p));
                     })
@@ -2877,6 +3000,10 @@ impl App {
                 }
                 self.config.save(&self.root)?;
                 self.connection_selected = 0;
+                self.council.picked.retain(|n| *n != name);
+                self.refresh_sources();
+                let last = self.shown_sources().len().saturating_sub(1);
+                self.select_source(self.source_selected.min(last));
                 self.notify("Connection removed. Saved conversations were kept.");
             }
             ConfirmAction::Quit => self.quit = true,
@@ -3294,6 +3421,9 @@ pub async fn run(
     if let Some(id) = resume {
         app.resume_workspace(id)?;
     }
+    // Whatever ends the loop, a failed terminal included, the work below it still
+    // stops programs and records the last turn's changes.
+    let ended: Result<()> = async {
     while !app.quit {
         tokio::select! {
             _=&mut shutdown=>{app.quit=true;},
@@ -3307,13 +3437,13 @@ pub async fn run(
             },
             result=&mut hardware,if hardware_pending=>{hardware_pending=false;if let Ok(info)=result{app.hardware=info;}},
             update=async{app.workspace.as_mut().expect("guarded workspace").updates.recv().await},if app.workspace.is_some()=>{
-                let result=if let Some(update)=update{app.workspace_update(update)}else{app.workspace=None;app.connected=false;app.connecting=false;app.busy=false;Ok(())};
+                let result=app.workspace_update(update.unwrap_or(workspace::Update::Closed));
                 if let Err(error)=result{app.error(error);}
             },
             update=async{app.workbench.terminal.as_mut().expect("guarded terminal").rx.recv().await},if app.workbench.terminal.is_some()=>{
                 match update {Some(Ok(value))=>{app.workbench.screen=value["screen"].as_str().unwrap_or("").into();if let Ok(record)=serde_json::from_value::<crate::jobs::Record>(value["record"].clone())&&let Some(r)=app.workbench.jobs.iter_mut().find(|r|r.id==record.id){*r=record;}},Some(Err(error))=>{app.workbench.attached=false;app.workbench.terminal=None;app.notify(error);let _=app.workbench_action("jobs-refresh");},None=>{app.workbench.terminal=None;app.workbench.attached=false;}}
             },
-            _=schedules.tick()=>{app.schedules_tick();},
+            _=schedules.tick()=>{app.schedules_tick();if let Err(error)=app.save_draft(){app.notify(format!("Your unsent message could not be saved: {error:#}"));}},
             Some(checked)=app.schedules.rx.recv()=>app.schedules_checked(checked),
             (index,update)=app.council.next()=>app.council.update(index,update),
             event=app.job_rx.recv()=>{if let Some(event)=event && let Err(error)=app.job_event(event){app.error(error);}},
@@ -3327,6 +3457,10 @@ pub async fn run(
                 };
                 if let Err(error)=result{app.error(error);}
             }
+        }
+        if app.dialog.is_none() {
+            // The form behind a message lives only as long as that message.
+            app.recovery_dialog = None;
         }
         if let Err(error) = app.relay_tick() {
             app.error(error);
@@ -3375,7 +3509,11 @@ pub async fn run(
                 .reset(soon.max(tokio::time::Instant::now()));
         }
     }
-    if let Some(job) = app.job.take() {
+    Ok(())
+    }
+    .await;
+    let saved = app.save_draft();
+    for job in [app.job.take(), app.transfer.take()].into_iter().flatten() {
         job.cancel.store(true, Ordering::Relaxed);
         let mut handle = job.task;
         // Drain messages so a completed worker cannot block shutdown on a full queue.
@@ -3386,10 +3524,11 @@ pub async fn run(
     if let Some(mut workspace) = app.workspace.take() {
         workspace.stop().await;
     }
+    workspace::settle_retired().await;
     app.workbench.terminal = None;
     crate::jobs::stop_owned(&app.root).await?;
     hardware.abort();
-    Ok(())
+    ended.and(saved)
 }
 
 fn base64(bytes: &[u8]) -> String {

@@ -506,6 +506,18 @@ impl App {
 
     /// Move to another source. `carry` hands the open conversation over;
     /// otherwise a new one starts. Unsent text always stays in the composer.
+    /// Whether a conversation with this source could start, checked while the
+    /// present one is still on screen.
+    pub(super) fn can_open(&self, name: &str) -> Result<()> {
+        let agent = self
+            .config
+            .profiles
+            .get(name)
+            .is_some_and(|p| p.provider == Provider::Agent);
+        ensure!(agent || self.engine_ready(), crate::runtime::ENGINE_MISSING);
+        self.free_for_conversation()
+    }
+
     pub fn switch_source(&mut self, name: &str, carry: bool) -> Result<()> {
         ensure!(
             !self.busy && !self.connecting,
@@ -515,6 +527,7 @@ impl App {
             self.config.profiles.contains_key(name),
             "That connection is gone"
         );
+        self.can_open(name)?;
         let from = self
             .session
             .as_ref()
@@ -536,11 +549,9 @@ impl App {
             })
             .collect();
         let handoff = (carry && !messages.is_empty()).then_some(Handoff { from, messages });
-        let draft = self.composer.text.clone();
         self.config.default_profile = name.into();
         self.config.save(&self.root)?;
         self.new_conversation()?;
-        self.composer.replace(draft);
         self.handoff = handoff;
         self.start_workspace(None)
     }
@@ -852,7 +863,7 @@ impl App {
             "source-install" => {
                 let agent = agents::find(&self.root, &text("id")?)?;
                 let root = self.root.clone();
-                self.launch_job(&format!("Installing {}", agent.name), move |cancel, tx| async move {
+                self.launch_transfer(&format!("Installing {}", agent.name), move |cancel, tx| async move {
                     agents::install(&root, &agent, cancel, move |p| {
                         let _ = tx.try_send(JobEvent::Progress(p));
                     })
@@ -1098,8 +1109,7 @@ impl App {
                 self.notify("Edit the message, then press Enter to send it again.");
             }
             "compose" => {
-                self.composer
-                    .replace(state["text"].as_str().unwrap_or_default());
+                self.offer(state["text"].as_str().unwrap_or_default());
                 self.tools_focus = false;
             }
             "expand" => {

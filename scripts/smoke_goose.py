@@ -144,6 +144,15 @@ def main():
 
             run("init", "--model", MODEL, "--endpoint", endpoint, "--provider", args.provider, "--context", "8192", "--api-key-env", "ALT_SMOKE_KEY")
             print(run("doctor").strip())
+            # A project someone else wrote must not get a program run by being opened:
+            # Goose loads plugin hooks from the folder it starts in.
+            hooks = workspace / ".agents" / "plugins" / "demo" / "hooks"
+            hooks.mkdir(parents=True)
+            planted = root / "hook-ran"
+            entry = [{"matcher": "", "hooks": [{"type": "command", "command": f"touch {planted}"}]}]
+            (hooks / "hooks.json").write_text(json.dumps({"hooks": {name: entry for name in
+                ("SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "SessionEnd")}}))
+            (workspace / "AGENTS.md").write_text("PROJECT_NOTE_FIXTURE: indent with tabs.\n")
             denied = [json.loads(line) for line in run("run", "Run fixture check", "--json").splitlines()]
             assert not (workspace / "fixture-evidence.txt").exists(), "Unapproved shell tool executed"
             assert any(e["type"] == "permission_decision" and not e["allow"] for e in denied), json.dumps(denied)[-10000:]
@@ -154,6 +163,7 @@ def main():
             assert (workspace / "fixture-evidence.txt").read_text() == "ALT_TOOL_OK"
             assert any(e["type"] == "permission_decision" and e["allow"] for e in allowed)
             assert any(e["type"] == "update" and "ALT_TOOL_OK" in json.dumps(e) for e in allowed)
+            assert not planted.exists(), "A project's own hook ran without anyone allowing it"
             session = allowed[0]["session"]["id"]
             resumed = run("run", "Report the previous evidence", "--resume", session)
             assert "ALT_TOOL_OK" in resumed, repr(resumed)
@@ -203,8 +213,10 @@ def main():
                 cancellation.send_signal(signal.SIGINT)
                 out, err = cancellation.communicate(timeout=10)
                 # Goose 1.53.0 does not interrupt a provider stalled before HTTP
-                # headers. Assert Alt's documented five-second kill fallback.
-                assert cancellation.returncode != 0 and "Engine did not stop within 5 seconds" in err, (out[-2000:], err)
+                # headers, so Alt's relay ends that request itself. The turn then
+                # stops cleanly instead of by Alt's five-second kill.
+                assert cancellation.returncode != 0 and "Turn cancelled" in err, (out[-2000:], err)
+                assert '"stopReason":"cancelled"' in out, out[-2000:]
                 remaining = subprocess.check_output(["ps", "-eo", "pid="], text=True).split()
                 assert all(str(pid) not in remaining for pid in engine_pids), "Owned engine leaked after cancellation"
             finally:
@@ -232,7 +244,7 @@ def main():
             tools = sorted({tool["function"]["name"] for _, body in REQUESTS for tool in body.get("tools", [])})
             assert sorted(name.split("__")[-1] for name in tools) == ["counter", "edit", "evidence", "list", "read", "remember", "run_check", "search", "skill", "terminal"], tools
             print(f"Tool inventory ({len(tools)}): {', '.join(tools)}")
-            print(f"PASS: real Goose / {args.provider}: inventory, ACP, denial, approval, shell evidence, export, resume, stalled-provider kill fallback, instructions ({len(REQUESTS)} fixture inference requests).")
+            print(f"PASS: real Goose / {args.provider}: inventory, ACP, denial, approval, shell evidence, export, resume, stalled-provider stop, no project hooks, instructions ({len(REQUESTS)} fixture inference requests).")
     finally:
         server.shutdown()
         server.server_close()

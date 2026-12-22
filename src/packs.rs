@@ -359,7 +359,8 @@ pub async fn run(
     let result:Result<()>=async {
  if pack=="http" {
   let url=text(&input,"url")?;let expected=input["status"].as_u64().unwrap_or(200);let started=std::time::Instant::now();
-  let response=crate::models::client()?.get(url).timeout(std::time::Duration::from_secs(20)).send().await?;let status=response.status().as_u16();
+  let request=crate::models::client()?.get(url).timeout(std::time::Duration::from_secs(20)).send();
+  let response=tokio::select!{response=request=>response?,_=crate::models::cancelled(&cancel)=>anyhow::bail!("Stopped before the server answered")};let status=response.status().as_u16();
   let mut bytes=Vec::new();use futures_util::StreamExt;let mut stream=response.bytes_stream();while let Some(chunk)=stream.next().await {bytes.extend_from_slice(&chunk?);ensure!(bytes.len()<=1024*1024,"HTTP body exceeds 1 MiB; check incomplete");}
   let body=String::from_utf8_lossy(&bytes).into_owned();report.evidence=json!({"url":url,"status":status,"body":body,"elapsed_ms":started.elapsed().as_millis()});
   if status as u64!=expected||input["contains"].as_str().is_some_and(|s|!body.contains(s)){report.findings.push(finding("http.expected-behavior","HTTP response did not match expected status or text","medium",None,None,&id,&input));}report.status=if report.findings.is_empty(){"passed"}else{"findings"}.into();

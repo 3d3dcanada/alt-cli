@@ -702,6 +702,17 @@ enum InstallComponent {
 
 #[tokio::main]
 async fn main() {
+    // `alt … | head`: end quietly once the reader has gone, like other tools.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let gone = info
+            .payload_as_str()
+            .is_some_and(|m| m.starts_with("failed printing to std") && m.contains("os error 32"));
+        if gone {
+            std::process::exit(141);
+        }
+        hook(info);
+    }));
     if let Err(error) = run().await {
         eprintln!("alt: {}", display_text(&format!("{error:#}")));
         // `timeout(1)` convention, so scripts can tell a timeout from a failure.
@@ -1723,26 +1734,22 @@ async fn run() -> Result<()> {
         session
     };
     engine.set_task(&session.id);
+    let policy = args.access.unwrap_or(preferences.access_policy);
     let result = match command {
         Action::Plain { .. } => {
             println!(
                 "Alt · {} · {}\nSession: {}\nType a request; /quit exits. Tools ask before each action. Full history is saved.",
                 session.profile.model,
-                args.access.unwrap_or(preferences.access_policy).label(),
+                policy.label(),
                 session.id
             );
             loop {
                 print!("\nYou> ");
                 std::io::stdout().flush()?;
-                let line = tokio::task::spawn_blocking(|| {
-                    let mut s = String::new();
-                    std::io::stdin().read_line(&mut s).map(|n| (n, s))
-                })
-                .await??;
-                if line.0 == 0 || line.1.trim() == "/quit" {
+                let Some(line) = typed().await?.filter(|l| l.trim() != "/quit") else {
                     break;
-                }
-                if line.1.trim().is_empty() {
+                };
+                if line.trim().is_empty() {
                     continue;
                 }
                 headless(
@@ -1750,7 +1757,8 @@ async fn run() -> Result<()> {
                     &mut engine,
                     &store,
                     &session,
-                    line.1.trim(),
+                    line.trim(),
+                    policy,
                     Approval::Ask,
                     false,
                     600,
@@ -1773,6 +1781,7 @@ async fn run() -> Result<()> {
                 &store,
                 &session,
                 &prompt,
+                policy,
                 match (allow_tools, allow_terminal) {
                     (_, true) => Approval::AllowWithTerminal,
                     (true, false) => Approval::Allow,
@@ -1879,6 +1888,7 @@ async fn agent_headless(
                 store,
                 &session,
                 &prompt,
+                policy,
                 match (allow_tools, allow_terminal) {
                     (_, true) => Approval::AllowWithTerminal,
                     (true, false) => Approval::Allow,
@@ -1898,14 +1908,9 @@ async fn agent_headless(
             loop {
                 print!("\nYou> ");
                 std::io::stdout().flush()?;
-                let (n, line) = tokio::task::spawn_blocking(|| {
-                    let mut s = String::new();
-                    std::io::stdin().read_line(&mut s).map(|n| (n, s))
-                })
-                .await??;
-                if n == 0 || line.trim() == "/quit" {
+                let Some(line) = typed().await?.filter(|l| l.trim() != "/quit") else {
                     break Ok(());
-                }
+                };
                 if line.trim().is_empty() {
                     continue;
                 }
@@ -1915,6 +1920,7 @@ async fn agent_headless(
                     store,
                     &session,
                     line.trim(),
+                    policy,
                     Approval::Ask,
                     false,
                     3600,
@@ -2172,7 +2178,9 @@ fn transfer_status() -> (models::Cancel, impl FnMut(models::Progress)) {
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = cancel.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
+        // Closing the terminal or ending Alt must also stop what a check started.
+        alt_cli::process::shutdown_signal().await;
+        {
             signal.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -2302,6 +2310,62 @@ enum Approval {
     Ask,
 }
 
+/// The program reading Alt's output has gone (`alt run … | head`).
+static READER_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Print without failing. A turn whose output has no reader is stopped and
+/// recorded like any other, instead of crashing halfway through an edit.
+fn put(text: std::fmt::Arguments, end: &str) {
+    let mut to = std::io::stdout();
+    let sent = to
+        .write_fmt(text)
+        .and_then(|()| to.write_all(end.as_bytes()))
+        .and_then(|()| to.flush());
+    if sent.is_err() {
+        READER_LEFT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+macro_rules! out {
+    ($($part:tt)*) => { put(format_args!($($part)*), "") };
+}
+macro_rules! outln {
+    ($($part:tt)*) => { put(format_args!($($part)*), "\n") };
+}
+async fn reader_left() {
+    while !READER_LEFT.load(std::sync::atomic::Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+/// The next typed line; none at the end of input or when Alt should end. Lines
+/// are read on a thread of their own, because a read cannot be interrupted and
+/// would otherwise keep Alt from ending.
+async fn typed() -> Result<Option<String>> {
+    type Lines = tokio::sync::mpsc::Receiver<std::io::Result<String>>;
+    static LINES: std::sync::OnceLock<tokio::sync::Mutex<Lines>> = std::sync::OnceLock::new();
+    let lines = LINES.get_or_init(|| {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                let read = match std::io::stdin().read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => Ok(line),
+                    Err(error) => Err(error),
+                };
+                let failed = read.is_err();
+                if tx.blocking_send(read).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        tokio::sync::Mutex::new(rx)
+    });
+    let mut lines = lines.lock().await;
+    tokio::select! {
+        line = lines.recv() => Ok(line.transpose()?),
+        _ = alt_cli::process::shutdown_signal() => Ok(None),
+    }
+}
+
 /// One turn, with the project remembered before it so that undo covers it.
 #[allow(clippy::too_many_arguments)]
 async fn headless(
@@ -2310,6 +2374,7 @@ async fn headless(
     store: &Store,
     session: &Session,
     prompt: &str,
+    policy: alt_cli::project::Policy,
     allow: Approval,
     json_output: bool,
     timeout: u64,
@@ -2323,7 +2388,17 @@ async fn headless(
         prompt.to_owned(),
     )
     .await;
-    let result = headless_turn(engine, store, session, prompt, allow, json_output, timeout).await;
+    let result = headless_turn(
+        engine,
+        store,
+        session,
+        prompt,
+        policy,
+        allow,
+        json_output,
+        timeout,
+    )
+    .await;
     let turn = match before {
         Ok(before) => {
             alt_cli::turns::finish(
@@ -2342,7 +2417,7 @@ async fn headless(
             let event = json!({"type":"changes","data":turn});
             store.append(&session.id, &event)?;
             if json_output {
-                println!("{event}");
+                outln!("{event}");
             } else if let Some(summary) = turn.summary() {
                 eprintln!("{}", display_text(&summary));
             }
@@ -2353,11 +2428,13 @@ async fn headless(
     result
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn headless_turn(
     engine: &mut Engine,
     store: &Store,
     session: &Session,
     prompt: &str,
+    policy: alt_cli::project::Policy,
     allow: Approval,
     json_output: bool,
     timeout: u64,
@@ -2366,8 +2443,8 @@ async fn headless_turn(
     let user = json!({"type":"user","text":prompt});
     store.append(&session.id, &user)?;
     if json_output {
-        println!("{}", json!({"type":"session","session":session}));
-        println!("{user}");
+        outln!("{}", json!({"type":"session","session":session}));
+        outln!("{user}");
     }
     let brief = store.brief(std::path::Path::new(&session.cwd))?;
     let cutoffs_before = engine.inference_status().map_or(0, |s| s.reasoning_cutoffs);
@@ -2386,7 +2463,7 @@ async fn headless_turn(
         tokio::select! {
             _ = waiting.tick() => {
                 if let Some(line) = waiting_line(engine, &session.profile.model, started.elapsed()) {
-                    if json_output { println!("{line}"); } else {
+                    if json_output { outln!("{line}"); } else {
                         eprintln!("Waiting for {}: {} s, {}{}", line["model"].as_str().unwrap_or(""), line["elapsed_s"], line["stage_label"].as_str().unwrap_or(""), match line["retries"].as_u64() { Some(0) | None => String::new(), Some(n) => format!(", {n} provider retr{}", if n == 1 { "y" } else { "ies" }) });
                     }
                 }
@@ -2395,32 +2472,38 @@ async fn headless_turn(
                 let turn_failed = !matches!(&result, Ok(Ok(_)));
                 // Response and notification channels are separate; drain all
                 // preceding notifications before returning the final response.
+                engine.settled().await;
                 while let Some(event) = engine.try_event() {
-                    handle_event(engine, store, session, event, if interrupted || turn_failed {Approval::Deny} else {allow}, json_output).await?;
+                    handle_event(engine, store, session, event, policy, if interrupted || turn_failed {Approval::Deny} else {allow}, json_output).await?;
                 }
                 let result = response_value(result)?;
                 if let Some(verification) = engine.verification()? {
                     let note = verification.summary();
                     let evidence = json!({"type":"verification","data":verification,"note":note});
                     store.append(&session.id, &evidence)?;
-                    if json_output { println!("{evidence}"); } else { println!("\n\nAlt verification: {note}"); }
+                    if json_output { outln!("{evidence}"); } else { outln!("\n\nAlt verification: {note}"); }
                 }
                 if let Some(status) = engine.inference_status().filter(|s| s.reasoning_cutoffs > cutoffs_before) {
                     // Typed recovery choices; Alt never resends on its own.
                     let cutoff = json!({"type":"reasoning_cutoff","count":status.reasoning_cutoffs-cutoffs_before,"output_allowance":status.output_allowance,"charged":true,"resent":false,"recovery":[{"choice":"thinking_off","command":"alt inference --thinking off"},{"choice":"larger_output","command":"alt inference --output-tokens N"}]});
                     store.append(&session.id, &cutoff)?;
-                    if json_output { println!("{cutoff}"); } else { eprintln!("\nThe model spent its whole output allowance thinking and gave no answer or tool call (tokens stay charged). Resend after `alt inference --thinking off` or a larger `--output-tokens`."); }
+                    if json_output { outln!("{cutoff}"); } else { eprintln!("\nThe model spent its whole output allowance thinking and gave no answer or tool call (tokens stay charged). Resend after `alt inference --thinking off` or a larger `--output-tokens`."); }
                 }
                 let event = json!({"type":"turn_end","data":result});
                 store.append(&session.id, &event)?;
-                if json_output { println!("{event}"); } else { println!(); }
+                if json_output { outln!("{event}"); } else { outln!(""); }
                 if timed_out { return Err(timed_out_report(engine, store, session, timeout, json_output)?.into()); }
                 if interrupted { bail!("Turn cancelled"); }
                 return Ok(());
             }
             event = engine.next_event() => {
                 let event = event.context("Engine event stream closed")?;
-                handle_event(engine, store, session, event, if interrupted {Approval::Deny} else {allow}, json_output).await?;
+                handle_event(engine, store, session, event, policy, if interrupted {Approval::Deny} else {allow}, json_output).await?;
+            }
+            _ = reader_left(), if !interrupted => {
+                engine.cancel(&session.engine_id).await?;
+                interrupted = true;
+                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
             }
             _ = &mut shutdown, if !interrupted => {
                 engine.cancel(&session.engine_id).await?;
@@ -2477,7 +2560,7 @@ fn timed_out_report(
     let event = json!({"type":"timeout","timeout_s":timeout,"session":session.id,"changes":applied.iter().map(|c| json!({"id":c.id,"path":c.path,"status":c.status})).collect::<Vec<_>>()});
     store.append(&session.id, &event)?;
     if json_output {
-        println!("{event}");
+        outln!("{event}");
     }
     let summary = if applied.is_empty() {
         "no files were changed".to_owned()
@@ -2501,29 +2584,33 @@ async fn handle_event(
     store: &Store,
     session: &Session,
     event: Event,
+    policy: alt_cli::project::Policy,
     allow: Approval,
     json_output: bool,
 ) -> Result<()> {
     let record = tui::record(&event);
     store.append(&session.id, &record)?;
     if json_output {
-        println!("{record}");
+        outln!("{record}");
     }
     match event {
         Event::Update(params) if !json_output && params["sessionId"] == session.engine_id => {
             if let Some(text) = update_text(&params) {
-                print!("{}", display_text(&text));
+                out!("{}", display_text(&text));
                 std::io::stdout().flush()?;
             }
         }
         Event::Permission { id, params } => {
-            let allow = if params["sessionId"] != session.engine_id {
+            let agent = session.profile.provider == Provider::Agent;
+            let allow = if params["sessionId"] != session.engine_id
+                || agent && alt_cli::agents::blocked(policy, &params)
+            {
                 false
             } else {
                 match allow {
                     Approval::Deny => false,
                     Approval::Allow => {
-                        if session.profile.provider == Provider::Agent {
+                        if agent {
                             alt_cli::agents::project_edit(&params, Path::new(&session.cwd))
                         } else {
                             alt_cli::toolbox::ApprovalScope::of(&params)
@@ -2532,7 +2619,7 @@ async fn handle_event(
                     }
                     Approval::AllowWithTerminal => true,
                     Approval::Ask => {
-                        println!(
+                        outln!(
                             "\nTool request: {}\n{}\nAllow once? [y/N]",
                             display_text(
                                 params["toolCall"]["title"]
@@ -2541,13 +2628,9 @@ async fn handle_event(
                             ),
                             display_text(&params["toolCall"]["rawInput"].to_string())
                         );
-                        tokio::task::spawn_blocking(|| {
-                            let mut line = String::new();
-                            std::io::stdin()
-                                .read_line(&mut line)
-                                .map(|_| matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+                        typed().await?.is_some_and(|line| {
+                            matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
                         })
-                        .await??
                     }
                 }
             };
@@ -2555,7 +2638,7 @@ async fn handle_event(
             let decision = json!({"type":"permission_decision","id":id,"allow":allow});
             store.append(&session.id, &decision)?;
             if json_output {
-                println!("{decision}");
+                outln!("{decision}");
             } else {
                 eprintln!(
                     "[tool permission: {}]",

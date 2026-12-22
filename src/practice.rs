@@ -123,6 +123,7 @@ pub fn prepare_test(
     let copied = crate::config::Config {
         default_profile: name.into(),
         profiles: std::collections::BTreeMap::from([(name.into(), profile.clone())]),
+        loaded: Default::default(),
     };
     copied.save(&destination)?;
     let lesson = create(&destination)?;

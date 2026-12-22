@@ -345,3 +345,73 @@ async fn live_allowance_stages_and_explicit_addition_preserve_actual_costs() {
     );
     upstream.await.unwrap();
 }
+
+#[tokio::test]
+async fn a_stop_abandons_the_request_that_is_waiting_for_a_model() {
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = socket.local_addr().unwrap().port();
+    // Says nothing, and reports when a caller comes and when it has gone.
+    let (seen, mut calls) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Ok((mut connection, _)) = socket.accept().await {
+            seen.send("came").unwrap();
+            let mut chunk = [0u8; 4096];
+            while connection.read(&mut chunk).await.is_ok_and(|n| n > 0) {}
+            seen.send("left").unwrap();
+        }
+    });
+    let mut settings = Settings::legacy(8192);
+    settings.output_tokens = 128;
+    settings.action_headroom = 64;
+    let profile = Profile {
+        provider: Provider::Openai,
+        endpoint: format!("http://127.0.0.1:{port}/v1"),
+        model: "fixture".into(),
+        context_tokens: 8192,
+        max_turns: 2,
+        uncensored: true,
+        api_key_env: None,
+        local_model: None,
+        inference: Some(settings),
+        agent_options: Default::default(),
+        runtime_key: None,
+    };
+    let root = tempfile::tempdir().unwrap();
+    let relay = Relay::start(root.path(), &profile).await.unwrap();
+    let url = format!("{}/chat/completions", relay.endpoint);
+    let body = json!({"model":"fixture","messages":[{"role":"user","content":"x"}],"stream":true});
+    let send = |body: serde_json::Value| {
+        let request = reqwest::Client::new().post(&url).json(&body);
+        tokio::spawn(async move { request.send().await })
+    };
+    let within = std::time::Duration::from_secs(5);
+    let waiting = send(body.clone());
+    let came = tokio::time::timeout(within, calls.recv()).await.unwrap();
+    assert_eq!(came, Some("came"));
+    relay.stop();
+    let left = tokio::time::timeout(within, calls.recv())
+        .await
+        .expect("the model's server is left at once");
+    assert_eq!(left, Some("left"));
+    let reply = tokio::time::timeout(within, waiting)
+        .await
+        .unwrap()
+        .unwrap();
+    // The engine is told the answer ended empty: it retries a failure for minutes.
+    let ended = reply.unwrap().text().await.unwrap();
+    assert!(ended.contains("alt-stopped") && ended.ends_with("data: [DONE]\n\n"));
+    tokio::time::timeout(within, relay.settled()).await.unwrap();
+    // Until the next message, the engine cannot ask again on its own.
+    let again = tokio::time::timeout(within, send(body.clone())).await;
+    let again = again.unwrap().unwrap().unwrap().text().await.unwrap();
+    assert!(again.contains("alt-stopped"), "{again}");
+    assert!(
+        calls.try_recv().is_err(),
+        "a stopped engine reached the model"
+    );
+    relay.resume();
+    let next = send(body);
+    let came = tokio::time::timeout(within, calls.recv()).await.unwrap();
+    assert_eq!(came, Some("came"));
+    next.abort();
+}

@@ -639,6 +639,8 @@ struct Live {
     thinking: std::sync::Arc<std::sync::Mutex<Option<Thinking>>>,
     /// Signed Claude turns, replayed verbatim inside a tool loop.
     turns: crate::anthropic::Turns,
+    /// The user pressed Stop; no request may start or continue.
+    stopped: tokio::sync::watch::Sender<bool>,
 }
 impl Live {
     fn settings(&self, p: &Profile) -> Settings {
@@ -761,6 +763,7 @@ impl Relay {
             status,
             thinking: Default::default(),
             turns: Default::default(),
+            stopped: tokio::sync::watch::channel(false).0,
         };
         let service = live.clone();
         let client = reqwest::Client::builder()
@@ -793,6 +796,20 @@ impl Relay {
     }
     pub fn status(&self) -> Status {
         self.live.status.borrow().clone()
+    }
+    /// The user pressed Stop: abandon the request in flight, so it neither keeps
+    /// generating nor holds up the next message, and refuse further ones until
+    /// `resume`. What was reserved for it stays charged.
+    pub fn stop(&self) {
+        self.live.stopped.send_replace(true);
+    }
+    pub fn resume(&self) {
+        self.live.stopped.send_replace(false);
+    }
+    /// Wait until the last request has written its receipt and status. The engine
+    /// can finish its turn on the last bytes, a moment before that.
+    pub async fn settled(&self) {
+        let _ = tokio::time::timeout(Duration::from_secs(3), self.live.budget.lock()).await;
     }
     /// Change the thinking choice for the rest of this connection, after the
     /// user picked it (for example "thinking off" after a cutoff). Recorded as
@@ -1041,9 +1058,13 @@ async fn serve(
     client: &reqwest::Client,
     live: &Live,
 ) -> Result<()> {
-    let (budget, live_status) = (&live.budget, &live.status);
+    let live_status = &live.status;
     let settings = live.settings(p);
-    let (reader, mut writer) = stream.into_split();
+    let (reader, socket) = stream.into_split();
+    let mut writer = Reply {
+        socket,
+        started: false,
+    };
     let mut reader = BufReader::new(reader);
     let request = tokio::time::timeout(Duration::from_secs(20), async {
         let mut head = Vec::new();
@@ -1091,7 +1112,7 @@ async fn serve(
         Ok::<Value, anyhow::Error>(body)
     })
     .await;
-    let mut body = match request {
+    let body = match request {
         Ok(Ok(body)) => body,
         other => {
             let msg = format!("Invalid inference request: {other:?}");
@@ -1101,6 +1122,70 @@ async fn serve(
             return Ok(());
         }
     };
+    let streamed = body["stream"] == true;
+    let mut stopped = live.stopped.subscribe();
+    let ended = if *stopped.borrow_and_update() {
+        "Stopped by the user; no model request was sent"
+    } else {
+        tokio::select! {
+            done = exchange(body, &settings, p, key, evidence, client, live, &mut writer) => return done,
+            _ = stopped.wait_for(|s| *s) => "Stopped by the user; the model request was abandoned",
+            _ = closed(&mut reader) => "The engine dropped the model request",
+        }
+    };
+    live_status.send_modify(|s| s.stage = Stage::Interrupted);
+    // Goose retries every kind of failure with growing pauses and only then
+    // notices the stop, so tell it that the answer ended with nothing in it.
+    if !writer.started {
+        let choice = |key: &str| json!({"id":"alt-stopped","object":"chat.completion","model":p.model,"choices":[{"index":0,key:{"role":"assistant","content":""},"finish_reason":"stop"}]});
+        let (kind, bytes) = if streamed {
+            (
+                "text/event-stream",
+                format!("data: {}\n\ndata: [DONE]\n\n", choice("delta")),
+            )
+        } else {
+            ("application/json", choice("message").to_string())
+        };
+        writer.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{bytes}",bytes.len()).as_bytes()).await?;
+    }
+    anyhow::bail!("{ended}")
+}
+
+/// The engine's side of one exchange, and whether a reply has begun.
+struct Reply {
+    socket: tokio::net::tcp::OwnedWriteHalf,
+    started: bool,
+}
+impl Reply {
+    async fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.started = true;
+        self.socket.write_all(bytes).await
+    }
+    async fn flush(&mut self) -> std::io::Result<()> {
+        self.socket.flush().await
+    }
+}
+/// Returns once the engine has closed its end.
+async fn closed(reader: &mut BufReader<tokio::net::tcp::OwnedReadHalf>) {
+    let mut rest = [0; 256];
+    while reader.read(&mut rest).await.is_ok_and(|n| n > 0) {}
+}
+
+/// Forward one accepted request and record it. Dropping this future abandons the
+/// provider request and frees the shared allowance for the next one; the receipt
+/// written before sending already says it was interrupted.
+#[allow(clippy::too_many_arguments)]
+async fn exchange(
+    mut body: Value,
+    settings: &Settings,
+    p: &Profile,
+    key: Option<&str>,
+    evidence: &Path,
+    client: &reqwest::Client,
+    live: &Live,
+    writer: &mut Reply,
+) -> Result<()> {
+    let (budget, live_status) = (&live.budget, &live.status);
     let queued = Instant::now();
     let mut budget = budget.lock().await;
     let lock_wait = queued.elapsed();

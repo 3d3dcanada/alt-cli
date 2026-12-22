@@ -131,6 +131,7 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<serde_json::Value> 
         !destination.exists() || std::fs::read_dir(destination)?.next().is_none(),
         "Restore into a new or empty data directory; existing state is never overwritten"
     );
+    let destination = &std::path::absolute(destination)?;
     let parent = destination
         .parent()
         .context("Choose a destination folder")?;
