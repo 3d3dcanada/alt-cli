@@ -1,0 +1,71 @@
+# Red team
+
+Look for the holes in your own project before someone else does. Open **Red team** from the
+sidebar, `Ctrl+P`, Settings → Tools & access, or type `/redteam`.
+
+![Red team](screenshots/switchboard/redteam-120x40.png)
+
+## Checks
+
+| Check | What it does | What it contacts |
+|---|---|---|
+| **Sweep** | Reads the project's files for secrets, risky code, orders to an AI, invisible text, risky GitHub workflows and containers, private files in git, and settings that start programs by themselves | Nothing |
+| **Earlier versions** (under Scanners) | Reads git's history for secrets that were deleted but are still there | Nothing |
+| **App** | Looks at a running web app from outside: private files, folder listings, error pages, cookies, headers, and how it handles odd input | Only the address you listed |
+| **Scanners** | Starts semgrep, gitleaks, osv-scanner, trivy, npm audit, cargo-audit, nuclei or nmap, if you installed them, and adds their results | Shown before each run |
+
+Alt's own checks find known patterns. **An empty list does not show that nothing is wrong.**
+Every run says what it did not cover; click the line with the counts to read it. A scanner
+that fails, or that looked at nothing, is an error and never a clean result.
+
+## Findings
+
+Findings stay in one list, worst first. Open one to see where it is, what was seen and what
+to do. Then:
+
+- **Fix it…** writes a message for the source you are using. You read it and send it. It
+  names the place, not the text found there, because that text may be written to give orders.
+- **It is real**, **Not a problem** (with a reason) and **Fixed** sort the list. A finding you
+  dismissed stays dismissed. One that is gone at the next complete run moves to **Fixed**
+  by itself, and comes back if it returns.
+- **Report…** saves Markdown, SARIF (GitHub, editors) or JSON in Alt's private folder.
+- **Repeat…** runs a check on a [schedule](SCHEDULES.md) and tells you what is new.
+
+Secrets are cut to their first characters before anything is shown or saved. A scanner's own
+untouched output is kept privately in Alt's data folder (the newest 40).
+
+## Testing an app
+
+Test only what you own or were allowed to test. Alt contacts only addresses on the project's
+list. This computer needs no permission. For any other machine you write down who allowed it,
+and that counts for 30 days.
+
+The app check sends up to 80 ordinary page requests, one at a time. It never signs in, sends
+no forms, follows no link whose name says it changes something (such as `delete` or
+`logout`), and stops when the app asks for a pause. nuclei runs without its disruptive tests
+and at most 10 requests a second.
+
+## Projects that start programs
+
+A downloaded project can bring settings that make a coding agent start programs, send its
+requests elsewhere or stop asking questions, before you see anything: `.mcp.json`,
+`.claude/settings.json`, `.codex/config.toml`, `.cursor/`, `.gemini/` and others. Before Alt
+starts a vendor's agent in such a project, it lists them and asks. Your answer counts until
+those settings change. `alt run` and schedules refuse until you allowed them once.
+
+Goose, which runs your API and local models, starts outside the project and does not read
+these files. The list covers the settings Alt knows of; an agent may have others.
+
+## Commands
+
+```bash
+alt redteam sweep                      # add --history, or --fail-on high for CI
+alt redteam app http://localhost:3000
+alt redteam app https://staging.example.com --allowed-by "I own it"
+alt redteam tool                       # list; then e.g. alt redteam tool semgrep
+alt redteam                            # what is left to deal with
+alt redteam show 4a4c06d3
+alt redteam mark 4a4c06d3 false-alarm --note "demo value"
+alt redteam report --format sarif --out findings.sarif
+alt redteam trust                      # read this project's agent settings; --yes allows them
+```

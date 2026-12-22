@@ -16,6 +16,16 @@ categories = ["command-line-utilities", "development-tools"]
 [profile.dev.package.sha2]
 opt-level = 3
 
+# The project sweep matches many patterns against whole projects.
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.memchr]
+opt-level = 3
+
 [[bin]]
 name = "alt"
 path = "src/main.rs"

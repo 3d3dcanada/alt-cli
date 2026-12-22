@@ -181,6 +181,12 @@ impl App {
                             "sched-text".into(),
                             json!({"command":true}),
                         ),
+                        (
+                            "Look for security mistakes".into(),
+                            "Repeat one of the red team's checks on this project".into(),
+                            "red-schedule".into(),
+                            json!({}),
+                        ),
                     ],
                 );
             }
@@ -263,6 +269,7 @@ impl App {
                     match &mut s.task {
                         Task::Ask { prompt, .. } => *prompt = text,
                         Task::Command { command } => *command = text,
+                        Task::Check { check } => *check = text,
                     }
                     Ok(())
                 })?;
@@ -325,7 +332,7 @@ impl App {
                         s.waiting = false;
                         Ok(())
                     })?;
-                } else if state["command"] == true {
+                } else if state["command"] == true || state["check"].is_string() {
                     return self.manage_schedule("sched-name", state);
                 } else {
                     return self.manage_schedule("sched-reach", state);
@@ -427,7 +434,11 @@ impl App {
             }
             "sched-create" => {
                 let text = state["text"].as_str().unwrap_or_default().to_owned();
-                let task = if state["command"] == true {
+                let task = if let Some(check) = state["check"].as_str() {
+                    Task::Check {
+                        check: check.into(),
+                    }
+                } else if state["command"] == true {
                     Task::Command { command: text }
                 } else {
                     Task::Ask {
@@ -526,20 +537,20 @@ impl App {
                     .context("Choose a schedule first")?;
                 let command = matches!(s.task, Task::Command { .. });
                 let state = json!({"id":s.id,"text":s.text(),"when":schedule::describe(&s.cron),"name":s.name,"command":command});
-                let mut items = vec![
-                    (
-                        format!("When: {}", schedule::describe(&s.cron)),
-                        "Change the time".into(),
-                        "sched-when-type".into(),
-                        state.clone(),
-                    ),
-                    (
+                let mut items = vec![(
+                    format!("When: {}", schedule::describe(&s.cron)),
+                    "Change the time".into(),
+                    "sched-when-type".into(),
+                    state.clone(),
+                )];
+                if !matches!(s.task, Task::Check { .. }) {
+                    items.push((
                         if command { "Command" } else { "Message" }.into(),
                         crate::project::bounded(s.text(), 70),
                         "sched-text".into(),
                         state.clone(),
-                    ),
-                ];
+                    ));
+                }
                 if let Task::Ask { source, .. } = &s.task {
                     items.push((
                         format!("Source: {source}"),

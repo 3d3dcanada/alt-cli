@@ -103,6 +103,7 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 |---|---|
 | Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council, relay (plan, build, review), an offer to continue elsewhere when a limit is reached, usage per source |
 | Schedules | Messages to any source and commands at set times, with Alt open or closed; what an unattended run may do is your choice, and undo covers its edits |
+| Red team | Sweep a project for secrets, risky code and hidden orders; check a running app you own; run installed scanners; findings, reports and repeats; a question before a project's own files start programs |
 | Conversation | Markdown with highlighted code; click to copy, resend or open; `/` commands and `@` files |
 | Models | Hugging Face search, verified/resumable downloads, multipart GGUF, imported files and server model selection |
 | Coding workspace | Browse/search/edit files, inspect diffs, undo and redo what any source changed, resume conversations |
@@ -216,7 +217,7 @@ by your account), which backups and exports leave out.
 - [Small-model implementation plan](docs/SMALL_MODEL_IMPLEMENTATION_PLAN.md) · [Training handoff](training/README.md)
 - [Small-model usage](docs/SMALL_MODEL_USAGE.md) · [Delivered work orders and remaining gates](docs/SMALL_MODEL_DELIVERY.md)
 - [Installation and updates](docs/INSTALLATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Sources: subscriptions, API keys, local](docs/SOURCES.md) · [Workspace guide](docs/WORKSPACE_GUIDE.md) · [Schedules](docs/SCHEDULES.md) · [Motion](docs/MOTION.md) · [CLI reference](docs/CLI.md)
+- [Sources: subscriptions, API keys, local](docs/SOURCES.md) · [Workspace guide](docs/WORKSPACE_GUIDE.md) · [Schedules](docs/SCHEDULES.md) · [Red team](docs/RED_TEAM.md) · [Motion](docs/MOTION.md) · [CLI reference](docs/CLI.md)
 - [Verification contracts](docs/VERIFICATION_CONTRACTS.md) · [Runtime qualification](docs/QUALIFICATION.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 - [Implementation and evidence](docs/IMPLEMENTATION.md) · [0.7 work orders](docs/WORK_ORDERS_0.7.md) · [0.9 work orders](docs/WORK_ORDERS_0.9.md) · [PC test guide](docs/PC_TESTING.md)

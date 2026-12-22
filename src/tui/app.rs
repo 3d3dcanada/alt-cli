@@ -47,9 +47,10 @@ pub enum Page {
     Council,
     Relay,
     Schedules,
+    RedTeam,
 }
 impl Page {
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Home,
         Self::Chat,
         Self::Models,
@@ -64,6 +65,7 @@ impl Page {
         Self::Council,
         Self::Relay,
         Self::Schedules,
+        Self::RedTeam,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -81,6 +83,7 @@ impl Page {
             Self::Council => "Council",
             Self::Relay => "Relay",
             Self::Schedules => "Schedules",
+            Self::RedTeam => "Red team",
         }
     }
 }
@@ -430,6 +433,7 @@ pub struct App {
     pub relay: super::relay::Relay,
     pub relay_editor: Editor,
     pub schedules: super::schedules::Schedules,
+    pub redteam: super::redteam::RedTeam,
     /// Text for the terminal's clipboard, sent after the next frame.
     pub clipboard: Option<String>,
     /// Thinking messages the user opened, by position.
@@ -603,6 +607,7 @@ impl App {
             },
             relay_editor: Editor::default(),
             schedules: Default::default(),
+            redteam: Default::default(),
             clipboard: None,
             limit: None,
             limits: Default::default(),
@@ -701,7 +706,7 @@ impl App {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
             &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27, 28],
-            &[8, 17, 12, 29],
+            &[8, 17, 12, 29, 30, 31],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
         ];
@@ -888,6 +893,14 @@ impl App {
                 },
                 "Messages and commands that run by themselves.".into(),
             ),
+            (
+                "Red team".into(),
+                "Look for secrets, risky code and holes in this project or its running app.".into(),
+            ),
+            (
+                "This project's own agent settings".into(),
+                "Read and allow the hooks and tools a coding agent would start here.".into(),
+            ),
         ]
     }
 
@@ -947,6 +960,38 @@ impl App {
                 "Ask a source or run a command at set times".into(),
                 MenuAction::Manager {
                     action: "sched-new".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: sweep this project".into(),
+                "Secrets, risky code, hidden text and settings that start programs".into(),
+                MenuAction::Manager {
+                    action: "red-sweep".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: check a running app…".into(),
+                "A web app of yours, from outside".into(),
+                MenuAction::Manager {
+                    action: "red-app".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: run a scanner…".into(),
+                "semgrep, gitleaks, trivy, nuclei, nmap and more, if installed".into(),
+                MenuAction::Manager {
+                    action: "red-tools".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: save a report…".into(),
+                "To read, for GitHub or for a program".into(),
+                MenuAction::Manager {
+                    action: "red-report".into(),
                     state: serde_json::json!({}),
                 },
             ),
@@ -1327,6 +1372,9 @@ impl App {
             Page::Context => Some("context-refresh"),
             _ => None,
         };
+        if page == Page::RedTeam {
+            self.redteam_load();
+        }
         if page == Page::Connections {
             self.refresh_sources();
             if self.config.profiles.is_empty() && self.source_group == 0 {
@@ -1917,6 +1965,16 @@ impl App {
                 self.permissions.clear();
                 self.restore_pending();
                 self.show_sign_in(needed);
+            }
+            workspace::Update::Project(asked) => {
+                self.return_unanswered();
+                self.relay_pause("It needs you to allow this project's settings");
+                self.busy = false;
+                self.connecting = false;
+                self.connected = false;
+                self.permissions.clear();
+                self.restore_pending();
+                self.ask_trust(asked);
             }
             workspace::Update::Progress(progress) => self.progress_status(progress.stage),
             workspace::Update::Inference(status) => {

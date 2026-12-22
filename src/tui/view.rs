@@ -402,6 +402,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Council => board::council(frame, app, content),
         Page::Relay => board::relay(frame, app, content),
         Page::Schedules => ops::schedules(frame, app, content),
+        Page::RedTeam => ops::redteam(frame, app, content),
         Page::Sessions => sessions(frame, app, content),
         Page::Settings => settings(frame, app, content),
         Page::Help => help(frame, content, app.help_scroll),
@@ -848,7 +849,7 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
 fn tab_strip(frame: &mut Frame, app: &mut App, area: Rect, width: u16) {
     let labels = [
         "Home", "Chat", "Models", "Sources", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
-        "Memory", "Council", "Relay", "Schedule",
+        "Memory", "Council", "Relay", "Schedule", "Red team",
     ];
     let visible = (width as usize / 10).clamp(3, 7);
     let active = Page::ALL.iter().position(|p| *p == app.page).unwrap_or(0);
@@ -1125,6 +1126,9 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             Page::Schedules => {
                 "↑↓ Select   Enter Open result   N New   R Run now   Space Pause   E Edit   Del Remove"
+            }
+            Page::RedTeam => {
+                "↑↓ Select   Enter Details   S Sweep   F Fix it   N Not a problem   D Fixed"
             }
             Page::Sessions => {
                 "↑↓ Select   Enter Resume   / Search   R Rename   E Export   Delete Archive"
@@ -3276,6 +3280,36 @@ mod tests {
         // With nothing else going on, Escape is for the download.
         press(&mut app, KeyCode::Esc);
         assert!(cancelled(&app));
+    }
+
+    #[tokio::test]
+    async fn escape_ends_a_slow_read_but_leaves_a_search_first() {
+        let (_dir, mut app) = setup();
+        let slow = |app: &mut App| {
+            app.job = None;
+            app.launch_job("Reading project files", |cancel, _| async move {
+                crate::models::cancelled(&cancel).await;
+                anyhow::bail!("Project operation cancelled")
+            })
+            .unwrap();
+            app.job.as_mut().unwrap().replaceable = true;
+        };
+        let stopped = |app: &App| {
+            let cancel = &app.job.as_ref().unwrap().cancel;
+            cancel.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        app.set_page(Page::Sessions);
+        slow(&mut app);
+        app.search_focus = true;
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.search_focus && !stopped(&app));
+        press(&mut app, KeyCode::Esc);
+        assert!(stopped(&app));
+        // The status line promises it on every page, the conversation included.
+        app.set_page(Page::Chat);
+        slow(&mut app);
+        press(&mut app, KeyCode::Esc);
+        assert!(stopped(&app));
     }
 
     #[tokio::test]

@@ -26,6 +26,8 @@ pub enum Task {
     Ask { source: String, prompt: String },
     /// A shell command with the user's own permissions.
     Command { command: String },
+    /// One of the red team's checks, by its name there.
+    Check { check: String },
 }
 /// What an unattended message may do; nobody is there to approve anything.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default, clap::ValueEnum)]
@@ -132,6 +134,7 @@ impl Schedule {
                 ensure!(!command.trim().is_empty(), "Write the command to run");
                 ensure!(command.len() <= 32_000, "The command is over 32 KB");
             }
+            Task::Check { check } => crate::redteam::known_check(check)?,
         }
         Ok(())
     }
@@ -150,12 +153,17 @@ impl Schedule {
         match &self.task {
             Task::Ask { source, .. } => format!("asks {source} · {}", self.reach.label()),
             Task::Command { .. } => "runs a command · may do anything".into(),
+            Task::Check { check } if check.starts_with("tool") => {
+                "security check · starts an installed scanner".into()
+            }
+            Task::Check { .. } => "security check · changes nothing".into(),
         }
     }
     pub fn text(&self) -> &str {
         match &self.task {
             Task::Ask { prompt, .. } => prompt,
             Task::Command { command } => command,
+            Task::Check { check } => check,
         }
     }
 }
@@ -570,6 +578,10 @@ fn settle(root: &Path, all: &mut [Schedule], notices: &mut Vec<Notice>) {
         let (state, note) = match jobs::record(root, &id) {
             Ok(r) if matches!(r.status.as_str(), "running" | "starting") => continue,
             Ok(r) => match r.status.as_str() {
+                // A check's last line is its result.
+                "completed" if matches!(schedule.task, Task::Check { .. }) => {
+                    ("ok", last_line(root, &id).unwrap_or_default())
+                }
                 "completed" => ("ok", String::new()),
                 "stopped" => ("stopped", String::new()),
                 "timed out" => ("failed", "reached its time limit".into()),
@@ -584,7 +596,7 @@ fn settle(root: &Path, all: &mut [Schedule], notices: &mut Vec<Notice>) {
         };
         run.state = state.into();
         run.note = crate::project::bounded(&crate::display_text(&note), 300);
-        run.unread = state != "stopped";
+        run.unread = state != "stopped" && !run.note.starts_with("0 new,");
         if let Ok(text) = jobs::output(root, &id) {
             let asked = matches!(schedule.task, Task::Ask { .. });
             run.session = text
@@ -598,7 +610,8 @@ fn settle(root: &Path, all: &mut [Schedule], notices: &mut Vec<Notice>) {
         notices.push(Notice {
             name: schedule.name.clone(),
             text: match (state, note.is_empty()) {
-                ("ok", _) => "finished".into(),
+                ("ok", true) => "finished".into(),
+                ("ok", false) => format!("finished: {}", run.note),
                 ("stopped", _) => "was stopped".into(),
                 (_, true) => "failed".into(),
                 _ => format!("failed: {}", run.note),
@@ -658,6 +671,12 @@ async fn launch(root: &Path, schedule: Schedule, run: String) -> Result<String> 
             quote(&std::env::current_exe()?.to_string_lossy()),
             quote(&root.to_string_lossy()),
             quote(&schedule.id)
+        ),
+        Task::Check { check } => format!(
+            "exec {} --data-dir {} redteam run {}",
+            quote(&std::env::current_exe()?.to_string_lossy()),
+            quote(&root.to_string_lossy()),
+            quote(check)
         ),
     };
     let started = jobs::start(

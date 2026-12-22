@@ -278,7 +278,7 @@ pub fn platform() -> String {
     format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH)
 }
 
-fn on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn on_path(name: &str) -> Option<PathBuf> {
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(name))
         .find(|path| executable(path))
@@ -1057,6 +1057,10 @@ pub async fn open(
         .map(|name| crate::keys::get(name).map(|value| (name, value)))
         .transpose()?;
     let launch = agent.launch(root, key.as_ref().map(|(n, v)| (*n, v.as_str())))?;
+    {
+        let (root, cwd) = (root.to_owned(), cwd.to_owned());
+        tokio::task::spawn_blocking(move || crate::redteam::gate(&root, &cwd)).await??;
+    }
     let mut engine = crate::engine::Engine::agent(&launch, cwd).await?;
     let init = engine
         .call_within("initialize", initialize_params(), Duration::from_secs(300))

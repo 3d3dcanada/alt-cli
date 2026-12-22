@@ -1,11 +1,16 @@
-//! Views for Schedules. A child of `view`, so it shares that module's palette.
+//! Views for Schedules and Red team. A child of `view`, so it shares that module's palette.
 use super::board::{chips, fit};
 use super::*;
 use crate::{
+    redteam::{Finding, Severity, State},
     schedule::{self, Schedule},
-    tui::schedules::EXAMPLES,
+    tui::{
+        redteam::{SHELVES, STARTS},
+        schedules::EXAMPLES,
+    },
 };
 use serde_json::{Value, json};
+use unicode_width::UnicodeWidthStr;
 
 fn act(name: &str, state: Value) -> Hit {
     Hit::Manage(name.into(), state)
@@ -297,4 +302,295 @@ pub(super) fn schedules(frame: &mut Frame, app: &mut App, area: Rect) {
         .map(|(label, action)| (label.to_owned(), act(action, json!({}))))
         .collect(),
     );
+}
+
+fn severity_color(severity: Severity) -> Color {
+    match severity {
+        Severity::Critical | Severity::High => BAD(),
+        Severity::Medium => WARN(),
+        Severity::Low => TEXT(),
+        Severity::Info => MUTED(),
+    }
+}
+/// Readable without colour: more marks for worse findings.
+fn severity_mark(severity: Severity) -> &'static str {
+    match severity {
+        Severity::Critical => "◆◆",
+        Severity::High => "◆ ",
+        Severity::Medium => "◈ ",
+        Severity::Low => "◇ ",
+        Severity::Info => "· ",
+    }
+}
+
+pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
+    let rows = Layout::vertical([
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Length(1),
+        Constraint::Min(4),
+        Constraint::Length(1),
+        Constraint::Length(1),
+    ])
+    .split(area);
+    heading(
+        frame,
+        rows[0],
+        "RED TEAM",
+        "Find the holes in this project before others do.",
+    );
+    let width = area.width as usize;
+    let checks = [
+        ("Sweep", "red-sweep"),
+        ("App…", "red-app"),
+        ("Scanners…", "red-tools"),
+        ("Report…", "red-report"),
+        ("Repeat…", "red-schedule"),
+    ]
+    .map(|(label, action)| (label.to_owned(), act(action, json!({}))));
+    if let Some(problem) = app.redteam.problem.clone() {
+        let lines = wrapped(&problem, width, 6, BAD());
+        list(
+            frame,
+            app,
+            rows[3],
+            lines.into_iter().map(|l| (l, None)).collect(),
+        );
+        return;
+    }
+    let Some(last) = app.redteam.ledger.passes.last().cloned() else {
+        let mut lines = vec![
+            (
+                line("Nothing was checked here yet. Click one to start:", TEXT()),
+                None,
+            ),
+            (Line::default(), None),
+        ];
+        for (name, about, action) in STARTS {
+            let hit = || Some(act(action, json!({})));
+            lines.push((
+                Line::from(vec![
+                    Span::styled("◇ ", style(BORDER_FOCUSED())),
+                    Span::styled(name, style(ACCENT()).add_modifier(Modifier::BOLD)),
+                ]),
+                hit(),
+            ));
+            for text in wrapped(about, width.saturating_sub(2), 2, TEXT()) {
+                let mut text = text;
+                text.spans.insert(0, Span::raw("  "));
+                lines.push((text, hit()));
+            }
+            lines.push((Line::default(), None));
+        }
+        list(frame, app, rows[2].union(rows[3]), lines);
+        chips(frame, app, rows[5], checks.into());
+        return;
+    };
+    let mut counts = Vec::new();
+    for severity in Severity::ALL {
+        let n = app.redteam.ledger.count(severity);
+        if n > 0 {
+            counts.push(Span::styled(
+                format!("{n} {}  ", severity.label()),
+                style(severity_color(severity)).add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+    if counts.is_empty() {
+        counts.push(Span::styled("Nothing to deal with  ", style(GOOD())));
+    }
+    let used: usize = counts.iter().map(Span::width).sum();
+    counts.push(Span::styled(
+        fit(
+            &format!("checked {} · what?", schedule::soon(last.at)),
+            width.saturating_sub(used),
+        ),
+        style(MUTED()),
+    ));
+    list(
+        frame,
+        app,
+        rows[1],
+        vec![(Line::from(counts), Some(act("red-passes", json!({}))))],
+    );
+    let shelves = SHELVES
+        .iter()
+        .enumerate()
+        .map(|(i, name)| {
+            (
+                format!("{name} {}", app.redteam_shelf(i).len()),
+                i == app.redteam.shelf,
+                act("red-shelf", json!({"shelf":i})),
+            )
+        })
+        .collect();
+    super::board::tabs(frame, app, rows[2], shelves);
+    chips(frame, app, rows[5], checks.into());
+
+    let all: Vec<Finding> = app
+        .redteam_shelf(app.redteam.shelf)
+        .into_iter()
+        .cloned()
+        .collect();
+    let at = app.redteam.selected;
+    let Some(picked) = all.get(at) else {
+        let text = match app.redteam.shelf {
+            0 => {
+                "Nothing here. These checks find known patterns; an empty list does not show that nothing is wrong."
+            }
+            1 => "Findings you marked as “Not a problem” wait here.",
+            _ => "Fixed findings are kept here. One comes back if a later check finds it again.",
+        };
+        let lines = wrapped(text, width, 4, MUTED());
+        list(
+            frame,
+            app,
+            rows[3],
+            lines.into_iter().map(|l| (l, None)).collect(),
+        );
+        return;
+    };
+    let wide = area.width >= 86;
+    let halves = if wide {
+        Layout::horizontal([Constraint::Percentage(48), Constraint::Percentage(52)]).split(rows[3])
+    } else {
+        let list = (all.len() as u16)
+            .min(rows[3].height.saturating_sub(6))
+            .max(2);
+        Layout::vertical([Constraint::Length(list), Constraint::Min(3)]).split(rows[3])
+    };
+    let left = halves[0];
+    let shown = left.height as usize;
+    let first = (at + 1).saturating_sub(shown);
+    let room = left.width.saturating_sub(5) as usize;
+    let lines = all
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take(shown)
+        .map(|(i, f)| {
+            let name = f
+                .found
+                .place
+                .rsplit('/')
+                .find(|p| !p.is_empty())
+                .unwrap_or(&f.found.place);
+            let place = match f.found.line {
+                Some(line) => format!("{name}:{line}"),
+                None => name.to_owned(),
+            };
+            let place = fit(&place, room / 2);
+            let title = fit(&f.found.title, room.saturating_sub(place.width() + 1));
+            let gap = room.saturating_sub(title.width() + place.width());
+            let mut row = Line::from(vec![
+                Span::styled(
+                    format!("{} ", severity_mark(f.found.severity)),
+                    style(severity_color(f.found.severity)),
+                ),
+                Span::styled(title, style(TEXT())),
+                Span::raw(" ".repeat(gap)),
+                Span::styled(place, style(MUTED())),
+                Span::raw(" "),
+            ]);
+            if i == at {
+                row = row.style(Style::default().bg(SELECT()));
+            }
+            (
+                row,
+                Some(act("red-select", json!({"index":i,"click":true}))),
+            )
+        })
+        .collect();
+    list(
+        frame,
+        app,
+        Rect::new(left.x, left.y, left.width.saturating_sub(1), left.height),
+        lines,
+    );
+    let right = halves[1];
+    frame.render_widget(
+        block(
+            format!(
+                " {} · {} ",
+                picked.found.severity.label(),
+                picked.state.label()
+            ),
+            false,
+        ),
+        right,
+    );
+    let inner = inset(right, 2, 1);
+    let width = inner.width as usize;
+    let open = || Some(act("red-details", json!({})));
+    let mut lines: Vec<(Line<'static>, Option<Hit>)> = Vec::new();
+    let mut push = |text: &str, max: usize, color: Color, hit: Option<Hit>| {
+        if text.is_empty() {
+            lines.push((Line::default(), None));
+        }
+        lines.extend(
+            wrapped(text, width, max, color)
+                .into_iter()
+                .map(|l| (l, hit.clone())),
+        );
+    };
+    push(&picked.found.title, 2, TEXT(), open());
+    let file = !picked.found.place.contains("://");
+    push(
+        &fit(&picked.place(), width),
+        1,
+        ACCENT(),
+        if file {
+            Some(act("red-file", json!({})))
+        } else {
+            open()
+        },
+    );
+    if !picked.found.shown.is_empty() {
+        push(
+            &picked.found.shown,
+            if wide { 4 } else { 1 },
+            MUTED(),
+            open(),
+        );
+    }
+    // Room to spare separates what was seen from what to do.
+    if wide {
+        push("", 1, MUTED(), None);
+    }
+    push(&picked.found.fix, if wide { 6 } else { 3 }, TEXT(), open());
+    if wide {
+        push("", 1, MUTED(), None);
+        push(
+            &format!(
+                "Found by {}, first {}",
+                picked.source,
+                schedule::soon(picked.first_seen)
+            ),
+            2,
+            MUTED(),
+            open(),
+        );
+    }
+    if wide && !picked.note.is_empty() {
+        push(&format!("Your note: {}", picked.note), 3, MUTED(), open());
+    }
+    list(frame, app, inner, lines);
+    let mark = |to: State| act("red-mark", json!({"to":to}));
+    let mut items = vec![("Fix it…".to_owned(), act("red-fix", json!({})))];
+    match picked.state {
+        State::Open | State::Claimed => {
+            items.push(("It is real".into(), mark(State::Confirmed)));
+            items.push(("Not a problem".into(), act("red-dismiss", json!({}))));
+            items.push(("Fixed".into(), mark(State::Fixed)));
+        }
+        State::Confirmed => {
+            items.push(("Not a problem".into(), act("red-dismiss", json!({}))));
+            items.push(("Fixed".into(), mark(State::Fixed)));
+        }
+        State::FalseAlarm | State::Fixed => {
+            items = vec![("Put it back on the list".into(), mark(State::Open))];
+        }
+    }
+    items.push(("Details".into(), act("red-details", json!({}))));
+    chips(frame, app, rows[4], items);
 }

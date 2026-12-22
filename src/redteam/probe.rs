@@ -1,0 +1,693 @@
+//! Looks at a running web app from outside, the way a careful visitor could.
+//!
+//! Only GET requests, one at a time and spaced out, only to the one address the
+//! user listed, with a fixed ceiling. It never signs in, sends no forms, follows
+//! no redirect elsewhere, and skips links whose name says that they change
+//! something. Found contents are not kept, only the fact that they were there.
+use super::{
+    Found, Outcome,
+    Severity::{self, *},
+    Target,
+};
+use crate::models::Cancel;
+use anyhow::{Context, Result, bail, ensure};
+use futures_util::StreamExt;
+use regex::Regex;
+use reqwest::Url;
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::{LazyLock, atomic::Ordering},
+    time::{Duration, Instant},
+};
+
+pub const MAX_REQUESTS: usize = 80;
+const MAX_PAGES: usize = 12;
+const MAX_INPUTS: usize = 8;
+const MAX_BODY: usize = 512 * 1024;
+/// An address that can never exist, used as "some other website".
+const ELSEWHERE: &str = "https://alt-check.invalid";
+const MARK: &str = "alt7q";
+
+struct Answer {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+impl Answer {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
+    fn html(&self) -> bool {
+        self.header("content-type")
+            .is_some_and(|t| t.contains("text/html") || t.contains("xhtml"))
+    }
+}
+
+struct Visitor<'a> {
+    client: reqwest::Client,
+    origin: String,
+    pause: Duration,
+    last: Option<Instant>,
+    asked: usize,
+    failed: usize,
+    cancel: &'a Cancel,
+    log: Vec<Value>,
+}
+impl Visitor<'_> {
+    /// None when the ceiling is reached or this one address gave no answer.
+    async fn get(&mut self, url: &Url, origin: Option<&str>) -> Result<Option<Answer>> {
+        // Checked here and nowhere else, so no caller can leave the address.
+        ensure!(
+            url.origin().ascii_serialization() == self.origin,
+            "{url} is outside {}",
+            self.origin
+        );
+        ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
+        if self.asked >= MAX_REQUESTS {
+            return Ok(None);
+        }
+        if let Some(last) = self.last {
+            tokio::time::sleep(self.pause.saturating_sub(last.elapsed())).await;
+        }
+        self.asked += 1;
+        self.last = Some(Instant::now());
+        let mut request = self.client.get(url.clone());
+        if let Some(origin) = origin {
+            request = request.header("Origin", origin);
+        }
+        let work = async {
+            let response = request.send().await?;
+            let status = response.status().as_u16();
+            let headers: Vec<_> = response
+                .headers()
+                .iter()
+                .map(|(n, v)| {
+                    (
+                        n.to_string(),
+                        String::from_utf8_lossy(v.as_bytes()).into_owned(),
+                    )
+                })
+                .collect();
+            let mut bytes = Vec::new();
+            let mut stream = response.bytes_stream();
+            while let Some(chunk) = stream.next().await {
+                bytes.extend_from_slice(&chunk?);
+                if bytes.len() >= MAX_BODY {
+                    bytes.truncate(MAX_BODY);
+                    break;
+                }
+            }
+            Ok::<_, reqwest::Error>(Answer {
+                status,
+                headers,
+                body: String::from_utf8_lossy(&bytes).into_owned(),
+            })
+        };
+        let result = tokio::select! {
+            result = work => result,
+            _ = crate::models::cancelled(self.cancel) => bail!("Stopped"),
+        };
+        match result {
+            Ok(answer) => {
+                self.failed = 0;
+                self.log.push(json!({
+                    "url": url.as_str(),
+                    "status": answer.status,
+                    "bytes": answer.body.len(),
+                    "headers": answer.headers.iter().map(|(n, v)| match n.as_str() {
+                        "set-cookie" => format!("{n}: {}", cookie_without_value(v)),
+                        _ => format!("{n}: {}", super::rules::mask(v)),
+                    }).collect::<Vec<_>>(),
+                }));
+                ensure!(
+                    answer.status != 429,
+                    "The app asked for fewer requests, so the check stopped"
+                );
+                Ok(Some(answer))
+            }
+            Err(error) => {
+                self.log
+                    .push(json!({"url": url.as_str(), "error": error.to_string()}));
+                self.failed += 1;
+                if self.asked == 1 {
+                    return Err(anyhow::Error::new(error)
+                        .context(format!("{} did not answer", self.origin)));
+                }
+                ensure!(
+                    self.failed < 4,
+                    "The app stopped answering after {} requests, so the check stopped",
+                    self.asked
+                );
+                Ok(None)
+            }
+        }
+    }
+}
+fn cookie_without_value(cookie: &str) -> String {
+    let (pair, rest) = cookie.split_once(';').unwrap_or((cookie, ""));
+    let name = pair.split('=').next().unwrap_or_default();
+    format!("{name}=…;{rest}")
+}
+
+static LISTING: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)<title>\s*(?:Index of /|Directory listing for /)").expect("constant")
+});
+static PASSWD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"root:[^:\n]*:0:0:").expect("constant"));
+static ACTION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\baction\s*=\s*["']([^"']*)"#).expect("constant"));
+/// Words in a link that say it changes something. GET should not, but some do.
+static CHANGES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)log-?_?out|sign-?_?out|delete|remove|destroy|drop|purge|clear|unsubscribe|cancel|reset|confirm|approve|reject|accept|buy|pay|order|checkout|send|submit|publish|install|uninstall|shut-?_?down|restart|reboot|stop|start|run|exec|disable|enable|revoke|grant|ban|block|kick|add|create|update|edit|toggle|vote|like|follow|export|backup|import")
+        .expect("constant")
+});
+static LINK: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?i)\b(?:href|src)\s*=\s*["']([^"'#<>]+)"#).expect("constant"));
+static FIELD: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"(?is)<form\b([^>]*)>(.*?)</form>"#).expect("constant"));
+static NAMED: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"(?i)<(?:input|select|textarea)\b[^>]*\bname\s*=\s*["']([^"'<>]+)"#)
+        .expect("constant")
+});
+static DATABASE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)you have an error in your sql syntax|sqlite3?\.(?:operational|programming)error|SQLITE_ERROR|unterminated quoted string|unrecognized token:|PG::SyntaxError|psycopg2?\.errors|ORA-\d{5}|unclosed quotation mark|SQLSTATE\[")
+        .expect("constant")
+});
+static TRACE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"Traceback \(most recent call last\)|\n\s+at [\w.$<>\[\] ]+ \([^)\n]*:\d+:\d+\)|Werkzeug Debugger|You're seeing this error because you have <code>DEBUG|Whitelabel Error Page|goroutine \d+ \[|Fatal error</b>:|\.php</b> on line <b>|thread '[^']+' panicked at")
+        .expect("constant")
+});
+/// Files that should not be readable, with the text that proves it is them.
+#[rustfmt::skip]
+static FILES: LazyLock<Vec<(&str, Regex, Severity, &str)>> = LazyLock::new(|| [
+    ("/.env", r"(?m)^\s*(?:export\s+)?[A-Z][A-Z0-9_]{2,}\s*=", Critical, "The settings file with the app's secrets"),
+    ("/.git/HEAD", r"^(?:ref: refs/|[0-9a-f]{40}\s*$)", High, "The project's whole history, source code included"),
+    ("/.aws/credentials", r"aws_access_key_id", Critical, "Cloud sign-ins"),
+    ("/.npmrc", r"_authToken", High, "A package registry sign-in"),
+    ("/docker-compose.yml", r"(?m)^services:", Medium, "The description of the servers behind the app"),
+    ("/backup.sql", r"INSERT INTO|CREATE TABLE", Critical, "A copy of the database"),
+    ("/server-status", r"Apache Server Status", Medium, "The web server's list of current visitors"),
+    ("/actuator/env", r#""propertySources""#, High, "The app's settings"),
+    ("/debug/pprof/", r"(?i)types of profiles available", Medium, "The app's debugging tools"),
+    ("/phpinfo.php", r"PHP Version", Medium, "Details of the server's setup"),
+    ("/metrics", r"(?m)^# (?:HELP|TYPE) ", Low, "Internal measurements"),
+    ("/graphql?query=%7B__schema%7BqueryType%7Bname%7D%7D%7D", r#""queryType""#, Low, "The full list of what the GraphQL interface offers"),
+    ("/openapi.json", r#""(?:openapi|swagger)"\s*:"#, Info, "The description of the app's interface"),
+].into_iter().map(|(path,proof,severity,what)|(path,Regex::new(proof).expect("constant"),severity,what)).collect());
+
+/// Look at one listed address. The second value is a record of every request.
+pub async fn run(
+    target: &Target,
+    cancel: &Cancel,
+    progress: impl Fn(String),
+) -> Result<(Outcome, Value)> {
+    let mut client = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(15))
+        .redirect(reqwest::redirect::Policy::none())
+        .user_agent("alt-security-check");
+    if target.local() {
+        client = client.no_proxy();
+    }
+    let mut visitor = Visitor {
+        client: client.build()?,
+        origin: target.origin.clone(),
+        pause: Duration::from_millis(if target.local() { 50 } else { 500 }),
+        last: None,
+        asked: 0,
+        failed: 0,
+        cancel,
+        log: vec![],
+    };
+    let mut found = Vec::new();
+    let result = look(&mut visitor, target, &mut found, &progress).await;
+    let log = json!({"address": target.origin, "requests": visitor.log});
+    let mut outcome = Outcome {
+        found,
+        looked_at: format!("{} requests to {}", visitor.asked, target.origin),
+        not_covered: vec![
+            "pages behind a sign-in".into(),
+            "forms and links that change something".into(),
+            "pages that only scripts link to".into(),
+        ],
+        complete: false,
+        ..Default::default()
+    };
+    match result {
+        Ok(()) if visitor.asked < MAX_REQUESTS => outcome.complete = true,
+        Ok(()) => outcome
+            .not_covered
+            .push(format!("the rest after {MAX_REQUESTS} requests")),
+        // What was seen before it stopped still counts.
+        Err(error) if visitor.asked > 1 && error.to_string() != "Stopped" => {
+            outcome.not_covered.push(format!("{error:#}"));
+        }
+        Err(error) => return Err(error),
+    }
+    Ok((outcome, log))
+}
+
+async fn look(
+    visitor: &mut Visitor<'_>,
+    target: &Target,
+    found: &mut Vec<Found>,
+    progress: &impl Fn(String),
+) -> Result<()> {
+    let base = Url::parse(&target.origin)?;
+    let mut add =
+        |check: &str, severity, title: &str, place: &Url, shown: String, fix: &str, key: &str| {
+            let mut place = place.clone();
+            place.set_query(None);
+            found.push(Found {
+                check: check.into(),
+                severity,
+                title: title.into(),
+                place: place.to_string(),
+                line: None,
+                shown: crate::project::bounded(
+                    &crate::display_text(&super::rules::mask(&shown)),
+                    300,
+                ),
+                fix: fix.into(),
+                key: key.into(),
+            });
+        };
+
+    // The front page and what it says about the server.
+    progress(format!("Opening {}", target.origin));
+    let home = visitor
+        .get(&base, Some(ELSEWHERE))
+        .await?
+        .with_context(|| format!("{} did not answer", target.origin))?;
+    if base.scheme() == "http" && !target.local() {
+        add(
+            "web.no-encryption",
+            High,
+            "Everything is sent unencrypted",
+            &base,
+            String::new(),
+            "Serve the app over https and redirect http to it.",
+            "",
+        );
+    }
+    if home.html() {
+        let policy = home.header("content-security-policy").unwrap_or_default();
+        let mut missing = Vec::new();
+        if policy.is_empty() {
+            missing.push("Content-Security-Policy");
+        }
+        if home.header("x-frame-options").is_none() && !policy.contains("frame-ancestors") {
+            missing.push("X-Frame-Options");
+        }
+        if home.header("x-content-type-options").is_none() {
+            missing.push("X-Content-Type-Options");
+        }
+        if base.scheme() == "https" && home.header("strict-transport-security").is_none() {
+            missing.push("Strict-Transport-Security");
+        }
+        if !missing.is_empty() {
+            add(
+                "web.headers",
+                Low,
+                "Browser protections are not switched on",
+                &base,
+                format!("Missing: {}", missing.join(", ")),
+                "Send these headers with every page. They limit the damage of other mistakes.",
+                "",
+            );
+        }
+    }
+    let banner: Vec<_> = ["server", "x-powered-by", "x-aspnet-version"]
+        .iter()
+        .filter_map(|n| home.header(n).map(|v| format!("{n}: {v}")))
+        .filter(|v| v.bytes().any(|b| b.is_ascii_digit()))
+        .collect();
+    if !banner.is_empty() {
+        add(
+            "web.version",
+            Info,
+            "Tells every visitor which software version it runs",
+            &base,
+            banner.join(", "),
+            "Switch the version off in the server's settings, and keep it up to date.",
+            "",
+        );
+    }
+    if home.header("access-control-allow-origin") == Some(ELSEWHERE) {
+        let signed_in = home.header("access-control-allow-credentials") == Some("true");
+        add(
+            "web.cors-any",
+            if signed_in { High } else { Low },
+            "Any website may read this app's answers",
+            &base,
+            format!(
+                "It allowed {ELSEWHERE}{}",
+                if signed_in {
+                    ", with the visitor's sign-in"
+                } else {
+                    ""
+                }
+            ),
+            "List the exact addresses that may read answers.",
+            "",
+        );
+    }
+    cookies(&home, &base, &mut add);
+
+    // What an error page gives away; also how "not here" looks on this server.
+    let nowhere = base.join(&format!("/{MARK}-nothing-here"))?;
+    let missing = visitor.get(&nowhere, None).await?;
+    if let Some(answer) = &missing
+        && TRACE.is_match(&answer.body)
+    {
+        add(
+            "web.error-details",
+            Medium,
+            "Error pages show the inside of the app",
+            &nowhere,
+            String::new(),
+            "Switch debug mode off and show visitors a plain error page.",
+            "",
+        );
+    }
+
+    progress("Looking for files that should be private".into());
+    for (path, proof, severity, what) in FILES.iter() {
+        let url = base.join(path)?;
+        let Some(answer) = visitor.get(&url, None).await? else {
+            continue;
+        };
+        let page = answer.html()
+            && !path.starts_with("/debug")
+            && !path.starts_with("/server")
+            && !path.ends_with(".php");
+        if answer.status == 200 && !page && proof.is_match(&answer.body) {
+            add(
+                "web.exposed-file",
+                *severity,
+                &format!("{what} can be opened by anyone"),
+                &url,
+                format!("It answered with {} bytes", answer.body.len()),
+                "Keep it out of the folder the web server publishes, or refuse it. If it held secrets, replace them.",
+                "",
+            );
+        }
+    }
+
+    // Follow links on the same address and collect the inputs they use.
+    let mut pages = VecDeque::from([(base.clone(), Some(home))]);
+    let mut visited = BTreeSet::from([base.path().to_owned()]);
+    let mut inputs = BTreeMap::<(String, String), Url>::new();
+    let mut folders = BTreeSet::new();
+    let mut read = 0;
+    while let Some((url, answer)) = pages.pop_front() {
+        if read >= MAX_PAGES {
+            break;
+        }
+        progress(format!("Reading {}", url.path()));
+        let answer = match answer {
+            Some(answer) => answer,
+            None => match visitor.get(&url, None).await? {
+                Some(answer) => answer,
+                None => continue,
+            },
+        };
+        read += 1;
+        if answer.status == 200 && LISTING.is_match(&answer.body) {
+            add(
+                "web.folder-list",
+                Low,
+                "Lists the files of a folder",
+                &url,
+                String::new(),
+                "Switch folder listings off in the web server.",
+                "",
+            );
+        }
+        cookies(&answer, &url, &mut add);
+        let mut wanted: Vec<Url> = LINK
+            .captures_iter(&answer.body)
+            .filter_map(|c| url.join(&c[1].replace("&amp;", "&")).ok())
+            .collect();
+        // A search form is a link with an input; forms that send data are left alone.
+        for form in FIELD.captures_iter(&answer.body) {
+            let head = form[1].to_lowercase();
+            if head.contains("post") {
+                continue;
+            }
+            let action = ACTION
+                .captures(&form[1])
+                .map(|c| c[1].to_owned())
+                .unwrap_or_default();
+            if let Ok(mut to) = url.join(&action) {
+                {
+                    let mut query = to.query_pairs_mut();
+                    query.clear();
+                    for name in NAMED.captures_iter(&form[2]) {
+                        query.append_pair(&name[1], "1");
+                    }
+                }
+                wanted.push(to);
+            }
+        }
+        for link in wanted {
+            let same = link.origin() == base.origin();
+            if !same
+                || CHANGES.is_match(&format!(
+                    "{}?{}",
+                    link.path(),
+                    link.query().unwrap_or_default()
+                ))
+            {
+                continue;
+            }
+            for (name, _) in link.query_pairs() {
+                inputs
+                    .entry((link.path().to_owned(), name.into_owned()))
+                    .or_insert_with(|| link.clone());
+            }
+            if let Some((folder, _)) = link.path().rsplit_once('/')
+                && !folder.is_empty()
+            {
+                folders.insert(format!("{folder}/"));
+            }
+            let file = link.path().rsplit('.').next().unwrap_or_default();
+            let static_file = matches!(
+                file,
+                "css"
+                    | "js"
+                    | "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "gif"
+                    | "svg"
+                    | "ico"
+                    | "woff"
+                    | "woff2"
+                    | "webp"
+                    | "map"
+                    | "pdf"
+                    | "zip"
+                    | "mp4"
+            );
+            if !static_file && visited.insert(link.path().to_owned()) {
+                pages.push_back((link, None));
+            }
+        }
+    }
+    for folder in folders.into_iter().take(3) {
+        if visited.insert(folder.clone()) {
+            let url = base.join(&folder)?;
+            if let Some(answer) = visitor.get(&url, None).await?
+                && answer.status == 200
+                && LISTING.is_match(&answer.body)
+            {
+                add(
+                    "web.folder-list",
+                    Low,
+                    "Lists the files of a folder",
+                    &url,
+                    String::new(),
+                    "Switch folder listings off in the web server.",
+                    "",
+                );
+            }
+        }
+    }
+
+    // How each input is handled, with harmless values.
+    for ((path, name), link) in inputs.iter().take(MAX_INPUTS) {
+        progress(format!(
+            "Trying the input \"{}\" of {path}",
+            crate::project::bounded(name, 30)
+        ));
+        let with = |value: &str| {
+            let mut url = link.clone();
+            let pairs: Vec<_> = link.query_pairs().into_owned().collect();
+            url.query_pairs_mut().clear().extend_pairs(
+                pairs
+                    .iter()
+                    .map(|(n, v)| (n.as_str(), if n == name { value } else { v.as_str() })),
+            );
+            url
+        };
+        let mark = format!("{MARK}<i>\"'");
+        if let Some(answer) = visitor.get(&with(&mark), None).await? {
+            if answer.html() && answer.body.contains(&format!("{MARK}<i>")) {
+                add(
+                    "web.html-injection",
+                    High,
+                    "A visitor's input becomes part of the page",
+                    link,
+                    format!("The input \"{name}\" came back as HTML"),
+                    "Escape the value where the page is made. Most template systems do when you do not switch it off.",
+                    name,
+                );
+            }
+            // The mark ends in a quote, which is what breaks a pasted-together query.
+            if DATABASE.is_match(&answer.body) {
+                add(
+                    "web.sql",
+                    Critical,
+                    "A visitor's input reaches the database as a command",
+                    link,
+                    format!("A quote in \"{name}\" caused a database error"),
+                    "Use placeholders and pass values separately, everywhere this input is used.",
+                    name,
+                );
+            } else if TRACE.is_match(&answer.body) {
+                add(
+                    "web.error-details",
+                    Medium,
+                    "Error pages show the inside of the app",
+                    link,
+                    format!("With an odd value for \"{name}\""),
+                    "Switch debug mode off and show visitors a plain error page.",
+                    name,
+                );
+            }
+        }
+        let lowered = name.to_lowercase();
+        if [
+            "next", "url", "return", "redirect", "goto", "dest", "continue", "back",
+        ]
+        .iter()
+        .any(|w| lowered.contains(w))
+            && let Some(answer) = visitor.get(&with(&format!("{ELSEWHERE}/")), None).await?
+            && (300..400).contains(&answer.status)
+            && answer
+                .header("location")
+                .is_some_and(|to| to.starts_with(ELSEWHERE))
+        {
+            add(
+                "web.open-redirect",
+                Medium,
+                "A link to this app can send people anywhere",
+                link,
+                format!("Through the input \"{name}\""),
+                "Only allow paths of this app, or addresses on a list.",
+                name,
+            );
+        }
+        if [
+            "file", "path", "page", "doc", "template", "name", "dir", "include", "view",
+        ]
+        .iter()
+        .any(|w| lowered.contains(w))
+            && let Some(answer) = visitor
+                .get(&with("../../../../../../../../etc/passwd"), None)
+                .await?
+            && PASSWD.is_match(&answer.body)
+        {
+            add(
+                "web.file-read",
+                Critical,
+                "Any file of the server can be read",
+                link,
+                format!("Through the input \"{name}\""),
+                "Choose the file from a fixed list, and refuse names that lead out of its folder.",
+                name,
+            );
+        }
+    }
+    Ok(())
+}
+
+fn cookies(
+    answer: &Answer,
+    url: &Url,
+    add: &mut impl FnMut(&str, Severity, &str, &Url, String, &str, &str),
+) {
+    for (_, cookie) in answer.headers.iter().filter(|(n, _)| n == "set-cookie") {
+        let name = cookie.split('=').next().unwrap_or_default().trim();
+        let lowered = name.to_lowercase();
+        let signs_in = ["sess", "sid", "auth", "token", "jwt", "login"]
+            .iter()
+            .any(|w| lowered.contains(w));
+        if !signs_in || lowered.contains("csrf") || lowered.contains("xsrf") {
+            continue;
+        }
+        let rest = cookie.split_once(';').map_or("", |(_, r)| r).to_lowercase();
+        let has = |word: &str| rest.split(';').any(|p| p.trim().starts_with(word));
+        let mut missing = Vec::new();
+        if !has("httponly") {
+            missing.push("HttpOnly");
+        }
+        if !has("samesite") {
+            missing.push("SameSite");
+        }
+        if url.scheme() == "https" && !has("secure") {
+            missing.push("Secure");
+        }
+        if !missing.is_empty() {
+            let mut place = url.clone();
+            place.set_path("/");
+            add(
+                "web.cookie",
+                if missing.contains(&"HttpOnly") {
+                    Medium
+                } else {
+                    Low
+                },
+                "The sign-in cookie is not protected",
+                &place,
+                format!("\"{name}\" is missing {}", missing.join(", ")),
+                "Set HttpOnly, SameSite=Lax and, with https, Secure.",
+                name,
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn links_that_change_something_are_recognised() {
+        for link in [
+            "/logout",
+            "/item/3/delete?x=1",
+            "/cart?add=5",
+            "/api/sign_out",
+            "/jobs/run",
+        ] {
+            assert!(CHANGES.is_match(link), "{link}");
+        }
+        for link in [
+            "/",
+            "/search?q=1",
+            "/about",
+            "/users/3",
+            "/docs/page?name=a",
+        ] {
+            assert!(!CHANGES.is_match(link), "{link}");
+        }
+        assert_eq!(cookie_without_value("sid=abc; Path=/"), "sid=…; Path=/");
+        assert_eq!(FILES.len(), 13);
+    }
+}

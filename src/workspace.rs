@@ -62,6 +62,8 @@ pub enum Update {
     Controls(Vec<crate::agents::Control>),
     /// The vendor's agent needs its owner to sign in; nothing was sent.
     SignIn(crate::agents::SignInNeeded),
+    /// The project's own files start programs; the user decides first.
+    Project(crate::redteam::Untrusted),
     /// The files a finished turn changed, for review and undo.
     Changes(crate::turns::Turn),
     Closed,
@@ -259,9 +261,14 @@ impl Workspace {
                 worker(options, rx, &tx, cancellation).await
             };
             if let Err(error) = result {
-                let update = match error.downcast_ref::<crate::agents::SignInNeeded>() {
-                    Some(needed) => Update::SignIn(needed.clone()),
-                    None => Update::Error(format!("{error:#}")),
+                let update = if let Some(needed) =
+                    error.downcast_ref::<crate::agents::SignInNeeded>()
+                {
+                    Update::SignIn(needed.clone())
+                } else if let Some(project) = error.downcast_ref::<crate::redteam::Untrusted>() {
+                    Update::Project(project.clone())
+                } else {
+                    Update::Error(format!("{error:#}"))
                 };
                 let _ = tx.send(update).await;
             }

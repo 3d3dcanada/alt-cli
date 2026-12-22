@@ -184,7 +184,7 @@ fn light(light: Light) -> (&'static str, Color) {
 }
 
 /// A row of clickable tabs; returns nothing, fills hits.
-fn tabs(frame: &mut Frame, app: &mut App, area: Rect, items: Vec<(String, bool, Hit)>) {
+pub(super) fn tabs(frame: &mut Frame, app: &mut App, area: Rect, items: Vec<(String, bool, Hit)>) {
     let mut x = area.x;
     for (label, active, hit) in items {
         let width = label.width() as u16 + 2;

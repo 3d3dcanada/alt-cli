@@ -84,6 +84,11 @@ enum Action {
         #[command(subcommand)]
         command: Option<ScheduleAction>,
     },
+    /// Look for secrets, risky code and holes in this project or its running app.
+    Redteam {
+        #[command(subcommand)]
+        command: Option<RedteamAction>,
+    },
     /// Create a fresh practice project with a failing seed, real checks and undo.
     Practice {
         /// Prepare a new test state using the exact selected profile, without copying weights or changing normal settings.
@@ -370,6 +375,68 @@ enum Action {
         #[arg(long)]
         instruction_draft: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum RedteamAction {
+    /// Read this project's files for known mistakes. Changes nothing, sends nothing.
+    Sweep {
+        /// Also look for secrets in every earlier version git has.
+        #[arg(long)]
+        history: bool,
+        /// End with an error when something this serious or worse is open. For CI.
+        #[arg(long, value_enum)]
+        fail_on: Option<alt_cli::redteam::Severity>,
+    },
+    /// Look at a running web app of yours with ordinary page requests.
+    App {
+        /// For example http://localhost:3000. Only this address and port is contacted.
+        address: String,
+        /// Who allowed testing it. Needed when it is not on this computer.
+        #[arg(long)]
+        allowed_by: Option<String>,
+        /// How long that permission counts.
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+    },
+    /// Run an installed scanner, or list the ones Alt knows.
+    Tool {
+        name: Option<String>,
+        /// The address for nmap and nuclei, from this project's list.
+        address: Option<String>,
+    },
+    /// List what was found.
+    Findings {
+        /// Also show what is fixed or not a problem.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Everything about one finding.
+    Show { id: String },
+    /// Say what a finding is: confirmed, false-alarm, fixed or open.
+    Mark {
+        id: String,
+        #[arg(value_enum)]
+        state: alt_cli::redteam::State,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Write a report.
+    Report {
+        #[arg(long, default_value = "markdown", value_parser = ["markdown", "sarif", "json"])]
+        format: String,
+        /// A new file to write to instead of the screen.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Read, and with --yes allow, the programs this project's own files start in a coding agent.
+    Trust {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run one check by its full name. Schedules use this.
+    #[command(hide = true)]
+    Run { check: String },
 }
 
 #[derive(Subcommand)]
@@ -1437,6 +1504,7 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Action::Redteam { command } => return redteam_action(&root, command).await,
         Action::Schedule { command } => {
             return schedule_action(&root, command, args.profile.as_deref()).await;
         }
@@ -1938,6 +2006,209 @@ async fn agent_headless(
     }
     engine.shutdown().await;
     result
+}
+
+fn print_finding(f: &alt_cli::redteam::Finding) {
+    println!(
+        "{}",
+        display_text(&format!(
+            "{}  {:<8} {:<13} {}  {}",
+            f.id,
+            f.found.severity.label(),
+            f.state.label(),
+            f.place(),
+            f.found.title
+        ))
+    );
+}
+
+async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<()> {
+    use alt_cli::redteam::{self, State, sweep, tools};
+    let project = std::env::current_dir()?.canonicalize()?;
+    let check = async |source: &str| -> Result<redteam::Pass> {
+        let (cancel, _) = transfer_status();
+        let pass = redteam::check(root, &project, source, &cancel, |stage| {
+            eprintln!("{}", display_text(&stage));
+        })
+        .await?;
+        let ledger = redteam::load(root, &project)?;
+        // A schedule shows the end of this, so the news comes last.
+        for left in &pass.not_covered {
+            println!("Not covered: {}", display_text(left));
+        }
+        for f in ledger
+            .findings
+            .iter()
+            .filter(|f| f.source == pass.source && f.last_seen == pass.at && f.state.counts())
+        {
+            print_finding(f);
+        }
+        println!(
+            "{}{} new, {} gone, {} to deal with. Looked at {}.",
+            if pass.complete {
+                ""
+            } else {
+                "It did not finish. "
+            },
+            pass.new,
+            pass.gone,
+            pass.open,
+            display_text(&pass.looked_at)
+        );
+        Ok(pass)
+    };
+    match command {
+        None => {
+            let ledger = redteam::load(root, &project)?;
+            if ledger.passes.is_empty() {
+                println!("Nothing was checked here yet. Start with: alt redteam sweep");
+            }
+            for f in ledger.findings.iter().filter(|f| f.state.counts()) {
+                print_finding(f);
+            }
+        }
+        Some(RedteamAction::Sweep { history, fail_on }) => {
+            check("sweep").await?;
+            if history {
+                check("history").await?;
+            }
+            if let Some(limit) = fail_on {
+                let ledger = redteam::load(root, &project)?;
+                let bad = ledger
+                    .findings
+                    .iter()
+                    .filter(|f| f.state.counts() && f.found.severity >= limit)
+                    .count();
+                ensure!(
+                    bad == 0,
+                    "{bad} finding(s) of severity {} or worse are open",
+                    limit.label()
+                );
+            }
+        }
+        Some(RedteamAction::App {
+            address,
+            allowed_by,
+            days,
+        }) => {
+            let (origin, local) = redteam::origin(&address)?;
+            if local || allowed_by.is_some() {
+                redteam::update(root, &project, |ledger| {
+                    ledger.allow(&origin, allowed_by.as_deref().unwrap_or_default(), days)
+                })?;
+            }
+            check(&format!("app {origin}")).await.map_err(|e| {
+                if e.to_string().contains("not on this project's list") {
+                    e.context("Add --allowed-by \"who allowed testing it\"")
+                } else {
+                    e
+                }
+            })?;
+        }
+        Some(RedteamAction::Tool { name: None, .. }) => {
+            for t in &tools::TOOLS {
+                println!(
+                    "{:<12} {:<14} {}",
+                    t.id,
+                    if t.installed().is_some() {
+                        "installed"
+                    } else {
+                        "not installed"
+                    },
+                    t.what
+                );
+            }
+        }
+        Some(RedteamAction::Tool {
+            name: Some(name),
+            address,
+        }) => {
+            let address = address.map(|a| redteam::origin(&a)).transpose()?;
+            let source = match address {
+                Some((origin, _)) => format!("tool {name} {origin}"),
+                None => format!("tool {name}"),
+            };
+            check(&source).await?;
+        }
+        Some(RedteamAction::Findings { all }) => {
+            let ledger = redteam::load(root, &project)?;
+            for f in ledger
+                .findings
+                .iter()
+                .filter(|f| all || f.state.counts() || f.state == State::Claimed)
+            {
+                print_finding(f);
+            }
+        }
+        Some(RedteamAction::Show { id }) => {
+            let mut ledger = redteam::load(root, &project)?;
+            let f = ledger.find(&id)?;
+            print_finding(f);
+            println!(
+                "{}",
+                display_text(&format!(
+                    "Found by {} ({})\n\n{}\n\nWhat to do: {}{}",
+                    f.source,
+                    f.found.check,
+                    f.found.shown,
+                    f.found.fix,
+                    if f.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nNote: {}", f.note)
+                    }
+                ))
+            );
+            for event in &f.history {
+                println!(
+                    "{}  {}",
+                    alt_cli::schedule::local(event.at),
+                    display_text(&event.what)
+                );
+            }
+        }
+        Some(RedteamAction::Mark { id, state, note }) => {
+            redteam::update(root, &project, |ledger| ledger.mark(&id, state, &note))?;
+            println!("Marked {id} as {}.", state.label());
+        }
+        Some(RedteamAction::Report { format, out }) => {
+            let text = redteam::load(root, &project)?.report(&format)?;
+            match out {
+                Some(path) => {
+                    use std::io::Write;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .with_context(|| format!("{} could not be created", path.display()))?;
+                    file.write_all(text.as_bytes())?;
+                    println!("{}", path.display());
+                }
+                None => println!("{text}"),
+            }
+        }
+        Some(RedteamAction::Trust { yes }) => match sweep::agent_digest(&project) {
+            None => println!("Nothing in this project starts programs in a coding agent."),
+            Some((digest, found)) => {
+                let asked = redteam::Untrusted {
+                    project: project.clone(),
+                    digest,
+                    found,
+                };
+                println!("{}\n", display_text(&asked.lines().join("\n")));
+                if yes {
+                    redteam::trust(root, &project, &asked.digest)?;
+                    println!("Allowed until those settings change.");
+                } else {
+                    println!("To allow exactly these: alt redteam trust --yes");
+                }
+            }
+        },
+        Some(RedteamAction::Run { check: source }) => {
+            check(&source).await?;
+        }
+    }
+    Ok(())
 }
 
 async fn schedule_action(

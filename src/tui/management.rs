@@ -96,6 +96,12 @@ impl App {
         if action.starts_with("sched-") {
             return self.manage_schedule(action, state);
         }
+        if action.starts_with("red-") {
+            if self.redteam.project_differs(&self.preferences.project) {
+                self.redteam_load();
+            }
+            return self.manage_redteam(action, state);
+        }
         if action.starts_with("relay-") {
             return self.manage_relay(action, state);
         }

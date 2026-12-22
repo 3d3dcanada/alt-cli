@@ -14,6 +14,7 @@ pub mod process;
 pub mod project;
 pub mod project_services;
 pub mod project_worker;
+pub mod redteam;
 pub mod runtime;
 pub mod sandbox;
 pub mod schedule;

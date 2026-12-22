@@ -124,6 +124,9 @@ impl Council {
                 member,
                 MemberState::Failed(format!("{needed} Open it on Sources once, then ask again")),
             ),
+            Some(Update::Project(project)) => {
+                finish(member, MemberState::Failed(project.to_string()));
+            }
             Some(Update::Closed) | None if member.took.is_none() => finish(
                 member,
                 MemberState::Failed("The source closed without an answer".into()),

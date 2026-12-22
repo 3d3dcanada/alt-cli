@@ -1,7 +1,7 @@
 # Schedules
 
 A schedule sends a message to one of your sources, or runs a command, at set times.
-Open **Schedules** from the sidebar, `Ctrl+P`, Settings → Models, or type `/schedule`.
+Open **Schedules** from the sidebar, `Ctrl+P`, Settings → Tools & access, or type `/schedule`.
 
 ![Schedules](screenshots/switchboard/schedules-120x40.png)
 

@@ -10,16 +10,20 @@ impl App {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         // Esc stops what is on screen first: a running answer, then other work.
-        // A view that is only being read again has nothing to stop.
         let answering = match self.page {
             Page::Chat => self.busy || self.connecting,
             Page::Council => self.council.running(),
             Page::Relay => self.relay_working(),
             _ => false,
         };
+        // While searching, it leaves the search; the list is only being read again.
+        let searching = self.search_focus || self.source_search;
         if key.code == KeyCode::Esc
             && self.dialog.is_none()
-            && self.job.as_ref().is_some_and(|job| !job.replaceable)
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|job| !(job.replaceable && searching))
             && !answering
             && !self.workbench.attached
             && self.permissions.is_empty()
@@ -347,6 +351,7 @@ impl App {
             },
             Page::Relay => self.relay_key(key)?,
             Page::Schedules => self.schedules_key(key)?,
+            Page::RedTeam => self.redteam_key(key)?,
             Page::Task => match key.code {
                 KeyCode::Char('v') => self.workbench_action("verification-status")?,
                 KeyCode::Char('a') => self.workbench_action("verification-plan")?,
@@ -824,6 +829,8 @@ impl App {
                 return Ok(());
             }
             29 => return self.manager_action("sched-open", serde_json::json!({})),
+            30 => return self.manager_action("red-open", serde_json::json!({})),
+            31 => return self.manager_action("red-trust", serde_json::json!({})),
             23 => return self.manager_action("motion", serde_json::json!({})),
             12 => return self.manager_action("manage-tools", serde_json::json!({})),
             13 => return self.manager_action("manage-storage", serde_json::json!({})),

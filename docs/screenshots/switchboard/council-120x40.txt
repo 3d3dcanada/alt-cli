@@ -1,33 +1,33 @@
-  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source 8c8cc2c modified  
+  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source 0df773a modified  
   Council                                                                                    Connected · saved locally  
   ◇ greeter ━━━ ◆ Codex ━━━ ◆ Fixture Large ━━━ ◆ High effort ━━━ ◆ Manual mode                                         
     1 Home          │ COUNCIL One question, several sources, side by side. Members only read.                           
-                    │  ☑ Antigravity   ☑ Claude Agent   ☑ Codex                                                         
-    2 Workspace     │ ╭ Ask the council · Enter sends ────────────────────────────────────────────────────────────────╮ 
-                    │ │Which file holds the greeting?                                                                 │ 
-    3 Models        │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
-                    │ ╭ ◉ Antigravity · 0s ─────────╮ ╭ ◉ Claude Agent · 0s ────────╮ ╭ ◉ Codex · 0s ────────────────╮  
-    4 Sources       │ │ Answer from default         │ │ Answer from default         │ │ Answer from default          │  
-                    │ │                             │ │                             │ │                              │  
-    5 Conversations │ │ Your message came alone. It │ │ Your message came alone. It │ │ Your message came alone. It  │  
-                    │ │ works in three steps:       │ │ works in three steps:       │ │ works in three steps:        │  
-    6 Settings      │ │                             │ │                             │ │                              │  
-                    │ │ 1. Read note.txt            │ │ 1. Read note.txt            │ │ 1. Read note.txt             │  
-    7 Help          │ │ 2. Change it                │ │ 2. Change it                │ │ 2. Change it                 │  
-                    │ │ 3. Check it                 │ │ 3. Check it                 │ │ 3. Check it                  │  
+    2 Workspace     │  Members…   ☑ Antigravity   ☑ Claude Agent   ☑ Codex                                              
+    3 Models        │ ╭ Ask the council · Enter sends ────────────────────────────────────────────────────────────────╮ 
+    4 Sources       │ │Which file holds the greeting?                                                                 │ 
+    5 Conversations │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
+    6 Settings      │ ╭ ◉ Antigravity · 0s ─────────╮ ╭ ◉ Claude Agent · 0s ────────╮ ╭ ◉ Codex · 0s ────────────────╮  
+    7 Help          │ │ Answer from default         │ │ Answer from default         │ │ Answer from default          │  
     8 Task progress │ │                             │ │                             │ │                              │  
-                    │ │ ╭ python ────────── ▪ copy  │ │ ╭ python ────────── ▪ copy  │ │ ╭ python ─────────── ▪ copy  │  
-    9 Project files │ │ │ print("hello")  # copy me │ │ │ print("hello")  # copy me │ │ │ print("hello")  # copy me  │  
-                    │ │ ╰────────────────────────── │ │ ╰────────────────────────── │ │ ╰─────────────────────────── │  
-    0 Terminal jobs │ │                             │ │                             │ │                              │  
-                    │ │                             │ │                             │ │                              │  
+    9 Project files │ │ Your message came alone. It │ │ Your message came alone. It │ │ Your message came alone. It  │  
+    0 Terminal jobs │ │ works in three steps:       │ │ works in three steps:       │ │ works in three steps:        │  
     · Context & mem │ │                             │ │                             │ │                              │  
+  ▸ · Council       │ │ 1. Read note.txt            │ │ 1. Read note.txt            │ │ 1. Read note.txt             │  
+    · Relay         │ │ 2. Change it                │ │ 2. Change it                │ │ 2. Change it                 │  
+    · Schedules     │ │ 3. Check it                 │ │ 3. Check it                 │ │ 3. Check it                  │  
+    · Red team      │ │                             │ │                             │ │                              │  
+                    │ │ ╭ python ────────── ▪ copy  │ │ ╭ python ────────── ▪ copy  │ │ ╭ python ─────────── ▪ copy  │  
+                    │ │ │ print("hello")  # copy me │ │ │ print("hello")  # copy me │ │ │ print("hello")  # copy me  │  
+                    │ │ ╰────────────────────────── │ │ ╰────────────────────────── │ │ ╰─────────────────────────── │  
                     │ │                             │ │                             │ │                              │  
-  ▸ · Council       │ │                             │ │                             │ │                              │  
                     │ │                             │ │                             │ │                              │  
-    · Relay         │ │                             │ │                             │ │                              │  
                     │ │                             │ │                             │ │                              │  
-    · Schedules     │ │                             │ │                             │ │                              │  
+                    │ │                             │ │                             │ │                              │  
+                    │ │                             │ │                             │ │                              │  
+                    │ │                             │ │                             │ │                              │  
+                    │ │                             │ │                             │ │                              │  
+                    │ │                             │ │                             │ │                              │  
+                    │ │                             │ │                             │ │                              │  
                     │ │                             │ │                             │ │                              │  
                     │ │                             │ │                             │ │                              │  
  YOUR PLAN          │ │                             │ │                             │ │                              │  
@@ -36,5 +36,5 @@
  Ctrl+P  Actions    │ ╰─────────────────────────────╯ ╰─────────────────────────────╯ ╰──────────────────────────────╯  
  F1      Help       │  Ask   Let Antigravity merge them   Add sources                                                   
   Asked 3 sources. Each one counts against its own plan or key.                                                         
-  Enter Ask   Ctrl+T Next member   PgUp/PgDn Scroll   Click ☐ to add a member                                           
+  Enter Ask   F2 Choose members   Ctrl+T Next answer   PgUp/PgDn Scroll   Esc Stop                                      
                                                                                                                         

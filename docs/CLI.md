@@ -165,6 +165,18 @@ alt schedule background on    # keep them running with Alt closed
 
 See [Schedules](SCHEDULES.md) for times, reach and the background service.
 
+## Red team
+
+```bash
+alt redteam sweep --history               # secrets, risky code, hidden text; also in old versions
+alt redteam sweep --fail-on high          # an error when something this serious is open
+alt redteam app http://localhost:3000     # your running web app, from outside
+alt redteam tool semgrep                  # an installed scanner; without a name, the list
+alt redteam report --format sarif --out findings.sarif
+```
+
+See [Red team](RED_TEAM.md) for what each check covers and which addresses it may contact.
+
 ## Terminal jobs and selected tools
 
 ```bash

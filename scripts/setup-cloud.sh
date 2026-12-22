@@ -59,6 +59,8 @@ cargo clippy --locked --all-targets -- -D warnings
 python3 scripts/smoke_tui.py
 python3 scripts/smoke_task_tui.py
 python3 scripts/smoke_switchboard.py
+python3 scripts/smoke_schedule.py
+python3 scripts/smoke_redteam.py
 python3 scripts/smoke_workbench_tui.py
 python3 scripts/smoke_verification_tui.py
 python3 scripts/smoke_practice_tui.py

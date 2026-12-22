@@ -14,6 +14,11 @@
   thinking and plans, `/` commands, `@` files, scrolling under the pointer.
 - **Schedules** (`/schedule`, `alt schedule`): messages to any source and commands at set
   times, with Alt open or closed. Unattended runs only read unless you allow more.
+- **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
+  text and settings that start programs; check a running web app you own; run installed
+  scanners; keep every finding in one list with reports and repeats on a schedule.
+- Before a vendor's agent starts in a project whose own files start programs or switch its
+  questions off, Alt lists them and asks. `alt run` refuses until you allowed them once.
 - `alt run` and `alt plain` record changes for undo too, and `--allow-tools` approves a
   vendor agent's edits inside the project.
 - **Relay**: one source plans, one builds, one reviews. Planning and reviewing are
