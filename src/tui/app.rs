@@ -903,7 +903,7 @@ impl App {
             ),
             (
                 "Check everything".into(),
-                "Every source, the engine, this project, tools and schedules. Sends no message.".into(),
+                "Every source, the engine, this project, tools and schedules. Sends no message, downloads nothing.".into(),
             ),
         ]
     }
@@ -993,7 +993,7 @@ impl App {
             ),
             (
                 "Check everything".into(),
-                "Every source, the engine, this project, tools and schedules; sends no message"
+                "Every source, the engine, this project, tools and schedules; sends no message, downloads nothing"
                     .into(),
                 MenuAction::Manager {
                     action: "desk-check".into(),
@@ -1854,6 +1854,10 @@ impl App {
 
     fn send_text(&mut self, text: String) -> Result<()> {
         let message = workspace::Command::Prompt {
+            written: match &self.relay.run {
+                Some(run) if self.relay_working() => run.written().to_owned(),
+                _ => text.clone(),
+            },
             text: text.clone(),
             brief: match &self.turn_note {
                 Some(note) => format!("{}\n\n{note}", self.brief).trim().to_owned(),
@@ -1945,7 +1949,7 @@ impl App {
                 }
             }
             workspace::Update::Event(Event::Disconnected(reason)) => {
-                self.return_unanswered();
+                self.return_messages();
                 self.connected = false;
                 self.busy = false;
                 self.connecting = false;
@@ -1955,10 +1959,11 @@ impl App {
             workspace::Update::Event(Event::Log(_)) => {}
             workspace::Update::Done(value) => {
                 self.busy = false;
-                self.cancelling = false;
                 self.permissions.clear();
-                let reason = value["stopReason"].as_str().unwrap_or("end_turn");
-                if reason == "cancelled" {
+                // Not every agent says that it was stopped; the user knows.
+                let stopped =
+                    std::mem::take(&mut self.cancelling) || value["stopReason"] == "cancelled";
+                if stopped {
                     self.notify("Task stopped. You can continue with another message.");
                 } else if self.turn_tools == 0 && self.agent_session() {
                     self.notify("Response ready.");
@@ -1974,13 +1979,18 @@ impl App {
                 if self.job.is_none() {
                     // Read once in the worker. Starting a refresh and also reading
                     // here races the same exclusive project lock and blocks input.
-                    self.refresh_task_with_notice(self.turn_tools > 0 && reason != "cancelled")?;
+                    self.refresh_task_with_notice(self.turn_tools > 0 && !stopped)?;
                 } else {
-                    self.pending_task_notice = Some(self.turn_tools > 0 && reason != "cancelled");
+                    self.pending_task_notice = Some(self.turn_tools > 0 && !stopped);
                 }
                 self.refresh_sessions()?;
-                if reason != "cancelled" {
-                    match self.limit_in_answer() {
+                let limit = if stopped {
+                    None
+                } else {
+                    self.limit_in_answer()
+                };
+                if !stopped {
+                    match limit {
                         Some(limit) => self.stopped_by_limit(limit),
                         None => {
                             if let Some(name) = self.active_name() {
@@ -1989,16 +1999,16 @@ impl App {
                         }
                     }
                 }
-                if reason == "cancelled" {
+                if stopped {
                     self.relay_pause("You stopped it");
                 } else if self.limit.is_none() {
                     self.relay_done()?;
                 }
                 // After a stop, a limit or a cut-off the user decides what is next.
-                if reason == "cancelled" || self.limit.is_some() || self.cutoff_pending {
+                if stopped || self.limit.is_some() || self.cutoff_pending {
                     self.restore_pending();
                 }
-                if self.cutoff_pending && reason != "cancelled" {
+                if self.cutoff_pending && !stopped {
                     self.cutoff_pending = false;
                     self.add_message("Notice", "The model used its whole output allowance on thinking and gave no answer or tool call. Those tokens stay charged. Choose a recovery; nothing is resent automatically.");
                     self.cutoff_recovery()?;
@@ -2010,17 +2020,18 @@ impl App {
                 }
             }
             workspace::Update::Error(error) => {
+                let last = self.messages.iter().rfind(|m| m.role == "You");
                 let pictured = self.busy
-                    && self
-                        .messages
-                        .iter()
-                        .rfind(|m| m.role == "You")
-                        .is_some_and(|m| {
-                            !crate::pictures::named(&m.text, &self.preferences.project).is_empty()
-                        });
+                    && last.is_some_and(|m| {
+                        let written = match &self.relay.run {
+                            Some(run) if self.relay_working() => run.written(),
+                            _ => &m.text,
+                        };
+                        !crate::pictures::named(written, &self.preferences.project).is_empty()
+                    });
                 let limit = crate::limits::in_error(&error);
                 if limit.is_none() {
-                    self.return_unanswered();
+                    self.return_messages();
                     self.relay_pause("Its last step failed; the reason is above");
                 } else if self.relay_working() {
                     self.pending_prompt = None;
@@ -2028,7 +2039,6 @@ impl App {
                 self.busy = false;
                 self.connecting = false;
                 self.permissions.clear();
-                self.restore_pending();
                 self.add_message("Notice", &error);
                 if pictured && limit.is_none() {
                     self.add_message("Notice", "Your message has a picture. Not every model can see: if that is the reason, take the picture out or choose another source.");
@@ -2041,23 +2051,21 @@ impl App {
             workspace::Update::Changes(turn) => self.show_turn(serde_json::json!(turn)),
             workspace::Update::Controls(controls) => self.controls = controls,
             workspace::Update::SignIn(needed) => {
-                self.return_unanswered();
+                self.return_messages();
                 self.relay_pause("It needs you to sign in");
                 self.busy = false;
                 self.connecting = false;
                 self.connected = false;
                 self.permissions.clear();
-                self.restore_pending();
                 self.show_sign_in(needed);
             }
             workspace::Update::Project(asked) => {
-                self.return_unanswered();
+                self.return_messages();
                 self.relay_pause("It needs you to allow this project's settings");
                 self.busy = false;
                 self.connecting = false;
                 self.connected = false;
                 self.permissions.clear();
-                self.restore_pending();
                 self.ask_trust(asked);
             }
             workspace::Update::Progress(progress) => self.progress_status(progress.stage),
@@ -2077,11 +2085,10 @@ impl App {
                 }
             }
             workspace::Update::Closed => {
-                self.return_unanswered();
+                self.return_messages();
                 self.relay_pause("The connection closed");
                 self.connected = false;
                 self.connecting = false;
-                self.restore_pending();
                 self.busy = false;
                 self.permissions.clear();
                 self.workspace = None;
@@ -4227,6 +4234,18 @@ mod recovery_tests {
             }
             _ => panic!("cutoff recovery menu expected"),
         }
+        // "Resend" means the message without an answer, above one that waited.
+        let (conversation, _rx) = Workspace::unanswered();
+        app.workspace = Some(conversation);
+        app.add_message("You", "Fix the parser");
+        app.connected = true;
+        app.composer.replace("Then run the tests");
+        app.manager_action(
+            "inference-cutoff-apply",
+            serde_json::json!({"thinking":"off"}),
+        )
+        .unwrap();
+        assert_eq!(app.composer.text, "Fix the parser\n\nThen run the tests");
         // The same count on the same connection does not reopen it.
         app.dialog = None;
         app.workspace_update(workspace::Update::Inference(status))

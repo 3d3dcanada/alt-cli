@@ -84,6 +84,7 @@ async fn turn(
 ) -> (String, Value) {
     workspace
         .send(Command::Prompt {
+            written: String::new(),
             text: text.into(),
             brief: String::new(),
         })
@@ -228,6 +229,7 @@ async fn switches_apply_live_and_a_stop_ends_the_turn() {
     assert!(said.contains("Answer from small"), "{said}");
     workspace
         .send(Command::Prompt {
+            written: String::new(),
             text: "slow please".into(),
             brief: String::new(),
         })
@@ -310,6 +312,7 @@ async fn an_expired_sign_in_mid_conversation_asks_again() {
     ready(&mut workspace).await;
     workspace
         .send(Command::Prompt {
+            written: String::new(),
             text: "expired".into(),
             brief: String::new(),
         })
@@ -333,6 +336,7 @@ async fn an_agents_own_edits_can_be_reviewed_and_undone() {
     let session = ready(&mut workspace).await;
     workspace
         .send(Command::Prompt {
+            written: String::new(),
             text: "edit the note".into(),
             brief: String::new(),
         })
@@ -374,6 +378,7 @@ async fn leaving_mid_turn_still_records_what_the_agent_changed() {
     let session = ready(&mut workspace).await;
     workspace
         .send(Command::Prompt {
+            written: String::new(),
             text: "edit the note, then slow".into(),
             brief: String::new(),
         })
@@ -418,6 +423,7 @@ async fn a_transcript_goes_along_until_a_source_has_answered_it() {
     // This source fails before it answers, so it never read the transcript.
     workspace
         .send(Command::Prompt {
+            written: String::new(),
             text: "expired".into(),
             brief: String::new(),
         })

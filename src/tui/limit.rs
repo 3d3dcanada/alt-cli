@@ -43,6 +43,10 @@ impl App {
             self.relay_pause(limit.label());
         }
         let typing = !self.composer.text.trim().is_empty();
+        if !relay {
+            // A message that waited goes below the one that was refused.
+            self.restore_pending();
+        }
         // The message was not answered, so it goes back where it can be sent.
         // A relay writes its own messages; they are not the user's draft.
         if !relay {

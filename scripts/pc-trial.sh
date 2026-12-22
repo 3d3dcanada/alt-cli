@@ -8,8 +8,11 @@
 # conversations stay as they are. Agents you signed in to elsewhere stay signed in: their
 # sign-in belongs to the vendor's program, not to Alt.
 set -euo pipefail
+# Relative names mean the folder you are in, not the one the script goes to.
+absolute() { case "$1" in /*) echo "$1" ;; *) echo "$PWD/$1" ;; esac }
+home="$(absolute "${ALT_TRIAL:-$HOME/alt-trial}")"
+[ -z "${ALT_BINARY:-}" ] || ALT_BINARY="$(absolute "$ALT_BINARY")"
 cd "$(dirname "$0")/.."
-home="${ALT_TRIAL:-$HOME/alt-trial}"
 state="$home/state"
 report="$home/report-$(date +%Y%m%d-%H%M%S)"
 umask 077
@@ -26,10 +29,16 @@ if [ -z "${ALT_BINARY:-}" ]; then
 fi
 alt() { "$ALT_BINARY" --data-dir "$state" "$@"; }
 
+command -v python3 > /dev/null || echo "python3 is missing. Everything opens without it, but the practice project's check needs it."
 "$ALT_BINARY" build-info > "$report/build.txt" 2>&1 || true
 # The practice project has one small bug, a check that shows it, and undo.
 [ -s "$home/practice.json" ] || alt practice > "$home/practice.json"
-cd "$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["project"])' "$home/practice.json")"
+project="$(sed -n 's/^ *"project": "\(.*\)",\{0,1\}$/\1/p' "$home/practice.json")"
+if [ ! -d "$project" ]; then
+    echo "The practice project is gone. Delete $home/practice.json and run this again."
+    exit 1
+fi
+cd "$project"
 alt hardware > "$report/hardware.txt" 2>&1 || true
 # With nothing connected yet this lists what is missing; that is no failure of the trial.
 alt doctor --all 2>&1 | tee "$report/check.txt" || true

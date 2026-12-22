@@ -84,7 +84,7 @@ def turn(key, session, parts, state):
     if "slow" in text:
         say("Working on something long")
         cancelled.wait(30)
-        return send({"id": key, "result": {"stopReason": "cancelled" if cancelled.is_set() else "end_turn"}})
+        return send({"id": key, "result": {"stopReason": "cancelled" if cancelled.is_set() and not (home / "polite").exists() else "end_turn"}})
     if "use the tool" in text:
         # Start the first server Alt offered, as a vendor's agent would.
         if not state["servers"]:
@@ -137,8 +137,8 @@ def turn(key, session, parts, state):
         if (home / "disobedient").exists():
             (Path(state["cwd"]) / "note.txt").write_text("changed anyway\n")
         say("I read the code.\n\nFINDING | high | note.txt:1 | The greeting is public | Anyone can read it\n"
-            "FINDING | low | README.md:1 | The project is tiny | Nothing to do\n"
-            "FINDING | high | made/up.py:3 | Not there | Invented\n\nI did not look at tests.")
+            "FINDING | low | README.md:1 | The project is tiny | Compare it with @logo.png\n"
+            "FINDING | high | made/up.py:3 | Not there | Invented\n\nI did not look at tests, or at @logo.png.")
         return send({"id": key, "result": {"stopReason": "end_turn"}})
     if text.startswith("Another assistant claims"):
         (home / "challenge").write_text(text)

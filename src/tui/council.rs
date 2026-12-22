@@ -83,6 +83,7 @@ impl Council {
                 member.state = MemberState::Answering;
                 let sent = member.workspace.as_ref().map(|w| {
                     w.send(Command::Prompt {
+                        written: question.clone(),
                         text: question,
                         brief: String::new(),
                     })

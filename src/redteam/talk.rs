@@ -30,11 +30,13 @@ impl Seen {
     }
 }
 
-/// Ask one question after the other in one conversation. `allow` decides each
+/// Ask one question after the other in one conversation. `written` is what a
+/// person wrote of them; see `Command::Prompt`. `allow` decides each
 /// request to act; the source's own access mode applies as well.
 pub(super) async fn talk(
     workspace: &mut Workspace,
     questions: &[String],
+    written: &str,
     limit: Duration,
     allow: impl Fn(&Value) -> bool,
     seen: &mut Seen,
@@ -45,6 +47,7 @@ pub(super) async fn talk(
         workspace.send(Command::Prompt {
             text: questions[turn].clone(),
             brief: String::new(),
+            written: written.to_owned(),
         })
     };
     let mut turn = 0;

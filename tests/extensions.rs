@@ -34,10 +34,11 @@ async fn selected_stdio_tools_keep_state_and_reconnect_without_replay() {
     )
     .unwrap();
     let manager = Manager::default();
-    for expected in ["1", "2"] {
+    // The second names no arguments, which the protocol allows.
+    for (expected, arguments) in [("1", json!({})), ("2", json!(null))] {
         assert_eq!(
             manager
-                .call(root.path(), "fixture", "counter", json!({}))
+                .call(root.path(), "fixture", "counter", arguments)
                 .await
                 .unwrap()["content"][0]["text"],
             expected
@@ -306,4 +307,25 @@ async fn a_stop_leaves_an_external_tool_at_once_and_the_next_one_still_works() {
         .unwrap();
     // A new server counts from one: the late answer was not mistaken for this one.
     assert!(said.contains("\"1\""), "{said}");
+}
+#[test]
+fn one_damaged_connection_keeps_the_others_and_every_conversation_working() {
+    use alt_cli::project::Policy;
+    let root = tempfile::tempdir().unwrap();
+    let mut good = connection();
+    good.enabled = true;
+    good.selected_tools = vec!["counter".into()];
+    extensions::save(root.path(), &good).unwrap();
+    let folder = root.path().join("extensions");
+    std::fs::create_dir_all(folder.join("cache")).unwrap();
+    // The server says that it only reads, which is not for it to say.
+    let tools = json!({"tools":[{"name":"counter","inputSchema":{},"annotations":"odd"}]});
+    std::fs::write(folder.join("cache/fixture.json"), tools.to_string()).unwrap();
+    std::fs::write(folder.join("broken.json"), "{").unwrap();
+    let offered = extensions::for_agent(root.path(), Policy::Trusted).unwrap();
+    assert_eq!(offered.as_array().unwrap().len(), 1);
+    assert_eq!(offered[0]["name"], "fixture");
+    // The page and the check say which file it is.
+    let error = extensions::list(root.path()).unwrap_err();
+    assert!(format!("{error:#}").contains("broken.json"), "{error:#}");
 }

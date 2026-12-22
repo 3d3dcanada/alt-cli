@@ -1397,10 +1397,12 @@ impl App {
             .as_ref()
             .context("Connection closed")?
             .send(crate::workspace::Command::SetThinking(choice))?;
-        if self.composer.text.trim().is_empty()
-            && let Some(last) = self.messages.iter().rev().find(|m| m.role == "You")
+        // The one that got no answer comes first, above a message that waited.
+        if let Some(last) = self.messages.iter().rev().find(|m| m.role == "You")
+            && !self.composer.text.contains(last.text.trim())
         {
-            self.composer.replace(&last.text);
+            let last = last.text.clone();
+            self.give_back(last);
         }
         self.set_page(super::app::Page::Chat);
         self.notify(format!(
@@ -1568,7 +1570,7 @@ impl App {
     fn manage_storage(&mut self, action: &str, mut state: Value) -> Result<()> {
         let value = state["value"].as_str().unwrap_or("").to_owned();
         match action {
-"manage-storage"=>self.manager_menu("Storage and recovery","Backups include Alt state; project files and model weights stay where they are.",vec![("Storage usage".into(),"Inspect disk use by category".into(),"storage-usage".into(),json!({})),("Create state backup".into(),"Consistent conversation and checkpoint archive".into(),"backup".into(),json!({})),("Restore state backup".into(),"Choose a new data folder; existing state stays intact".into(),"restore".into(),json!({})),("Review diagnostics".into(),"Credentials, prompts, logs and project paths omitted".into(),"diagnostics".into(),json!({})),("Archive old conversations".into(),"Only user-archived conversations; compressed recovery copy before removal".into(),"history-days".into(),json!({})),("Restore a retained conversation".into(),"Choose a .jsonl.gz recovery archive".into(),"history-restore".into(),json!({})),("Clean old reports and finished jobs".into(),"Preview first; conversations and checkpoints are preserved".into(),"retention".into(),json!({}))]),
+"manage-storage"=>self.manager_menu("Storage and recovery","Backups include Alt state, without keys and pasted pictures; project files and model weights stay where they are.",vec![("Storage usage".into(),"Inspect disk use by category".into(),"storage-usage".into(),json!({})),("Create state backup".into(),"Consistent conversation and checkpoint archive".into(),"backup".into(),json!({})),("Restore state backup".into(),"Choose a new data folder; existing state stays intact".into(),"restore".into(),json!({})),("Review diagnostics".into(),"Credentials, prompts, logs and project paths omitted".into(),"diagnostics".into(),json!({})),("Archive old conversations".into(),"Only user-archived conversations; compressed recovery copy before removal".into(),"history-days".into(),json!({})),("Restore a retained conversation".into(),"Choose a .jsonl.gz recovery archive".into(),"history-restore".into(),json!({})),("Clean old reports and finished jobs".into(),"Preview first; conversations and checkpoints are preserved".into(),"retention".into(),json!({}))]),
 "storage-usage"|"diagnostics"=>{let root=self.root.clone();let diagnostics=action=="diagnostics";self.launch_job("Preparing storage report",move|_,_|async move {let result=tokio::task::spawn_blocking(move||if diagnostics{storage::diagnostics(&root)}else{storage::usage(&root)}).await??;Ok(JobResult::Manager("storage-report".into(),json!({"report":result,"diagnostics":diagnostics})))})?;},
 "storage-report"=>{if state["diagnostics"]==true {self.manager_confirm("Save this redacted diagnostics report?",serde_json::to_string_pretty(&state["report"])?,"save-diagnostics",state);}else{self.dialog=Some(Dialog::Notice{title:"Storage usage in bytes".into(),body:serde_json::to_string_pretty(&state["report"])?,scroll:0});}},
 "save-diagnostics"=>{let path=self.root.join("exports").join(format!("diagnostics-{}.json",uuid::Uuid::new_v4()));crate::config::atomic_write(&path,&serde_json::to_vec_pretty(&state["report"])?)?;self.notify(format!("Saved {}",path.display()));},
@@ -1584,7 +1586,7 @@ impl App {
 "history-run"=>{ensure!(!self.busy&&!self.connecting,"Stop the active task before retaining conversation history");let root=self.root.clone();let days=state["days"].as_u64().context("Days")?;self.launch_job("Archiving old conversations",move|_,_|async move {let result=tokio::task::spawn_blocking(move||crate::store::Store::open(&root)?.retain_archived(&root,days,true)).await??;Ok(JobResult::Notice("Conversations retained in recovery archives".into(),serde_json::to_string_pretty(&result)?))})?;},
 "history-restore"=>self.manager_input("Conversation archive path","A .jsonl.gz file from history-archives; existing conversations are never overwritten.","history-restore-run",json!({}),""),
 "history-restore-run"=>{let root=self.root.clone();self.launch_io("Restoring archived conversation",move || {let id=crate::store::Store::open(&root)?.restore_history(std::path::Path::new(&value))?;Ok(JobResult::Saved(format!("Conversation {id} restored under archived conversations.")))})?;self.pending_sessions=true;},
-"retention"=>self.manager_input("Keep how many days of reports?","Preview removes only old exports, evaluation reports and finished jobs; never checkpoints or conversations.","retention-preview",json!({}),"30"),
+"retention"=>self.manager_input("Keep how many days of reports?","Preview removes only old exports, evaluation reports, pasted pictures and finished jobs; never checkpoints or conversations.","retention-preview",json!({}),"30"),
 "retention-preview"=>{let days:u64=value.parse().context("Enter a whole number of days")?;let root=self.root.clone();self.launch_io("Previewing report retention",move || Ok(JobResult::Manager("retention-preview-result".into(),json!({"days":days,"report":storage::retain(&root,days,false)?}))))?;},
 "retention-preview-result"=>self.manager_confirm("Delete the listed old reports?",serde_json::to_string_pretty(&state["report"])?,"retention-run",state),
 "retention-run"=>{let root=self.root.clone();self.launch_io("Removing selected old reports",move || {storage::retain(&root,state["days"].as_u64().context("Days")?,true)?;Ok(JobResult::Saved("Old reports removed. Conversation databases, checkpoints and model files preserved.".into()))})?;},

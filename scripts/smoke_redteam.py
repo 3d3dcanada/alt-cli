@@ -55,6 +55,7 @@ def hunt(columns, lines):
     """One source claims, another challenges, and only then may one change files."""
     with tempfile.TemporaryDirectory(prefix="alt-red-") as root:
         desk = Desk(root, columns, lines)
+        (desk.project / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\nprivate")
         try:
             desk.wait("Home")
             desk.send("/redteam\r")
@@ -76,6 +77,10 @@ def hunt(columns, lines):
             assert first["place"] == "note.txt" and first["shown"] == "hello", first
             assert first["opinion"]["holds"] is True and second["opinion"]["holds"] is False, (first, second)
             asked = (desk.homes["Antigravity"] / "challenge").read_text()
+            # A claim that names a picture sends it to nobody.
+            sent = [m["params"]["prompt"] for home in desk.homes.values() if (home / "trace.jsonl").exists()
+                    for m in map(json.loads, (home / "trace.jsonl").read_text().splitlines()) if m.get("method") == "session/prompt"]
+            assert "@logo.png" in asked and all(part["type"] == "text" for prompt in sent for part in prompt), sent
             assert "made/up.py" not in asked and "1. high" in asked and "note.txt:1" in asked, asked
             assert "made/up.py" in ledger(desk)["passes"][-1]["not_covered"][0]
             # Nothing was changed, and fixing waits until the user says who does it.
@@ -199,6 +204,7 @@ def commands(address):
 def clicks(columns, lines, address):
     with tempfile.TemporaryDirectory(prefix="alt-red-") as root:
         desk = Desk(root, columns, lines)
+        (desk.project / "logo.png").write_bytes(b"\x89PNG\r\n\x1a\nprivate")
         try:
             flawed(desk)
             desk.wait("Home")

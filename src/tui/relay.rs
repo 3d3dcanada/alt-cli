@@ -90,6 +90,13 @@ impl Run {
     pub fn who(&self) -> &str {
         self.steps[self.at].as_deref().unwrap_or("nobody")
     }
+    /// What the user wrote of the current step's message.
+    pub fn written(&self) -> &str {
+        match (self.kind, self.at) {
+            (Kind::Hunt, 1..) => "",
+            _ => &self.goal,
+        }
+    }
     fn prompt(&self) -> String {
         let goal = &self.goal;
         if self.kind == Kind::Hunt {
@@ -711,6 +718,24 @@ mod tests {
             );
             // The project's own setting is untouched.
             assert_eq!(app.preferences.access_policy, Policy::Trusted);
+        }
+    }
+
+    #[test]
+    fn a_step_names_only_the_pictures_the_user_named() {
+        let mut run = run([Some("one"), Some("two"), Some("one")], 0);
+        run.goal = "Look at @shot.png".into();
+        run.list = "1. high · a.py:1 · See @private.png".into();
+        for (kind, step, wanted) in [
+            (Kind::Build, 0, "Look at @shot.png"),
+            (Kind::Build, 2, "Look at @shot.png"),
+            (Kind::Hunt, 0, "Look at @shot.png"),
+            (Kind::Hunt, 1, ""),
+            (Kind::Hunt, 2, ""),
+        ] {
+            run.kind = kind;
+            run.at = step;
+            assert_eq!(run.written(), wanted, "{kind:?} step {step}");
         }
     }
 

@@ -490,6 +490,20 @@ pub fn mask(line: &str) -> String {
     Masked::new(line, Kind::Code).all()
 }
 
+/// A made-up value that looks like a real one, for tests. Written out in the
+/// source it would set off every secret scanner, and rightly.
+#[cfg(test)]
+pub(super) fn made_up(count: usize) -> String {
+    let mut state = 7u32;
+    (0..count)
+        .map(|_| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+            b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"[(state >> 16) as usize % 55]
+                as char
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -766,18 +780,6 @@ mod tests {
         ] {
             assert!(!ordered(fine), "{fine}");
         }
-    }
-
-    /// A made-up value that looks like a real one.
-    fn made_up(count: usize) -> String {
-        let mut state = 7u32;
-        (0..count)
-            .map(|_| {
-                state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345);
-                b"ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789"
-                    [(state >> 16) as usize % 55] as char
-            })
-            .collect()
     }
 
     #[test]

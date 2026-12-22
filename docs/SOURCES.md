@@ -93,14 +93,17 @@ one with `@shot.png` (`@"with spaces.png"`). PNG, JPEG, GIF and WebP work, up to
 Every source that takes pictures gets the picture itself. For API and local models Alt puts it
 into the request on its way out, so it works for models Alt has never heard of; whether the
 model can see is up to the model, and its error is shown if not. `Ctrl+V` needs `wl-paste`
-(Wayland), `xclip` (X11) or `pngpaste` (macOS).
+(Wayland), `xclip` (X11) or `pngpaste` (macOS). Only what you write yourself sends a picture: a
+name in a model's answer or in a security claim stays a name. Pasted pictures are kept in Alt's
+data folder, not in backups; "Clean old reports and finished jobs" removes old ones.
 
 **Share your tools.** `Ctrl+P`, "Tools for every source…" connects a program that speaks MCP once:
 a web browser, current library documentation, web pages, GitHub or any other. Check it, tick
 the tools you want, and every source gets exactly those. These programs run with your
 permissions, so they are offered only with **Full access**. A subscription's agent starts Alt
 instead of the program: it sees only the ticked tools and never the key, which you save with
-`alt keys set NAME`. For your API and local models Alt asks before each call; a subscription's
+`alt keys set NAME`. A program's own word that a tool is harmless is not passed on, because an
+agent may decide by it not to ask you. For your API and local models Alt asks before each call; a subscription's
 agent asks by its own rules.
 
 ## Usage

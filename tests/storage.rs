@@ -12,10 +12,13 @@ fn backup_restores_consistent_sqlite_and_never_overwrites_existing_state() {
     .unwrap();
     fs::create_dir(root.path().join("blobs")).unwrap();
     fs::write(root.path().join("blobs/weight.gguf"), "exclude").unwrap();
+    fs::create_dir(root.path().join("pictures")).unwrap();
+    fs::write(root.path().join("pictures/1.png"), "a screenshot").unwrap();
     let archive = outside.path().join("backup.tar.gz");
     alt_cli::storage::backup(root.path(), &archive).unwrap();
     let dest = outside.path().join("restored");
     alt_cli::storage::restore(&archive, &dest).unwrap();
+    assert!(!dest.join("pictures").exists());
     let restored = rusqlite::Connection::open(dest.join("sessions.db")).unwrap();
     assert_eq!(
         restored
@@ -203,4 +206,21 @@ fn mutated_archive_corpus_preserves_atomic_restore_boundary() {
             Err(_) => assert!(!dest.exists(), "Failed restore exposed partial state"),
         }
     }
+}
+
+#[test]
+fn old_pasted_pictures_go_with_the_old_reports() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("pictures");
+    fs::create_dir(&folder).unwrap();
+    for (name, days) in [("old.png", 40), ("new.png", 1)] {
+        let file = fs::File::create(folder.join(name)).unwrap();
+        let age = std::time::Duration::from_secs(days * 86_400);
+        file.set_modified(std::time::SystemTime::now() - age)
+            .unwrap();
+    }
+    alt_cli::storage::retain(root.path(), 30, false).unwrap();
+    assert!(folder.join("old.png").exists());
+    alt_cli::storage::retain(root.path(), 30, true).unwrap();
+    assert!(!folder.join("old.png").exists() && folder.join("new.png").exists());
 }

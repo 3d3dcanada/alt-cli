@@ -353,6 +353,7 @@ pub async fn run(
         result = talk(
             &mut workspace,
             &questions,
+            "",
             ANSWER_TIME,
             |params| reads(params, &place),
             &mut seen,

@@ -1896,7 +1896,7 @@ mod tests {
     #[test]
     fn a_huge_line_takes_moments_and_can_be_stopped() {
         let dir = tempfile::tempdir().unwrap();
-        let value = ["aB3dE5f", "G7hJ9k", "L1mN3pQ"].concat();
+        let value = rules::made_up(20);
         let line = format!("password='{value}';eval(x);").repeat(24_000);
         write(dir.path(), "a.js", &line);
         let started = Instant::now();
@@ -1966,12 +1966,12 @@ mod tests {
         let place = text.find("BASH_ENV").unwrap();
         assert!(place < text.find("COLOR=1").unwrap(), "worst first: {text}");
         // A password in there is not shown.
-        let password = ["kT9vLq2", "Zp7mWx4"].concat();
+        let hidden = rules::made_up(14);
         write(
             d,
             ".claude/settings.json",
-            &json!({"env":{"DB_PASSWORD":password}}).to_string(),
+            &json!({"env":{"DB_PASSWORD":hidden}}).to_string(),
         );
-        assert!(!ask().1.contains("Lq2Zp7"));
+        assert!(!ask().1.contains(&hidden[..6]));
     }
 }

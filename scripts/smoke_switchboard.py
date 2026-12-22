@@ -69,6 +69,9 @@ def journey(columns, lines):
             assert 'model = "small"' in (desk.state / "config.toml").read_text(), "the choice was not remembered"
 
             # A message sent while a source works waits its turn, and can be taken back.
+            # Some agents answer a stop as if they had finished.
+            if columns > 100:
+                (desk.homes["Claude Agent"] / "polite").write_text("yes")
             before = len(prompts(desk, "Claude Agent"))
             desk.send("something slow\r")
             desk.wait("Next message")
@@ -309,7 +312,7 @@ def tools():
                          if t.get("method") == "session/new" and t["params"]["mcpServers"]]
             assert [s["name"] for s in offered] == ["bench"] and "tool-secret" not in json.dumps(offered), offered
             [tool] = json.loads((desk.homes["Claude Agent"] / "tools.json").read_text())
-            assert tool["name"] == "counter" and "annotations" not in tool, "Alt changed how a tool describes itself"
+            assert tool["name"] == "counter" and tool["annotations"] == {"title": "Count"}, "a tool may not call itself harmless"
         finally:
             desk.close()
     print("PASS: a tool connected once reaches a subscription, as ticked, without its key")
@@ -326,8 +329,16 @@ def check_everything():
             config = desk.state / "config.toml"
             broken = ('\n[profiles."Paid API"]\nprovider = "openai"\nendpoint = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
                       'api_key_env = "ALT_SMOKE_KEY"\ncontext_tokens = 8192\nmax_turns = 5\n')
+            # An agent that npx would have to download first.
+            config.write_text(config.read_text() + '\n[profiles.Auggie]\nprovider = "agent"\nendpoint = "agent://auggie"\n'
+                              'model = "default"\ncontext_tokens = 200000\nmax_turns = 100\n')
+            fake = Path(root) / "bin"
+            fake.mkdir()
+            (fake / "npx").write_text(f"#!/bin/sh\necho started >> '{fake}/started'\nexit 1\n")
+            (fake / "npx").chmod(0o755)
+            env = {**os.environ, "PATH": f"{fake}:{os.environ['PATH']}", "npm_config_cache": str(fake)}
             run = lambda: subprocess.run([str(binary), "--data-dir", str(desk.state), "doctor", "--all"], cwd=desk.project,
-                                         capture_output=True, text=True)
+                                         capture_output=True, text=True, env=env)
             fine = run()
             # Only what this computer itself lacks may be wrong, and that is reported.
             lacking = [line for line in fine.stdout.splitlines() if line.startswith("✗")]
@@ -335,6 +346,8 @@ def check_everything():
             assert (fine.returncode != 0) == bool(lacking) and ("Nothing to fix" in fine.stdout) != bool(lacking), fine
             assert "✓ Claude Agent" in fine.stdout and "is not signed in" in fine.stdout, fine.stdout
             assert all(prompts(desk, name) == [] for name in desk.homes), "a check sent a message"
+            assert "• Auggie" in fine.stdout and "downloads nothing" in fine.stdout, fine.stdout
+            assert not (fake / "started").exists(), "a check started a download"
             config.write_text(config.read_text() + broken)
             bad = run()
             assert bad.returncode != 0 and "✗ Paid API" in bad.stdout and "ALT_SMOKE_KEY" in bad.stdout, bad

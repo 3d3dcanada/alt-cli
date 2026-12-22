@@ -23,6 +23,9 @@ pub enum Command {
     Prompt {
         text: String,
         brief: String,
+        /// The part a person wrote. Only a picture named there goes along: the
+        /// rest can repeat what a model or a file says.
+        written: String,
     },
     Permission {
         id: Value,
@@ -185,6 +188,26 @@ pub fn transcript(events: &[Value]) -> Vec<(String, String)> {
 
 /// Remember the project before a turn. A project that cannot be surveyed still
 /// gets its turn; the reason undo is unavailable is shown with the result.
+/// Goose calls a stop a broken connection when the stream closes first.
+fn broke_off(event: &Event) -> bool {
+    matches!(event, Event::Update(params) if crate::engine::goose_provider_error(params).is_some())
+}
+/// How a turn ended. Whatever a stopped one fails with is the stop.
+fn turn_result(
+    result: std::result::Result<
+        std::result::Result<Value, String>,
+        tokio::sync::oneshot::error::RecvError,
+    >,
+    stopped: bool,
+) -> Result<Value> {
+    match response_value(result) {
+        Err(error) if stopped => {
+            Ok(json!({"stopReason":"cancelled","ended_with":error.to_string()}))
+        }
+        other => other,
+    }
+}
+
 async fn begin_turn(root: &Path, cwd: &Path, session: &Session, text: &str) -> TurnStart {
     crate::turns::begin(root.into(), cwd.into(), session.id.clone(), text.into())
         .await
@@ -249,6 +272,23 @@ fn with_handoff(brief: &str, handoff: Option<String>) -> String {
 }
 
 impl Workspace {
+    /// A conversation with nobody at the other end.
+    #[cfg(test)]
+    pub(crate) fn unanswered() -> (Self, mpsc::Receiver<Command>) {
+        let (commands, rx) = mpsc::channel(16);
+        let (_, updates) = mpsc::channel(1);
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task = None;
+        (
+            Self {
+                commands,
+                updates,
+                cancel,
+                task,
+            },
+            rx,
+        )
+    }
     pub fn start(options: Options) -> Self {
         let (commands, rx) = mpsc::channel(16);
         let (tx, updates) = mpsc::channel(128);
@@ -444,10 +484,10 @@ async fn worker(
                 // Flush notifications queued before the response.
                 while let Some(event)=engine.try_event() {
                     store.append(&session.id,&crate::tui::record(&event))?;
-                    updates.send(Update::Event(event)).await?;
+                    if !(cancelling&&broke_off(&event)) {updates.send(Update::Event(event)).await?;}
                 }
                 finish_turn(&root,&cwd,&mut store,&session,preferences.access_policy,before.take(),updates).await?;
-                match response_value(result) {
+                match turn_result(result,cancelling) {
                     Ok(value)=>{if carried {handoff=None;}store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
                     Err(error)=>{store.append(&session.id,&json!({"type":"error","text":error.to_string()}))?;updates.send(Update::Error(error.to_string())).await?;},
                 }
@@ -461,13 +501,14 @@ async fn worker(
                     store.append(&session.id,&json!({"type":"permission_decision","id":id,"allow":false}))?;
                     continue;
                 }
+                if cancelling&&broke_off(&event) {continue;}
                 let disconnected=matches!(event,Event::Disconnected(_));
                 updates.send(Update::Event(event)).await?;
                 if disconnected {break;}
             }
             command=commands.recv()=> match command {
-                Some(Command::Prompt{text,brief}) if response.is_none()=>{
-                    match engine.show(&text,&cwd) {
+                Some(Command::Prompt{text,brief,written}) if response.is_none()=>{
+                    match engine.show(&written,&cwd) {
                         Ok(true)=>{}
                         Ok(false)=>updates.send(Update::Progress(Progress{stage:"This source takes no pictures; it got only their names".into(),..Progress::default()})).await?,
                         Err(error)=>{updates.send(Update::Error(format!("{error:#}"))).await?;continue;}
@@ -701,7 +742,7 @@ async fn agent_worker(
                     relay_agent_event(&mut engine,&mut store,&session,policy,updates,&mut controls,event,deadline.is_some()).await?;
                 }
                 finish_turn(&root,&cwd,&mut store,&session,policy,before.take(),updates).await?;
-                match response_value(result) {
+                match turn_result(result,deadline.is_some()) {
                     Ok(value)=>{if carried {handoff=None;}store.append(&session.id,&json!({"type":"turn_end","data":value}))?;updates.send(Update::Done(value)).await?;},
                     Err(error)=>{
                         let raw=error.to_string();
@@ -726,8 +767,8 @@ async fn agent_worker(
                 if relay_agent_event(&mut engine,&mut store,&session,policy,updates,&mut controls,event,deadline.is_some()).await? {break;}
             }
             command=commands.recv()=>match command {
-                Some(Command::Prompt{text,brief}) if response.is_none()=>{
-                    match engine.show(&text,&cwd) {
+                Some(Command::Prompt{text,brief,written}) if response.is_none()=>{
+                    match engine.show(&written,&cwd) {
                         Ok(true)=>{}
                         Ok(false)=>updates.send(Update::Progress(Progress{stage:"This source takes no pictures; it got only their names".into(),..Progress::default()})).await?,
                         Err(error)=>{updates.send(Update::Error(format!("{error:#}"))).await?;continue;}

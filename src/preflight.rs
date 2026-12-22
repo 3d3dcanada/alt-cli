@@ -59,7 +59,7 @@ impl Line {
     }
 }
 
-/// How long a source may take. The first start of an agent can download it.
+/// How long a source may take.
 const SOURCE_TIME: Duration = Duration::from_secs(150);
 
 /// Check every source at once and everything around them. `done` hears how many
@@ -200,7 +200,14 @@ async fn source(root: &Path, preferences: &Preferences, name: &str, profile: &Pr
         Ok(listed) if listed.iter().any(|m| m.id == profile.model) => Line::new(
             Mark::Good,
             name,
-            format!("Answers, and offers {}", profile.model),
+            match profile.api_key_env {
+                // Many services show their list to anybody.
+                Some(_) => format!(
+                    "Its list of models answers and names {}. Your first message shows whether the key works",
+                    profile.model
+                ),
+                None => format!("Answers, and offers {}", profile.model),
+            },
         ),
         Ok(listed) => Line::new(
             Mark::Note,
@@ -215,8 +222,35 @@ async fn source(root: &Path, preferences: &Preferences, name: &str, profile: &Pr
     }
 }
 
+/// Whether npx already has this exact package, so that starting it fetches nothing.
+fn downloaded(package: &str) -> bool {
+    let Some((name, version)) = package
+        .rsplit_once('@')
+        .filter(|(name, _)| !name.is_empty())
+    else {
+        return false;
+    };
+    let cache = std::env::var_os("npm_config_cache")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| Path::new(&home).join(".npm")));
+    let Some(Ok(all)) = cache.map(|cache| std::fs::read_dir(cache.join("_npx"))) else {
+        return false;
+    };
+    all.flatten().any(|e| {
+        let file = e
+            .path()
+            .join("node_modules")
+            .join(name)
+            .join("package.json");
+        std::fs::read(file)
+            .ok()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok())
+            .is_some_and(|p| p["version"] == version)
+    })
+}
+
 /// Start the vendor's agent in an empty folder and open a session, which costs
-/// nothing, to see whether it runs and is signed in.
+/// nothing, to see whether it runs.
 async fn agent(root: &Path, name: &str, id: &str, profile: &Profile) -> Line {
     let ready = agents::find(root, id).map(|agent| agent.readiness(root, None));
     let launch = match ready {
@@ -231,6 +265,19 @@ async fn agent(root: &Path, name: &str, id: &str, profile: &Profile) -> Line {
         Ok(Readiness::Unavailable(why)) => return Line::new(Mark::Bad, name, why),
         Err(error) => return Line::new(Mark::Bad, name, format!("{error:#}")),
     };
+    if let agents::Origin::Package(runner) = launch.origin {
+        let package = launch.args.iter().find(|a| !a.starts_with('-'));
+        if runner != "npx" || !package.is_some_and(|p| downloaded(p)) {
+            return Line::new(
+                Mark::Note,
+                name,
+                format!(
+                    "{runner} downloads it at its first start{}. This check downloads nothing, so it was not started",
+                    package.map_or(String::new(), |p| format!(" ({p})"))
+                ),
+            );
+        }
+    }
     let Ok(empty) = tempfile::tempdir() else {
         return Line::new(Mark::Bad, name, "No room for a temporary folder");
     };
@@ -250,7 +297,7 @@ async fn agent(root: &Path, name: &str, id: &str, profile: &Profile) -> Line {
                 Mark::Good,
                 name,
                 format!(
-                    "Starts and is signed in · {}{offers}",
+                    "Starts and opens a conversation · {}{offers}. Your first message shows whether its sign-in still works",
                     launch.origin.label()
                 ),
             )
@@ -279,8 +326,13 @@ async fn engine(root: &Path, requested: &Path, preferences: &Preferences, config
         )
         .fix("engine-install");
     };
+    // It writes a log even for this, which belongs with the rest of Alt's files.
     let run = tokio::process::Command::new(&path)
         .arg("--version")
+        .env(
+            "GOOSE_PATH_ROOT",
+            std::path::absolute(root.join("engine-v3")).unwrap_or_default(),
+        )
         .stdin(std::process::Stdio::null())
         .kill_on_drop(true)
         .output();
@@ -322,7 +374,7 @@ fn project_lines(root: &Path, project: &Path) -> Vec<Line> {
     if let Some(warning) = crate::project::broad_root_warning(&path) {
         lines.push(Line::new(Mark::Bad, what, warning).fix("project-pick"));
     } else {
-        let checks = crate::project::Project::open(root, &path).and_then(|p| p.checks());
+        let checks = crate::project::Project::open_waiting(root, &path).and_then(|p| p.checks());
         lines.push(match checks {
             Ok(checks) if checks.is_empty() => Line::new(
                 Mark::Note,
@@ -336,6 +388,11 @@ fn project_lines(root: &Path, project: &Path) -> Vec<Line> {
                 Mark::Good,
                 what,
                 format!("{} check(s) configured · {}", checks.len(), path.display()),
+            ),
+            Err(error) if format!("{error:#}").contains("Another Alt action") => Line::new(
+                Mark::Note,
+                what,
+                "Alt is working in it right now, so its checks were not looked at. Try again when that is done",
             ),
             Err(error) => Line::new(Mark::Bad, what, format!("{error:#}")),
         });
@@ -354,28 +411,52 @@ fn project_lines(root: &Path, project: &Path) -> Vec<Line> {
             .fix("red-trust"),
         );
     }
-    if let Ok(ledger) = redteam::load(root, &path) {
-        let open = ledger.findings.iter().filter(|f| f.state.counts()).count();
-        lines.push(
-            if ledger.passes.is_empty() {
-                Line::new(Mark::Note, "Red team", "This project was never checked")
-            } else if open > 0 {
-                Line::new(
-                    Mark::Note,
-                    "Red team",
-                    format!("{open} finding(s) to deal with"),
-                )
-            } else {
-                Line::new(
-                    Mark::Good,
-                    "Red team",
-                    "Nothing left to deal with from earlier checks",
-                )
-            }
-            .fix("red-open"),
-        );
-    }
+    lines.push(red_team(redteam::load(root, &path)).fix("red-open"));
     lines
+}
+
+fn red_team(ledger: Result<redteam::Ledger>) -> Line {
+    let what = "Red team";
+    let ledger = match ledger {
+        Ok(ledger) => ledger,
+        Err(error) => return Line::new(Mark::Bad, what, format!("{error:#}")),
+    };
+    let mut last = std::collections::BTreeMap::new();
+    for pass in &ledger.passes {
+        last.insert(pass.source.as_str(), pass);
+    }
+    let unfinished: Vec<_> = last
+        .values()
+        .filter(|p| !p.complete)
+        .map(|p| p.source.as_str())
+        .collect();
+    let open = ledger.findings.iter().filter(|f| f.state.counts()).count();
+    // A model that found nothing shows nothing.
+    let checked = last.keys().any(|source| !source.starts_with("model "));
+    if last.is_empty() {
+        Line::new(Mark::Note, what, "This project was never checked")
+    } else if open > 0 {
+        Line::new(Mark::Note, what, format!("{open} finding(s) to deal with"))
+    } else if !unfinished.is_empty() {
+        let list = unfinished.join(", ");
+        Line::new(
+            Mark::Note,
+            what,
+            format!("The last run did not finish: {list}"),
+        )
+    } else if !checked {
+        Line::new(
+            Mark::Note,
+            what,
+            "Only a model has looked so far. Sweep the project too",
+        )
+    } else {
+        Line::new(
+            Mark::Good,
+            what,
+            "Nothing left to deal with from the last finished checks",
+        )
+    }
 }
 
 fn tools(root: &Path, access: Policy) -> Line {
@@ -540,5 +621,43 @@ max_turns = 5
         assert_eq!(lines[1].fix, "source-key");
         assert!(lines[1].said.contains("ALT_TEST_NO_SUCH_KEY"));
         assert_eq!(lines[1].state["name"], "b");
+    }
+
+    #[test]
+    fn red_team_is_fine_only_after_a_finished_check_that_is_no_model() {
+        use redteam::{Ledger, Pass};
+        let pass = |source: &str, complete: bool| Pass {
+            source: source.into(),
+            complete,
+            ..Pass::default()
+        };
+        let line = |passes: Vec<Pass>| {
+            red_team(Ok(Ledger {
+                passes,
+                ..Ledger::default()
+            }))
+        };
+        for passes in [
+            vec![],
+            vec![pass("sweep", false)],
+            vec![pass("sweep", true), pass("sweep", false)],
+            vec![pass("model Codex", true)],
+        ] {
+            assert_eq!(line(passes).mark, Mark::Note);
+        }
+        let fine = line(vec![pass("sweep", false), pass("sweep", true)]);
+        assert_eq!(fine.mark, Mark::Good, "{}", fine.said);
+        let broken = red_team(Err(anyhow::anyhow!("ledger.json is damaged")));
+        assert!(broken.mark == Mark::Bad && broken.said.contains("damaged"));
+    }
+
+    #[tokio::test]
+    async fn a_project_in_use_is_no_problem_to_fix() {
+        let data = tempfile::tempdir().unwrap();
+        let work = tempfile::tempdir().unwrap();
+        let _held = crate::project::Project::open(data.path(), work.path()).unwrap();
+        let lines = project_lines(data.path(), work.path());
+        let line = lines.iter().find(|l| l.what == "Project").unwrap();
+        assert!(line.mark == Mark::Note && line.said.contains("right now"));
     }
 }

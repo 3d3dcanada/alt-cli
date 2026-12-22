@@ -173,7 +173,7 @@ pub struct Outcome {
 }
 
 /// A record of one run, clean ones included.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pass {
     pub at: i64,
     pub source: String,

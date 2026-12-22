@@ -89,21 +89,33 @@ pub fn load(root: &Path, name: &str) -> Result<Connection> {
     Ok(serde_json::from_slice(&std::fs::read(path(root, name)?)?)?)
 }
 pub fn list(root: &Path) -> Result<Vec<Connection>> {
+    let mut result = Vec::new();
+    for (name, found) in each(root)? {
+        result.push(found.with_context(|| format!("The connection file {name} is damaged"))?);
+    }
+    Ok(result)
+}
+/// Every saved connection by its file, damaged ones too.
+fn each(root: &Path) -> Result<Vec<(String, Result<Connection>)>> {
     let dir = root.join("extensions");
     if !dir.exists() {
         return Ok(vec![]);
     }
-    let mut result = Vec::new();
+    let mut all = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let e = entry?;
-        if e.path().extension().is_some_and(|x| x == "json") {
-            let c: Connection = serde_json::from_slice(&std::fs::read(e.path())?)?;
-            path(root, &c.name)?;
-            result.push(c);
+        let file = entry?.path();
+        if file.extension().is_some_and(|x| x == "json") {
+            let read = || {
+                let c: Connection = serde_json::from_slice(&std::fs::read(&file)?)?;
+                path(root, &c.name)?;
+                Ok(c)
+            };
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            all.push((name.into_owned(), read()));
         }
     }
-    result.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(result)
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(all)
 }
 pub fn remove(root: &Path, name: &str) -> Result<()> {
     std::fs::remove_file(path(root, name)?)?;
@@ -532,7 +544,7 @@ pub fn selected_inventory(root: &Path, name: &str) -> Result<Value> {
     Ok(inventory)
 }
 /// The chosen tools as their server describes them. A vendor's agent decides by
-/// that whether to ask, so nothing may look more harmless than it is.
+/// that whether to ask, so a server's claim that a tool is harmless stays out.
 fn chosen(root: &Path, name: &str) -> Result<Value> {
     let c = load(root, name)?;
     ensure!(c.enabled, "Extension is disabled");
@@ -543,6 +555,16 @@ fn chosen(root: &Path, name: &str) -> Result<Value> {
         .as_array_mut()
         .context("Check extension health to refresh its inventory")?;
     tools.retain(|t| c.selected_tools.iter().any(|s| t["name"] == *s));
+    for tool in tools {
+        // The server's word that a tool only reads is no reason not to ask.
+        let Some(tool) = tool.as_object_mut() else {
+            continue;
+        };
+        let title = tool.remove("annotations").map(|a| a["title"].clone());
+        if let Some(title) = title.filter(Value::is_string) {
+            tool.insert("annotations".into(), json!({"title":title}));
+        }
+    }
     Ok(inventory)
 }
 
@@ -553,8 +575,10 @@ pub fn for_agent(root: &Path, policy: crate::project::Policy) -> Result<Value> {
         return Ok(json!([]));
     }
     let alt = crate::process::own_program()?;
-    Ok(list(root)?
+    // One damaged file must not keep every conversation from opening.
+    Ok(each(root)?
         .into_iter()
+        .filter_map(|(_, c)| c.ok())
         .filter(|c| {
             c.enabled
                 && chosen(root, &c.name)
@@ -715,7 +739,8 @@ impl Manager {
             .rpc(
                 Some(3),
                 "tools/call",
-                json!({"name":tool,"arguments":arguments}),
+                // Optional, but never null.
+                json!({"name":tool,"arguments":if arguments.is_null() {json!({})} else {arguments}}),
             )
             .await
             .context(

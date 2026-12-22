@@ -214,6 +214,8 @@ alt state backup /path/outside-alt-state/backup.tar.gz
 alt state restore /path/to/backup.tar.gz /path/to/new-restored-state
 ```
 
+A backup leaves out saved keys, pasted pictures, model files and downloaded programs.
+
 Live evaluation commands require an explicitly selected uncensored/abliterated
 model. Only templates supporting `enable_thinking` honor the reasoning override;
 model default supplies none. Qualification keeps the model/settings unchanged and

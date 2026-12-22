@@ -99,7 +99,7 @@ async fn frame_within<R: AsyncBufRead + Unpin>(
 /// Goose 1.53 converts provider transport and allowance failures into an engine-generated
 /// message followed by end_turn. Recognize its exact synthetic-message shape;
 /// ordinary model text and tool errors must not be classified by keywords.
-fn goose_provider_error(params: &Value) -> Option<String> {
+pub(crate) fn goose_provider_error(params: &Value) -> Option<String> {
     let update = &params["update"];
     if update["sessionUpdate"] != "agent_message_chunk"
         || !update["_meta"]["goose"]["messageId"]

@@ -131,6 +131,7 @@ pub async fn hunt(
         result = talk(
             &mut workspace,
             &question,
+            goal,
             Duration::from_secs(25 * 60),
             |params| crate::agents::project_edit(params, &project) && !crate::agents::blocked(Policy::ReviewOnly, params),
             &mut seen,

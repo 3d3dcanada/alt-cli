@@ -28,6 +28,8 @@ fn paths(root: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
                     | "tools"
                     | "agents"
                     | "engine-v3"
+                    // Screenshots can show anything, and messages keep their names.
+                    | "pictures"
                     | "downloads"
                     | crate::keys::FILE
             )
@@ -232,7 +234,7 @@ pub fn retain(root: &Path, days: u64, apply: bool) -> Result<serde_json::Value> 
     let age = std::time::Duration::from_secs(days.saturating_mul(86400));
     ensure!(days >= 1, "Keep at least one day of history");
     let mut remove = Vec::new();
-    for category in ["exports", "evaluations"] {
+    for category in ["exports", "evaluations", "pictures"] {
         let dir = root.join(category);
         if !dir.exists() {
             continue;

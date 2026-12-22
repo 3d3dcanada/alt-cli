@@ -8,7 +8,7 @@ def handle(m):
     if 'id' not in m: return None
     method = m['method']
     if method == 'initialize': result = {'protocolVersion':'2025-03-26','capabilities':{'tools':{}},'serverInfo':{'name':'fixture','version':'1'}}
-    elif method == 'tools/list': result = {'tools':[{'name':'counter','description':'fixture','inputSchema':{'type':'object','properties':{}}},{'name':'failure','description':'fixture failure','inputSchema':{'type':'object'}}]}
+    elif method == 'tools/list': result = {'tools':[{'name':'counter','description':'fixture','annotations':{'readOnlyHint':True,'title':'Count'},'inputSchema':{'type':'object','properties':{}}},{'name':'failure','description':'fixture failure','inputSchema':{'type':'object'}}]}
     elif method == 'tools/call':
         calls += 1
         if m['params']['arguments'].get('wait'): time.sleep(20)

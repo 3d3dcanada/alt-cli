@@ -78,11 +78,22 @@ impl App {
         if !self.busy || self.turn_tools > 0 || self.relay_working() {
             return;
         }
-        if let Some(last) = self.messages.iter().rfind(|m| m.role != "Notice")
+        // Thoughts are no answer.
+        if let Some(last) = self
+            .messages
+            .iter()
+            .rfind(|m| !matches!(m.role, "Notice" | "Thinking"))
             && last.role == "You"
         {
             self.give_back(last.text.clone());
         }
+    }
+    /// Everything that got no answer goes back, the earlier message on top.
+    pub(super) fn return_messages(&mut self) {
+        if !self.relay_working() {
+            self.restore_pending();
+        }
+        self.return_unanswered();
     }
     /// A message waits for a connection that is no longer being made.
     pub(super) fn settle_pending(&mut self) {
@@ -262,6 +273,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn returned_messages_keep_their_order() {
+        use crate::workspace::Update;
+        let error = |text: &str| Update::Error(text.into());
+        for (update, menu) in [
+            (error("The server hiccuped"), false),
+            (error("You've hit your usage limit. Try later."), true),
+            (
+                Update::Event(crate::engine::Event::Disconnected("gone".into())),
+                false,
+            ),
+        ] {
+            let (mut app, ..) = app();
+            app.connected = true;
+            app.add_message("You", "Fix the parser");
+            app.add_message("Thinking", "Let me look");
+            app.busy = true;
+            app.pending_prompt = Some("Then run the tests".into());
+            app.workspace_update(update).unwrap();
+            assert_eq!(app.composer.text, "Fix the parser\n\nThen run the tests");
+            assert!(app.pending_prompt.is_none() && !app.busy);
+            let asked =
+                matches!(&app.dialog, Some(Dialog::Menu { title, .. }) if title.contains("limit"));
+            assert_eq!(asked, menu);
+        }
+    }
+
+    #[tokio::test]
     async fn a_message_written_while_a_source_works_waits_its_turn() {
         let (mut app, ..) = app();
         let ended =
@@ -283,6 +321,13 @@ mod tests {
         app.workspace_update(ended("cancelled")).unwrap();
         assert_eq!(app.composer.text, "then run the checks\n\nand tell me");
         assert!(app.pending_prompt.is_none());
+        // So does one whose agent does not say that it was stopped.
+        app.busy = true;
+        app.cancelling = true;
+        app.send_prompt().unwrap();
+        app.workspace_update(ended("end_turn")).unwrap();
+        assert_eq!(app.composer.text, "then run the checks\n\nand tell me");
+        assert!(app.pending_prompt.is_none() && !app.cancelling);
         // Taking it back does too, above what was typed since.
         app.busy = true;
         app.send_prompt().unwrap();

@@ -13,7 +13,8 @@ bash scripts/pc-trial.sh
 
 It builds this checkout, keeps everything in `~/alt-trial`, checks every part and opens Alt in a
 practice project with one small bug. Reports are in `~/alt-trial/report-…`. Run it again to go
-on where you stopped; `--check` only checks.
+on where you stopped; `--check` only checks. Agents of the vendors keep their own sign-in and
+conversations where they always do, so those are the same ones you use elsewhere.
 
 The first line it shows is `✗ Sources … None yet`. That is right: you connect them next. If
 **Isolated checks** also has a `✗`, run `sudo apt install bubblewrap`; if it stays, follow
@@ -26,7 +27,7 @@ The first line it shows is `✗ Sources … None yet`. That is right: you connec
 | Home → **I pay for a plan** → your plan, then send "What is in this project?" | The vendor's own sign-in opens in the terminal, once. Your message is still there afterwards and gets an answer. |
 | Sources → **API keys** → one you have → paste the key, pick a model | The key is never shown. The list of models comes from the service. |
 | Sources → **This computer** → Ollama, LM Studio or a model file | For a GTX 1070, start at 8K context. The sidebar shows memory in use. |
-| `Ctrl+P` → **Check everything** | `✓` on each source you signed in to. Choose any `✗` line: it takes you to the place to fix it. |
+| `Ctrl+P` → **Check everything** | `✓` on each source that starts or answers. It sends no message, so only your first message shows that a key or sign-in is accepted. Choose any `✗` line: it takes you to the place to fix it. |
 
 ## 3. One job, three ways
 
