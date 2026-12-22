@@ -46,9 +46,10 @@ pub enum Page {
     Context,
     Council,
     Relay,
+    Schedules,
 }
 impl Page {
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Home,
         Self::Chat,
         Self::Models,
@@ -62,6 +63,7 @@ impl Page {
         Self::Context,
         Self::Council,
         Self::Relay,
+        Self::Schedules,
     ];
     pub fn name(self) -> &'static str {
         match self {
@@ -78,6 +80,7 @@ impl Page {
             Self::Context => "Context & memory",
             Self::Council => "Council",
             Self::Relay => "Relay",
+            Self::Schedules => "Schedules",
         }
     }
 }
@@ -415,6 +418,7 @@ pub struct App {
     pub usage: UsageBySource,
     pub relay: super::relay::Relay,
     pub relay_editor: Editor,
+    pub schedules: super::schedules::Schedules,
     /// Text for the terminal's clipboard, sent after the next frame.
     pub clipboard: Option<String>,
     /// Thinking messages the user opened, by position.
@@ -579,6 +583,7 @@ impl App {
                 ..Default::default()
             },
             relay_editor: Editor::default(),
+            schedules: Default::default(),
             clipboard: None,
             limit: None,
             limits: Default::default(),
@@ -673,7 +678,7 @@ impl App {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
             &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27, 28],
-            &[8, 17, 12],
+            &[8, 17, 12, 29],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
         ];
@@ -853,6 +858,13 @@ impl App {
                 "Usage by source".into(),
                 "Messages and reported cost over the last 7 days.".into(),
             ),
+            (
+                match self.schedules.all.iter().filter(|s| s.enabled).count() {
+                    0 => "Schedules".into(),
+                    n => format!("Schedules: {n} on"),
+                },
+                "Messages and commands that run by themselves.".into(),
+            ),
         ]
     }
 
@@ -896,6 +908,14 @@ impl App {
                 "Give each step of a job to a different source".into(),
                 MenuAction::Manager {
                     action: "relay-open".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "New schedule…".into(),
+                "Ask a source or run a command at set times".into(),
+                MenuAction::Manager {
+                    action: "sched-new".into(),
                     state: serde_json::json!({}),
                 },
             ),
@@ -3267,6 +3287,8 @@ pub async fn run(
     let mut last_draw = tokio::time::Instant::now();
     let mut hardware = tokio::spawn(runtime::hardware());
     let mut hardware_pending = true;
+    let mut schedules = tokio::time::interval(Duration::from_secs(5));
+    schedules.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let shutdown = crate::process::shutdown_signal();
     tokio::pin!(shutdown);
     if let Some(id) = resume {
@@ -3291,6 +3313,8 @@ pub async fn run(
             update=async{app.workbench.terminal.as_mut().expect("guarded terminal").rx.recv().await},if app.workbench.terminal.is_some()=>{
                 match update {Some(Ok(value))=>{app.workbench.screen=value["screen"].as_str().unwrap_or("").into();if let Ok(record)=serde_json::from_value::<crate::jobs::Record>(value["record"].clone())&&let Some(r)=app.workbench.jobs.iter_mut().find(|r|r.id==record.id){*r=record;}},Some(Err(error))=>{app.workbench.attached=false;app.workbench.terminal=None;app.notify(error);let _=app.workbench_action("jobs-refresh");},None=>{app.workbench.terminal=None;app.workbench.attached=false;}}
             },
+            _=schedules.tick()=>{app.schedules_tick();},
+            Some(checked)=app.schedules.rx.recv()=>app.schedules_checked(checked),
             (index,update)=app.council.next()=>app.council.update(index,update),
             event=app.job_rx.recv()=>{if let Some(event)=event && let Err(error)=app.job_event(event){app.error(error);}},
             event=events.next()=>{

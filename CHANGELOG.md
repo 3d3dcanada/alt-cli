@@ -12,6 +12,10 @@
   another source with its transcript.
 - **Conversation**: markdown, highlighted code, click to copy or resend, folded
   thinking and plans, `/` commands, `@` files, scrolling under the pointer.
+- **Schedules** (`/schedule`, `alt schedule`): messages to any source and commands at set
+  times, with Alt open or closed. Unattended runs only read unless you allow more.
+- `alt run` and `alt plain` record changes for undo too, and `--allow-tools` approves a
+  vendor agent's edits inside the project.
 - **Relay**: one source plans, one builds, one reviews. Planning and reviewing are
   read-only; a review's findings go back to the builder in one click.
 - **Council**: one question to up to four sources, read-only, side by side.

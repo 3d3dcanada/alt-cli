@@ -33,6 +33,7 @@ fn paths(root: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
             )
             || text.ends_with("-wal")
             || text.ends_with("-shm")
+            || text == "schedules.runner"
             || text.ends_with(".lock")
             || text.ends_with(".sock")
             || text.ends_with(".gguf")

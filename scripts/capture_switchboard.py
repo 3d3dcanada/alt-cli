@@ -204,6 +204,26 @@ def run(columns, lines, out):
             desk.wait("USD")
             desk.shot(out / f"usage-{size}")
             desk.send("\r")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("schedules\r")
+            desk.wait("Nothing is scheduled")
+            desk.shot(out / f"schedules-empty-{size}")
+            for name, args in (
+                ("Morning summary", ("--when", "weekdays at 8:30", "--ask", "Look at what changed in this project since yesterday. Say what is risky or unfinished, in five lines or fewer.")),
+                ("Fix the note", ("--when", "every 2 hours", "--reach", "edit", "--profile", "Codex", "--ask", "Please edit the note")),
+                ("Disk space", ("--when", "sunday at 12:00", "--run", "echo 41% used")),
+            ):
+                subprocess.run([str(binary), "--data-dir", str(desk.state), "schedule", "add", name, *args], cwd=desk.project, check=True, capture_output=True)
+            desk.wait("Disk space")
+            desk.click("Disk space")
+            desk.click("Run now")
+            desk.wait("Disk space finished", 30)
+            desk.click("Fix the note")
+            desk.click("Run now")
+            desk.wait("Fix the note finished", 30)
+            desk.pump(5 if columns > 100 else 0.5)
+            desk.shot(out / f"schedules-{size}")
             desk.send("\x1b1")
             desk.wait("Pick up where" if lines >= 30 else "Start here")
             desk.shot(out / f"home-{size}")

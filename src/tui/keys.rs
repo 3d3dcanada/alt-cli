@@ -331,6 +331,7 @@ impl App {
                 _ => self.council_editor.key(key, false),
             },
             Page::Relay => self.relay_key(key)?,
+            Page::Schedules => self.schedules_key(key)?,
             Page::Task => match key.code {
                 KeyCode::Char('v') => self.workbench_action("verification-status")?,
                 KeyCode::Char('a') => self.workbench_action("verification-plan")?,
@@ -795,6 +796,7 @@ impl App {
                 self.set_page(Page::Relay);
                 return Ok(());
             }
+            29 => return self.manager_action("sched-open", serde_json::json!({})),
             23 => return self.manager_action("motion", serde_json::json!({})),
             12 => return self.manager_action("manage-tools", serde_json::json!({})),
             13 => return self.manager_action("manage-storage", serde_json::json!({})),

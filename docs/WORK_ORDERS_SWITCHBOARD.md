@@ -16,12 +16,15 @@ interface that works with any subscription and any API. Built on
 | S08 | Continue elsewhere when a plan or key runs out | `limits.rs`, `tui/limit.rs` |
 | S09 | Relay: plan, build and review by different sources | `tui/relay.rs` |
 | S10 | Interface that fits the source in use; usage per source | `usage.rs`, `tui/view.rs` |
+| S11 | Schedules: messages and commands at set times | `schedule.rs`, `tui/schedules.rs`, [Schedules](SCHEDULES.md) |
 
 ## How it was checked
 
 - `scripts/smoke_switchboard.py` drives the real program at 120×40 and 80×24, by mouse and
   keyboard, against `tests/fixtures/acp_agent.py`: sign-in, copying, model switch,
   reject/allow, handoff, commands, key privacy, council, reviewing, undoing and redoing a message, limits and the relay.
+- `scripts/smoke_schedule.py`: schedules by command and by clicking, refused and allowed edits,
+  racing runners, the background service against a stand-in `systemctl`.
 - `tests/agents.rs` covers the protocol; `tests/anthropic.rs` checks the Messages API
   exchange against a scripted server.
 - Real agent programs were started without an account: Claude, Codex, Gemini CLI, Copilot

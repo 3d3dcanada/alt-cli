@@ -1322,6 +1322,46 @@ pub fn observe(all: &mut Vec<Control>, update: &Value) -> bool {
     }
 }
 
+/// Whether an agent's request only reads, or edits files inside the project, as
+/// far as the agent describes it. Commands, deletions and unknown requests do not
+/// count, nor does an edit that names no file.
+pub fn project_edit(params: &Value, cwd: &Path) -> bool {
+    let call = &params["toolCall"];
+    // Agents name files as locations, in the diff they show, or both.
+    let places: Vec<&str> = ["locations", "content"]
+        .iter()
+        .filter_map(|part| call[*part].as_array())
+        .flatten()
+        .filter_map(|l| l["path"].as_str())
+        .collect();
+    let inside = |p: &&str| {
+        let path = Path::new(p);
+        let path = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            cwd.join(path)
+        };
+        if path
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        {
+            return false;
+        }
+        // The nearest folder that exists shows where a link really leads.
+        path.ancestors()
+            .find_map(|a| a.canonicalize().ok())
+            .is_some_and(|real| real.starts_with(cwd))
+            && !path
+                .strip_prefix(cwd)
+                .is_ok_and(|rel| rel.starts_with(".git"))
+    };
+    match call["kind"].as_str() {
+        Some("read" | "search" | "think") => places.iter().all(inside),
+        Some("edit" | "move") => !places.is_empty() && places.iter().all(inside),
+        _ => false,
+    }
+}
+
 /// The part of a conversation another source needs to continue it, newest last
 /// and bounded. Tool output is omitted: the files on disk are the current truth.
 pub fn handoff(messages: &[(String, String)], from: &str, limit: usize) -> String {
@@ -1437,6 +1477,40 @@ mod tests {
             "/bin/true --acp"
         );
         assert!(add_custom(dir.path(), "??", "x").is_err());
+    }
+
+    #[test]
+    fn unattended_edits_stay_in_the_project() {
+        let dir = tempfile::tempdir().unwrap();
+        let cwd = dir.path().canonicalize().unwrap();
+        std::os::unix::fs::symlink("/etc", cwd.join("link")).unwrap();
+        let ask = |kind: &str, paths: &[&str]| {
+            let places: Vec<_> = paths.iter().map(|p| json!({"path":p})).collect();
+            project_edit(&json!({"toolCall":{"kind":kind,"locations":places}}), &cwd)
+        };
+        let file = cwd.join("new/a.txt");
+        let file = file.to_str().unwrap();
+        assert!(ask("edit", &[file]) && ask("edit", &["a.txt"]) && ask("read", &[]));
+        for (kind, paths) in [
+            ("edit", vec![]),
+            ("edit", vec![file, "/etc/passwd"]),
+            ("edit", vec!["../a.txt"]),
+            ("edit", vec!["link/passwd"]),
+            ("edit", vec![".git/hooks/pre-commit"]),
+            ("read", vec!["/etc/shadow"]),
+            ("execute", vec![file]),
+            ("delete", vec![file]),
+            ("other", vec![]),
+        ] {
+            assert!(!ask(kind, &paths), "{kind} {paths:?}");
+        }
+        // A diff that leads elsewhere outweighs a harmless location.
+        let shown = |diff: &str| {
+            json!({"toolCall":{"kind":"edit","locations":[{"path":"a.txt"}],
+                "content":[{"type":"diff","path":diff}]}})
+        };
+        assert!(project_edit(&shown("b.txt"), &cwd));
+        assert!(!project_edit(&shown("/etc/passwd"), &cwd));
     }
 
     #[test]

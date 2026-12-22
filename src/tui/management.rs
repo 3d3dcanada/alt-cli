@@ -93,6 +93,9 @@ impl App {
             });
             return Ok(());
         }
+        if action.starts_with("sched-") {
+            return self.manage_schedule(action, state);
+        }
         if action.starts_with("relay-") {
             return self.manage_relay(action, state);
         }

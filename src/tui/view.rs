@@ -6,6 +6,8 @@ use super::{app::*, fx, input::Editor, motion, theme};
 use crate::{display_text, models::human_bytes};
 #[path = "board.rs"]
 mod board;
+#[path = "ops.rs"]
+mod ops;
 pub use board::LayoutCache;
 use ratatui::{
     Frame,
@@ -308,6 +310,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Connections => board::sources(frame, app, content),
         Page::Council => board::council(frame, app, content),
         Page::Relay => board::relay(frame, app, content),
+        Page::Schedules => ops::schedules(frame, app, content),
         Page::Sessions => sessions(frame, app, content),
         Page::Settings => settings(frame, app, content),
         Page::Help => help(frame, content, app.help_scroll),
@@ -754,7 +757,7 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
 fn tab_strip(frame: &mut Frame, app: &mut App, area: Rect, width: u16) {
     let labels = [
         "Home", "Chat", "Models", "Sources", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
-        "Memory", "Council", "Relay",
+        "Memory", "Council", "Relay", "Schedule",
     ];
     let visible = (width as usize / 10).clamp(3, 7);
     let active = Page::ALL.iter().position(|p| *p == app.page).unwrap_or(0);
@@ -807,14 +810,16 @@ fn nav(frame: &mut Frame, app: &mut App, area: Rect) {
             .border_style(style(BORDER())),
         area,
     );
-    let spacing = if inner.height >= 30 { 2 } else { 1 };
+    let pages = Page::ALL.len() as u16;
+    // The facts at the bottom need five rows of their own.
+    let spacing = if inner.height >= pages * 2 + 5 { 2 } else { 1 };
     let th = theme::cur();
     for (i, page) in Page::ALL.iter().enumerate() {
         let rect = Rect::new(
             inner.x,
             inner.y + i as u16 * spacing,
             inner.width.saturating_sub(1),
-            2,
+            spacing,
         );
         let active = *page == app.page;
         let focused = app.nav_focus && app.nav_index == i;
@@ -843,7 +848,10 @@ fn nav(frame: &mut Frame, app: &mut App, area: Rect) {
                     }),
                 ),
                 Span::styled(
-                    format!(" {}", page.name()),
+                    match (page, app.schedules_unread()) {
+                        (Page::Schedules, n) if n > 0 => format!(" {} ●{n}", page.name()),
+                        _ => format!(" {}", page.name()),
+                    },
                     if active || focused {
                         Style::default()
                             .bg(SELECT())
@@ -863,7 +871,7 @@ fn nav(frame: &mut Frame, app: &mut App, area: Rect) {
         );
         app.hits.push((rect, Hit::Nav(*page)));
     }
-    if inner.height > 22 {
+    if inner.height >= pages + 6 {
         let start = inner.bottom().saturating_sub(5);
         let rect = Rect::new(inner.x, start, inner.width, 5);
         let mut rows = source_facts(app, inner.width as usize);
@@ -1023,6 +1031,9 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             }
             Page::Relay => {
                 "↑↓←→ Choose a step   Enter Start or change   Alt+Enter New line   Click a step to change it"
+            }
+            Page::Schedules => {
+                "↑↓ Select   Enter Open result   N New   R Run now   Space Pause   E Edit   Del Remove"
             }
             Page::Sessions => {
                 "↑↓ Select   Enter Resume   / Search   R Rename   E Export   Delete Archive"

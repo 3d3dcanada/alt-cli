@@ -79,6 +79,11 @@ enum Action {
     },
     /// Messages and reported cost per source over the last 7 days.
     Usage,
+    /// Ask a source or run a command at set times.
+    Schedule {
+        #[command(subcommand)]
+        command: Option<ScheduleAction>,
+    },
     /// Create a fresh practice project with a failing seed, real checks and undo.
     Practice {
         /// Prepare a new test state using the exact selected profile, without copying weights or changing normal settings.
@@ -364,6 +369,59 @@ enum Action {
         /// Trial a bounded offline instruction draft for this invocation; no activation.
         #[arg(long)]
         instruction_draft: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum ScheduleAction {
+    /// Save a new schedule for the current folder.
+    Add {
+        name: String,
+        /// "every day at 9:00", "weekdays at 8:30", "every 2 hours" or cron fields.
+        #[arg(long)]
+        when: String,
+        /// The message to send. The source is --profile, or your default one.
+        #[arg(long, required_unless_present = "run", conflicts_with = "run")]
+        ask: Option<String>,
+        /// A shell command to run instead, with your own permissions.
+        #[arg(long)]
+        run: Option<String>,
+        /// What an asked source may do without anyone there to approve it.
+        #[arg(long, value_enum, default_value = "read")]
+        reach: alt_cli::schedule::Reach,
+        /// Time limit in seconds.
+        #[arg(long, default_value_t = 1800)]
+        timeout: u64,
+        /// Skip a time that passed while the computer was off.
+        #[arg(long)]
+        no_catch_up: bool,
+    },
+    Remove {
+        name: String,
+    },
+    Pause {
+        name: String,
+    },
+    Resume {
+        name: String,
+    },
+    /// Run it now, whatever its times say.
+    Now {
+        name: String,
+    },
+    /// Keep schedules running while Alt is closed: on or off.
+    Background {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Start what is due and end. For crontab.
+    Tick,
+    /// Start what is due until stopped. The background service runs this.
+    Watch,
+    /// Send a schedule's message. Its job runs this.
+    #[command(hide = true)]
+    Exec {
+        id: String,
     },
 }
 
@@ -660,7 +718,7 @@ async fn model_ids(profile: &Profile) -> Result<Vec<String>> {
 }
 
 async fn run() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     if matches!(args.command, Some(Action::BuildInfo)) {
         println!("{}", alt_cli::BUILD_INFO);
         return Ok(());
@@ -672,11 +730,38 @@ async fn run() -> Result<()> {
     {
         return alt_cli::toolbox::stdio(socket, *tool_profile).await;
     }
-    let root = args.data_dir.unwrap_or_else(data_dir);
+    let root = args.data_dir.take().unwrap_or_else(data_dir);
     alt_cli::keys::open(&root);
     private_dir(&root)?;
     let root = root.canonicalize()?;
-    let command = args.command.unwrap_or(Action::Tui { resume: None });
+    let mut command = args.command.take().unwrap_or(Action::Tui { resume: None });
+    if let Action::Schedule {
+        command: Some(ScheduleAction::Exec { id }),
+    } = &command
+    {
+        // From here on it is an ordinary `alt run` with the schedule's own limits.
+        use alt_cli::{project::Policy, schedule};
+        let mut all = schedule::load(&root)?;
+        let saved = schedule::find(&mut all, id)?;
+        let schedule::Task::Ask { source, prompt } = &saved.task else {
+            bail!("This schedule runs a command, not a message");
+        };
+        args.profile = Some(source.clone());
+        args.access = Some(match saved.reach {
+            schedule::Reach::Read => Policy::ReviewOnly,
+            schedule::Reach::Edit => Policy::Guided,
+            schedule::Reach::Full => Policy::Trusted,
+        });
+        command = Action::Run {
+            prompt: prompt.clone(),
+            resume: None,
+            allow_tools: saved.reach != schedule::Reach::Read,
+            allow_terminal: saved.reach == schedule::Reach::Full,
+            json: false,
+            timeout: saved.timeout_secs,
+            instruction_draft: None,
+        };
+    }
     match command {
         Action::Practice { isolated_state } => {
             if let Some(destination) = isolated_state {
@@ -1341,6 +1426,9 @@ async fn run() -> Result<()> {
             }
             return Ok(());
         }
+        Action::Schedule { command } => {
+            return schedule_action(&root, command, args.profile.as_deref()).await;
+        }
         Action::Usage => {
             println!(
                 "{}",
@@ -1658,6 +1746,7 @@ async fn run() -> Result<()> {
                     continue;
                 }
                 headless(
+                    &root,
                     &mut engine,
                     &store,
                     &session,
@@ -1679,6 +1768,7 @@ async fn run() -> Result<()> {
             ..
         } => {
             headless(
+                &root,
                 &mut engine,
                 &store,
                 &session,
@@ -1780,22 +1870,19 @@ async fn agent_headless(
             timeout,
             ..
         } => {
-            // An agent's own tools reach the whole computer, so only the
-            // terminal opt-in approves them.
-            if allow_tools && !allow_terminal {
-                eprintln!(
-                    "--allow-tools covers Alt's own tools. This agent uses its own; add --allow-terminal to approve them."
-                );
-            }
+            // An agent's own tools reach the whole computer. Edits it describes as
+            // inside the project count as project actions; the rest needs the
+            // terminal opt-in.
             headless(
+                root,
                 &mut engine,
                 store,
                 &session,
                 &prompt,
-                if allow_terminal {
-                    Approval::AllowWithTerminal
-                } else {
-                    Approval::Deny
+                match (allow_tools, allow_terminal) {
+                    (_, true) => Approval::AllowWithTerminal,
+                    (true, false) => Approval::Allow,
+                    (false, false) => Approval::Deny,
                 },
                 json,
                 timeout,
@@ -1823,6 +1910,7 @@ async fn agent_headless(
                     continue;
                 }
                 headless(
+                    root,
                     &mut engine,
                     store,
                     &session,
@@ -1844,6 +1932,111 @@ async fn agent_headless(
     }
     engine.shutdown().await;
     result
+}
+
+async fn schedule_action(
+    root: &Path,
+    command: Option<ScheduleAction>,
+    source: Option<&str>,
+) -> Result<()> {
+    use alt_cli::schedule::{self, Schedule, Task};
+    match command {
+        None => {
+            let all = schedule::load(root)?;
+            if all.is_empty() {
+                println!(
+                    "No schedules yet. For example:\n  alt schedule add \"Morning check\" --when \"weekdays at 8:30\" --ask \"What changed since yesterday, and what looks risky?\""
+                );
+            }
+            for s in &all {
+                println!(
+                    "{}",
+                    display_text(&format!(
+                        "{:<24} {:<26} {:<18} {}{}",
+                        s.name,
+                        schedule::describe(&s.cron),
+                        match s.next() {
+                            _ if s.running() => "running now".into(),
+                            Some(at) => schedule::soon(at),
+                            None if s.enabled => "never".into(),
+                            None => "paused".into(),
+                        },
+                        s.what(),
+                        s.runs.last().filter(|r| r.state != "running").map_or(
+                            String::new(),
+                            |r| format!(
+                                " · last {} {}{}",
+                                r.state,
+                                schedule::soon(r.at),
+                                if r.note.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({})", r.note)
+                                }
+                            )
+                        )
+                    ))
+                );
+            }
+            if !all.is_empty() && schedule::background(root).is_none() {
+                println!(
+                    "\nThey run while Alt is open. `alt schedule background on` keeps them running."
+                );
+            }
+        }
+        Some(ScheduleAction::Add {
+            name,
+            when,
+            ask,
+            run,
+            reach,
+            timeout,
+            no_catch_up,
+        }) => {
+            let task = match (ask, run) {
+                (Some(prompt), _) => Task::Ask {
+                    source: Config::read(root)?.profile(source)?.0.to_owned(),
+                    prompt,
+                },
+                (None, Some(command)) => Task::Command { command },
+                (None, None) => bail!("Add --ask or --run"),
+            };
+            let mut made = Schedule::new(&name, &when, task, &std::env::current_dir()?)?;
+            made.reach = reach;
+            made.timeout_secs = timeout;
+            made.catch_up = !no_catch_up;
+            let made = schedule::add(root, made)?;
+            println!(
+                "{}: {}, next {}",
+                display_text(&made.name),
+                schedule::describe(&made.cron),
+                made.next().map_or("never".into(), schedule::soon)
+            );
+        }
+        Some(ScheduleAction::Remove { name }) => schedule::update(root, |all| {
+            let id = schedule::find(all, &name)?.id.clone();
+            all.retain(|s| s.id != id);
+            println!("Removed. Its past conversations and jobs stay.");
+            Ok(())
+        })?,
+        Some(ScheduleAction::Pause { name }) => schedule::set_enabled(root, &name, false)?,
+        Some(ScheduleAction::Resume { name }) => schedule::set_enabled(root, &name, true)?,
+        Some(ScheduleAction::Now { name }) => {
+            let id = schedule::run_now(root, &name).await?;
+            println!("Started. Follow it with: alt jobs attach {id}");
+        }
+        Some(ScheduleAction::Background { state }) => {
+            println!("{}", schedule::set_background(root, state == "on").await?);
+        }
+        Some(ScheduleAction::Tick) => {
+            for n in schedule::tick(root).await? {
+                println!("{}: {}", display_text(&n.name), n.text);
+            }
+        }
+        Some(ScheduleAction::Watch) => schedule::watch(root).await?,
+        Some(ScheduleAction::Exec { .. }) => unreachable!("handled before"),
+    }
+    Ok(())
 }
 
 /// Prints every line it can establish, even with no engine or an unreachable
@@ -2109,7 +2302,10 @@ enum Approval {
     Ask,
 }
 
+/// One turn, with the project remembered before it so that undo covers it.
+#[allow(clippy::too_many_arguments)]
 async fn headless(
+    root: &Path,
     engine: &mut Engine,
     store: &Store,
     session: &Session,
@@ -2119,6 +2315,53 @@ async fn headless(
     timeout: u64,
 ) -> Result<()> {
     ensure!(timeout > 0, "Timeout must be positive");
+    let cwd = PathBuf::from(&session.cwd);
+    let before = alt_cli::turns::begin(
+        root.to_owned(),
+        cwd.clone(),
+        session.id.clone(),
+        prompt.to_owned(),
+    )
+    .await;
+    let result = headless_turn(engine, store, session, prompt, allow, json_output, timeout).await;
+    let turn = match before {
+        Ok(before) => {
+            alt_cli::turns::finish(
+                root.to_owned(),
+                cwd,
+                session.id.clone(),
+                session.profile_name.clone(),
+                before,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match turn {
+        Ok(turn) if !turn.is_empty() => {
+            let event = json!({"type":"changes","data":turn});
+            store.append(&session.id, &event)?;
+            if json_output {
+                println!("{event}");
+            } else if let Some(summary) = turn.summary() {
+                eprintln!("{}", display_text(&summary));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("Undo is not available for this turn: {error:#}"),
+    }
+    result
+}
+
+async fn headless_turn(
+    engine: &mut Engine,
+    store: &Store,
+    session: &Session,
+    prompt: &str,
+    allow: Approval,
+    json_output: bool,
+    timeout: u64,
+) -> Result<()> {
     eprintln!("Session: {}", session.id);
     let user = json!({"type":"user","text":prompt});
     store.append(&session.id, &user)?;
@@ -2280,8 +2523,12 @@ async fn handle_event(
                 match allow {
                     Approval::Deny => false,
                     Approval::Allow => {
-                        alt_cli::toolbox::ApprovalScope::of(&params)
-                            == alt_cli::toolbox::ApprovalScope::Project
+                        if session.profile.provider == Provider::Agent {
+                            alt_cli::agents::project_edit(&params, Path::new(&session.cwd))
+                        } else {
+                            alt_cli::toolbox::ApprovalScope::of(&params)
+                                == alt_cli::toolbox::ApprovalScope::Project
+                        }
                     }
                     Approval::AllowWithTerminal => true,
                     Approval::Ask => {

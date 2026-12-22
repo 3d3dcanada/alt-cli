@@ -155,6 +155,16 @@ The assertion runs against the disposable source copy and writes to
 JSON/JUnit/TAP formats, assertion pinning, coverage and evidence freshness.
 Guided isolation must be available, or explicitly choose your intended access mode.
 
+## Schedules
+
+```bash
+alt schedule add "Morning" --when "weekdays at 8:30" --ask "What changed since yesterday?"
+alt schedule                  # list; also now, pause, resume, remove NAME
+alt schedule background on    # keep them running with Alt closed
+```
+
+See [Schedules](SCHEDULES.md) for times, reach and the background service.
+
 ## Terminal jobs and selected tools
 
 ```bash

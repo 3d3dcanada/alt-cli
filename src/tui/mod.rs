@@ -31,5 +31,6 @@ mod council;
 mod management;
 mod markdown;
 mod relay;
+mod schedules;
 
 mod verification;

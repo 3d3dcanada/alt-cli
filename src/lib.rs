@@ -16,6 +16,7 @@ pub mod project_services;
 pub mod project_worker;
 pub mod runtime;
 pub mod sandbox;
+pub mod schedule;
 pub mod schema;
 pub mod storage;
 pub mod store;
