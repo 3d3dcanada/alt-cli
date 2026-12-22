@@ -116,9 +116,7 @@ fn resets(text: &str) -> Option<String> {
         .iter()
         .find_map(|w| lower.find(w).map(|i| (i, *w)))?;
     let rest = &text[at + word.len()..];
-    let end = rest
-        .find(|c: char| matches!(c, '\n' | '"' | ',' | ';' | '|'))
-        .unwrap_or(rest.len());
+    let end = rest.find(['\n', '"', ',', ';', '|']).unwrap_or(rest.len());
     let mut said: String = rest[..end].chars().take(48).collect();
     if let Some(stop) = said.find(". ") {
         said.truncate(stop);
