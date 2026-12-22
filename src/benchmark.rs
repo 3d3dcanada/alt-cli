@@ -20,6 +20,7 @@ pub async fn run(
     profile: &Profile,
     cancel: Cancel,
 ) -> Result<Value> {
+    profile.measurable()?;
     ensure!(
         profile.uncensored,
         "Benchmark requires an explicitly selected uncensored/abliterated checkpoint"

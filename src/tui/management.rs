@@ -76,6 +76,15 @@ impl App {
         ) {
             return self.manage_chat(action, state);
         }
+        if action == "home-resume" {
+            let id = state["id"].as_str().context("Missing conversation")?;
+            return self.resume_workspace(id.to_owned());
+        }
+        if action == "source-group" {
+            self.source_group(state["group"].as_u64().unwrap_or(1) as usize);
+            self.set_page(Page::Connections);
+            return Ok(());
+        }
         if action.starts_with("source-") {
             return self.manage_sources(action, state);
         }

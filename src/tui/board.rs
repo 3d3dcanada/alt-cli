@@ -207,6 +207,322 @@ fn tabs(frame: &mut Frame, app: &mut App, area: Rect, items: Vec<(String, bool, 
     }
 }
 
+/// One boxed tile: a title, two lines, one action.
+#[allow(clippy::too_many_arguments)]
+fn tile(
+    frame: &mut Frame,
+    app: &mut App,
+    rect: Rect,
+    glyph: (&str, Color),
+    title: &str,
+    lines: [(&str, Color); 2],
+    hit: Hit,
+) {
+    let room = rect.width.saturating_sub(4) as usize;
+    frame.render_widget(
+        Paragraph::new(
+            lines
+                .iter()
+                .map(|(text, color)| Line::styled(fit(text, room), style(*color)))
+                .collect::<Vec<_>>(),
+        )
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_type(BorderType::Rounded)
+                .border_style(style(BORDER()))
+                .padding(ratatui::widgets::Padding::horizontal(1))
+                .title(Line::from(vec![
+                    Span::styled(format!(" {} ", glyph.0), style(glyph.1)),
+                    Span::styled(
+                        format!("{} ", fit(title, room.saturating_sub(3))),
+                        style(TEXT()).add_modifier(Modifier::BOLD),
+                    ),
+                ]))
+                .style(Style::default().bg(PANEL())),
+        ),
+        rect,
+    );
+    app.hits.push((rect, hit));
+}
+
+pub(super) fn home(frame: &mut Frame, app: &mut App, area: Rect) {
+    let tall = area.height >= 24;
+    let recent: Vec<_> = app
+        .sessions
+        .iter()
+        // An unused conversation has nothing to pick up.
+        .filter(|s| !s.archived && s.title != "New conversation")
+        .take(if area.height >= 34 { 6 } else { 3 })
+        .map(|s| {
+            let model = if s.model == "default" {
+                "agent"
+            } else {
+                &s.model
+            };
+            (s.id.clone(), s.title.clone(), model.to_owned())
+        })
+        .collect();
+    let show_recent = tall && !recent.is_empty();
+    let rows = Layout::vertical([
+        Constraint::Length(if tall { 3 } else { 0 }),
+        Constraint::Length(3),
+        Constraint::Length(4),
+        Constraint::Length(6),
+        Constraint::Length(if show_recent {
+            recent.len() as u16 + 2
+        } else {
+            0
+        }),
+        Constraint::Min(1),
+    ])
+    .spacing(u16::from(area.height >= 30))
+    .split(area);
+    if tall {
+        let folder = app
+            .preferences
+            .project
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("this folder")
+            .to_owned();
+        for (y, art) in ["▄▀█ █   ▀█▀", "█▀█ █▄▄  █ "].iter().enumerate()
+        {
+            let rect = Rect::new(rows[0].x + 1, rows[0].y + y as u16, 11, 1);
+            frame.render_widget(Paragraph::new(*art).style(style(ACCENT())), rect);
+            fx::gradient(frame.buffer_mut(), rect, ACCENT(), ACCENT2());
+        }
+        paragraph(
+            frame,
+            Rect::new(
+                rows[0].x + 15,
+                rows[0].y,
+                rows[0].width.saturating_sub(15),
+                2,
+            ),
+            vec![
+                Line::styled(
+                    format!("What shall we do in {folder}?"),
+                    style(TEXT()).add_modifier(Modifier::BOLD),
+                ),
+                line(
+                    "Plain language works. Every change is shown before it is made.",
+                    MUTED(),
+                ),
+            ],
+        );
+    }
+    let destination = app
+        .current_profile()
+        .map(|(name, _)| format!(" Type to start · goes to {} ", fit(name, 28)))
+        .unwrap_or_else(|| " Type to start · you choose the source next ".into());
+    frame.render_widget(block(destination, !app.nav_focus), rows[1]);
+    let draft = app.composer.text.lines().next().unwrap_or_default();
+    let prompt = if draft.is_empty() {
+        Line::from(vec![
+            Span::styled("▍", style(ACCENT())),
+            Span::styled(
+                "Explain this project, fix an error, build something…",
+                style(MUTED()),
+            ),
+        ])
+    } else {
+        Line::styled(
+            fit(draft, rows[1].width.saturating_sub(4) as usize),
+            style(TEXT()),
+        )
+    };
+    frame.render_widget(Paragraph::new(prompt), inset(rows[1], 2, 1));
+    app.hits.push((rows[1], Hit::Nav(Page::Chat)));
+
+    // Sources: your own, or the three ways to get one.
+    let strip = rows[2];
+    let columns = (strip.width / 26).clamp(1, 4);
+    let width = strip.width / columns;
+    let slot = |n: u16| Rect::new(strip.x + n * width, strip.y, width.saturating_sub(1), 4);
+    let group = |g: u64| Hit::Manage("source-group".into(), json!({"group":g}));
+    if app.config.profiles.is_empty() {
+        for (n, (glyph, title, what, how, hit)) in [
+            (
+                "◆",
+                "I pay for a plan",
+                "Claude, ChatGPT, Antigravity…",
+                "sign in once, no key",
+                group(1),
+            ),
+            (
+                "⚿",
+                "I have an API key",
+                "NVIDIA, Claude, OpenRouter…",
+                "paste it, pick a model",
+                group(2),
+            ),
+            (
+                "⌂",
+                "Run it here",
+                "Ollama, LM Studio, a file",
+                "private and offline",
+                group(3),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        .take(columns as usize)
+        {
+            tile(
+                frame,
+                app,
+                slot(n as u16),
+                (glyph, ACCENT2()),
+                title,
+                [(what, TEXT()), (how, MUTED())],
+                hit,
+            );
+        }
+    } else {
+        // The chosen source first, then the rest by name.
+        let mut names: Vec<String> = app.config.profiles.keys().cloned().collect();
+        names.sort_by_key(|n| (*n != app.config.default_profile, n.clone()));
+        let shown = names.len().min(columns as usize - 1);
+        for (n, name) in names.iter().take(shown).enumerate() {
+            let profile = &app.config.profiles[name];
+            let chosen = *name == app.config.default_profile;
+            let model = if profile.model == "default" {
+                "its default model".to_owned()
+            } else {
+                profile.model.clone()
+            };
+            let kind = crate::tui::sources::kind(profile);
+            tile(
+                frame,
+                app,
+                slot(n as u16),
+                if chosen {
+                    ("◉", GOOD())
+                } else {
+                    ("●", ACCENT())
+                },
+                name,
+                [(&model, TEXT()), (kind, MUTED())],
+                Hit::Manage("source-start".into(), json!({"name":name})),
+            );
+        }
+        let extra = names.len() - shown;
+        let more = if extra > 0 {
+            format!("{extra} more, or add one")
+        } else {
+            "a plan, a key or local".into()
+        };
+        tile(
+            frame,
+            app,
+            slot(shown as u16),
+            ("+", ACCENT2()),
+            "Switchboard",
+            [("every source you can use", TEXT()), (&more, MUTED())],
+            Hit::Nav(Page::Connections),
+        );
+    }
+
+    let engine = app.engine_ready();
+    let labels = [
+        if app.config.profiles.is_empty() {
+            "Connect your first model"
+        } else {
+            "Start a new conversation"
+        },
+        "Try a practice project",
+        "Choose a project folder",
+        "Prepare project checks",
+        "Open the Switchboard",
+        "Start with a guided task",
+        if engine {
+            "Agent engine is installed"
+        } else {
+            "Install the agent engine"
+        },
+        "Keep a project brief",
+    ];
+    frame.render_widget(block(" Start here ", !app.nav_focus), rows[3]);
+    let grid = inset(rows[3], 1, 1);
+    let half = grid.width / 2;
+    let th = theme::cur();
+    for (i, label) in labels.iter().enumerate() {
+        let rect = Rect::new(
+            grid.x + (i as u16 / 4) * half,
+            grid.y + i as u16 % 4,
+            half,
+            1,
+        );
+        let on = i == app.home_selected && !app.nav_focus;
+        frame.render_widget(
+            Paragraph::new(format!(
+                " {} {}",
+                if on { th.pointer } else { ' ' },
+                fit(label, half.saturating_sub(4) as usize)
+            ))
+            .style(if on {
+                Style::default()
+                    .bg(SELECT())
+                    .fg(ACCENT())
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                style(TEXT())
+            }),
+            rect,
+        );
+        app.hits.push((rect, Hit::Home(i)));
+    }
+    if show_recent {
+        frame.render_widget(block(" Pick up where you left off ", false), rows[4]);
+        let inner = inset(rows[4], 1, 1);
+        for (y, (id, title, model)) in recent.into_iter().enumerate() {
+            let rect = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
+            let room = inner.width as usize;
+            let model = fit(&model, room / 4);
+            let title = fit(&title, room.saturating_sub(model.width() + 5));
+            let gap = room.saturating_sub(title.width() + model.width() + 4);
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(" ↩ ", style(ACCENT())),
+                    Span::styled(title, style(TEXT())),
+                    Span::raw(" ".repeat(gap)),
+                    Span::styled(model, style(MUTED())),
+                ])),
+                rect,
+            );
+            app.hits
+                .push((rect, Hit::Manage("home-resume".into(), json!({"id":id}))));
+        }
+    }
+    // One status line, only as loud as it needs to be.
+    let agent = app
+        .current_profile()
+        .is_some_and(|(_, p)| p.provider == crate::config::Provider::Agent);
+    let (text, color) = if app.project_missing {
+        (
+            format!(
+                "Project folder missing: {} · choose a folder above",
+                app.preferences.project.display()
+            ),
+            BAD(),
+        )
+    } else if !engine && !agent {
+        (
+            "API keys and local models need the agent engine; install it above. Subscriptions do not.".into(),
+            WARN(),
+        )
+    } else if !agent && !app.isolation_status().1 {
+        (app.isolation_status().0.to_owned(), WARN())
+    } else {
+        (
+            "Your assistant can be wrong. Tool results show what actually happened.".into(),
+            MUTED(),
+        )
+    };
+    paragraph(frame, rows[5], line(text, color));
+}
+
 pub(super) fn sources(frame: &mut Frame, app: &mut App, area: Rect) {
     let rows = Layout::vertical([
         Constraint::Length(1),

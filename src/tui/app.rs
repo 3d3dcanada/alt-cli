@@ -647,7 +647,7 @@ impl App {
     pub fn settings_tab_indexes(tab: usize) -> &'static [usize] {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
-            &[0, 19, 21, 20, 10, 11, 16],
+            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26],
             &[8, 17, 12],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
@@ -805,6 +805,21 @@ impl App {
                 "Full, Reduced (fades only) or Off. ALT_MOTION overrides; the Linux console is always Off."
                     .into(),
             ),
+            (
+                format!(
+                    "Source: {}",
+                    self.current_profile().map_or("none yet", |(name, _)| name)
+                ),
+                "Switch between your subscriptions, API keys and local models.".into(),
+            ),
+            (
+                "Add a source".into(),
+                "The Switchboard: every subscription, API and local app Alt can use.".into(),
+            ),
+            (
+                "Ask a council".into(),
+                "One question to several sources, answers side by side.".into(),
+            ),
         ]
     }
 
@@ -828,14 +843,53 @@ impl App {
                 MenuAction::New,
             ),
             (
+                "Switch source…".into(),
+                "Move this conversation to another subscription, API or model".into(),
+                MenuAction::Manager {
+                    action: "source-switch".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Use a subscription…".into(),
+                "Claude, ChatGPT, Antigravity, Copilot and more; sign in with the vendor".into(),
+                MenuAction::Manager {
+                    action: "source-group".into(),
+                    state: serde_json::json!({"group":1}),
+                },
+            ),
+            (
+                "Use an API key…".into(),
+                "NVIDIA, Claude, OpenAI, OpenRouter and more; paste a key once".into(),
+                MenuAction::Manager {
+                    action: "source-group".into(),
+                    state: serde_json::json!({"group":2}),
+                },
+            ),
+            (
+                "Add an agent by command…".into(),
+                "Any program that speaks the Agent Client Protocol".into(),
+                MenuAction::Manager {
+                    action: "source-add-command".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Update the agent list".into(),
+                "Fetch the current public registry".into(),
+                MenuAction::Manager {
+                    action: "source-update-list".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
                 "Connect a model…".into(),
                 "Guided setup for Ollama, LM Studio, servers or files".into(),
                 MenuAction::Connect,
             ),
             (
                 "Connect a hosted API…".into(),
-                "NVIDIA NIM, OpenRouter, Groq, Together, DeepSeek, Mistral, Gemini, Cerebras"
-                    .into(),
+                "NVIDIA, Claude, OpenAI, OpenRouter, Groq, Gemini and more".into(),
                 MenuAction::Preset(5),
             ),
             (
@@ -1468,10 +1522,9 @@ impl App {
             "A task is already running. Stop it or wait before sending another message"
         );
         if self.current_profile().is_none() && self.session.is_none() {
-            self.connection_wizard();
-            self.notify(
-                "Your message is kept. Choose a model connection, then send it when ready.",
-            );
+            self.source_group(1);
+            self.set_page(Page::Connections);
+            self.notify("Your message is kept. Choose where it should go, then send it.");
             return Ok(());
         }
         if !self.connected {
@@ -2155,28 +2208,7 @@ impl App {
                     selected: 0,
                 });
             }
-            MenuAction::ProviderPreset(index) => {
-                let preset = crate::presets::PRESETS
-                    .get(index)
-                    .context("That preset is no longer listed")?;
-                self.dialog = Some(Dialog::Connection(ConnectionForm {
-                    fields: [
-                        Editor::new(preset.name),
-                        Editor::new(preset.endpoint),
-                        Editor::new(preset.key_env.unwrap_or("")),
-                    ],
-                    provider: preset.provider,
-                    focus: 1,
-                    original: None,
-                    dialect: preset.dialect,
-                    preset: Some(index),
-                }));
-                if let Some(key) = preset.key_env.filter(|k| std::env::var_os(k).is_none()) {
-                    self.error(format!(
-                        "{key} is not set in Alt's environment. Quit, export it in your shell, then start Alt again; Alt never saves the key itself."
-                    ));
-                }
-            }
+            MenuAction::ProviderPreset(index) => self.preset_open(index)?,
             MenuAction::Preset(index) => {
                 let (name, endpoint, provider) = match index {
                     0 => ("Ollama", "http://127.0.0.1:11434", Provider::Ollama),
@@ -3747,7 +3779,7 @@ mod recovery_tests {
     }
 
     #[test]
-    fn hosted_presets_fill_the_form_and_the_picker_filters_long_catalogs() {
+    fn hosted_presets_ask_for_a_key_and_the_picker_filters_long_catalogs() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let data = tempfile::tempdir().unwrap();
         let mut app = App::load(data.path().into(), "goose".into(), None).unwrap();
@@ -3756,14 +3788,19 @@ mod recovery_tests {
             .position(|p| p.id == "nvidia")
             .unwrap();
         app.menu_action(MenuAction::ProviderPreset(nvidia)).unwrap();
-        let form = match app.recovery_dialog.as_deref().or(app.dialog.as_ref()) {
-            Some(Dialog::Connection(form)) => form.clone(),
-            other => panic!("connection form expected, got {other:?}"),
+        // Without a key the next step is pasting one; nothing is saved yet.
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Input { title, .. }) if title == "NVIDIA NIM: paste your API key"),
+            "{:?}",
+            app.dialog
+        );
+        assert!(app.config.profiles.is_empty());
+        let preset = &crate::presets::PRESETS[nvidia];
+        let draft = ConnectionDraft {
+            name: preset.name.into(),
+            profile: preset.profile(&app.preferences),
+            original: None,
         };
-        assert_eq!(form.fields[1].text, "https://integrate.api.nvidia.com/v1");
-        assert_eq!(form.fields[2].text, "NVIDIA_API_KEY");
-        assert_eq!(form.dialect, crate::inference::Dialect::ChatTemplate);
-        let draft = app.draft(&form).unwrap();
         let models = ["z-ai/glm-5.3", "moonshotai/kimi-k3", "z-ai/glm-4.6"]
             .into_iter()
             .map(|id| models::ServerModel {

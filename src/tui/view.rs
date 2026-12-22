@@ -302,7 +302,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         }
     };
     match app.page {
-        Page::Home => home(frame, app, content),
+        Page::Home => board::home(frame, app, content),
         Page::Chat => chat(frame, app, content),
         Page::Models => models(frame, app, content),
         Page::Connections => board::sources(frame, app, content),
@@ -956,7 +956,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             Page::Jobs => "Enter Attach  Ctrl+] Detach  N Start  S Stop  R Restart  L Logs",
             Page::Context => "P Pin requirement  U Unpin  R Refresh  PgUp/PgDn Scroll",
             Page::Home => {
-                "↑↓ Choose   Enter Open   Tab Navigation   Ctrl+P Quick actions   Ctrl+Q Quit"
+                "Just type to start   ↑↓ Choose   Enter Open   Ctrl+O Switch source   Ctrl+P Actions"
             }
             Page::Chat => {
                 "Enter Send   Alt+Enter / Ctrl+J New line   Esc Stop   Ctrl+T Activity   Ctrl+B Brief"
@@ -1008,357 +1008,6 @@ fn shimmer(buf: &mut ratatui::buffer::Buffer, area: Rect, now: f64) {
             );
         }
     }
-}
-
-/// Status cards plus a two-column grid of action cards (H01, harvested from the
-/// final-pass branch and drawn through the active theme). Indexes match the
-/// Start-here list, so keyboard, mouse and actions are unchanged.
-fn dashboard(frame: &mut Frame, app: &mut App, area: Rect, labels: &[(&str, &str)]) {
-    let rows = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Length(4 * labels.len().div_ceil(2) as u16),
-        Constraint::Min(0),
-    ])
-    .split(area);
-    let cards = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(rows[0]);
-    let (model, model_detail) = app
-        .current_profile()
-        .map(|(_, p)| {
-            (
-                p.model.clone(),
-                format!(
-                    "{}K context · thinking {}",
-                    p.context_tokens / 1024,
-                    match p.effective_inference().effective_thinking() {
-                        crate::inference::Thinking::Default => "default".to_string(),
-                        other => other.label().to_lowercase(),
-                    }
-                ),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                "Choose your first model".into(),
-                "Connect → local or hosted".into(),
-            )
-        });
-    let project = app
-        .preferences
-        .project
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| app.preferences.project.display().to_string());
-    let project_detail = if app.project_missing {
-        "Folder missing; choose another".to_string()
-    } else {
-        format!("{} check(s) configured", app.task_view.checks.len())
-    };
-    let tools = if app.engine_ready() {
-        "Agent engine ready"
-    } else {
-        "Agent engine missing"
-    };
-    let theme = theme::cur();
-    let statuses = [
-        (
-            " ◈ MODEL ",
-            model,
-            model_detail,
-            if app.config.profiles.is_empty() {
-                WARN()
-            } else {
-                GOOD()
-            },
-        ),
-        (
-            " ▣ PROJECT ",
-            project,
-            project_detail,
-            if app.project_missing { BAD() } else { TEXT() },
-        ),
-        (
-            " ◇ TOOLS ",
-            tools.to_string(),
-            app.isolation_status().0.to_string(),
-            if app.engine_ready() && app.isolation_status().1 {
-                GOOD()
-            } else {
-                WARN()
-            },
-        ),
-    ];
-    for (i, (title, value, detail, color)) in statuses.into_iter().enumerate() {
-        frame.render_widget(
-            Paragraph::new(vec![line(value, color), line(detail, MUTED())])
-                .block(block(title, false)),
-            cards[i],
-        );
-    }
-    let grid = rows[1];
-    let columns = Layout::horizontal([Constraint::Ratio(1, 2); 2]).split(grid);
-    let icons = ['◈', '◇', '▣', '✓', '⇄', '✦', '⚙', '≡'];
-    for (i, (title, hint)) in labels.iter().enumerate() {
-        let column = columns[i % 2];
-        let y = grid.y + (i / 2) as u16 * 4;
-        if y + 4 > grid.bottom() {
-            break;
-        }
-        let rect = Rect::new(column.x, y, column.width, 4);
-        let selected = i == app.home_selected && !app.nav_focus;
-        let card = block(
-            format!(
-                " {} {} ",
-                icons.get(i).copied().unwrap_or(theme.pointer),
-                title
-            ),
-            selected,
-        );
-        let card = if selected {
-            card.style(Style::default().bg(SELECT()).fg(TEXT()))
-        } else {
-            card
-        };
-        frame.render_widget(
-            Paragraph::new(line(*hint, if selected { TEXT() } else { MUTED() }))
-                .wrap(Wrap { trim: true })
-                .block(card),
-            rect,
-        );
-        app.hits.push((rect, Hit::Home(i)));
-    }
-    if rows[2].height >= 6 {
-        let cols = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(rows[2]);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line("1  Describe the result you want.", TEXT()),
-                line("2  Review commands and file changes.", TEXT()),
-                line("3  Check the results together.", TEXT()),
-                line(
-                    "Esc stops a task · conversations are saved as you work",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" How it works ", false)),
-            cols[0],
-        );
-        let context = app
-            .current_profile()
-            .map(|(_, p)| p.context_tokens)
-            .unwrap_or(app.preferences.context_tokens);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line(
-                    format!("Context budget: {}K tokens", context / 1024),
-                    ACCENT(),
-                ),
-                line(
-                    "Ctrl+P → Probe this model suggests thinking and output settings.",
-                    TEXT(),
-                ),
-                line(
-                    "Hosted APIs: Connect → a hosted API or another server preset.",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" Models and settings ", false)),
-            cols[1],
-        );
-    }
-}
-
-fn home(frame: &mut Frame, app: &mut App, area: Rect) {
-    let parts = Layout::vertical([
-        Constraint::Length(5),
-        Constraint::Min(8),
-        Constraint::Length(2),
-    ])
-    .split(area);
-    let connection = app
-        .current_profile()
-        .map(|(name, p)| format!("Model: {} · {}", name, p.model))
-        .unwrap_or_else(|| "1  Choose a model connection to get started".into());
-    paragraph(
-        frame,
-        parts[0],
-        vec![
-            Line::styled(
-                "Make something. Understand it. Make it work.",
-                style(TEXT()).add_modifier(Modifier::BOLD),
-            ),
-            line(
-                "Describe your goal in ordinary language. Alt helps with the steps.",
-                MUTED(),
-            ),
-            line(connection, ACCENT()),
-            line(
-                if app.project_missing {
-                    format!(
-                        "Project folder missing: {} · pick a folder from Start here",
-                        app.preferences.project.display()
-                    )
-                } else {
-                    format!("Project: {}", app.preferences.project.display())
-                },
-                if app.project_missing { BAD() } else { TEXT() },
-            ),
-            line(
-                if app.engine_ready() {
-                    format!("Agent engine ready · {}", app.isolation_status().0)
-                } else {
-                    "Agent engine missing · install it below, or run `alt install engine`".into()
-                },
-                if app.engine_ready() && app.isolation_status().1 {
-                    GOOD()
-                } else {
-                    WARN()
-                },
-            ),
-        ],
-    );
-    let labels = [
-        (
-            if app.config.profiles.is_empty() {
-                "Connect your first model"
-            } else {
-                "Start a new conversation"
-            },
-            "Tell the assistant what you want to accomplish.",
-        ),
-        (
-            "Try a practice project",
-            "Learn repair, real checks and undo in a fresh example folder.",
-        ),
-        (
-            "Choose a project folder",
-            "Pick the files Alt should work with.",
-        ),
-        (
-            "Prepare project checks",
-            "Choose how to test changes before asking your model to work.",
-        ),
-        (
-            "Choose a connection",
-            "Use Ollama, LM Studio, a model file, or another API.",
-        ),
-        (
-            "Start with a guided task",
-            "Understand, build, troubleshoot, check, or review.",
-        ),
-        (
-            if app.engine_ready() {
-                "Agent engine is installed"
-            } else {
-                "Install the agent engine"
-            },
-            if app.engine_ready() && !app.isolation_status().1 {
-                "Guided checks cannot run here. Enter shows why and the fix."
-            } else {
-                "A separate local component that gives your model tools."
-            },
-        ),
-        (
-            "Keep a project brief",
-            "Save goals, decisions, and next steps for future messages.",
-        ),
-    ];
-    // H01: graphical dashboard on roomy terminals; the list stays at 80×24.
-    if parts[1].width >= 96 && parts[1].height >= 26 {
-        dashboard(frame, app, parts[1], &labels);
-        paragraph(
-            frame,
-            parts[2],
-            line(
-                "Tip: your assistant can be wrong. Tool results show what actually happened.",
-                MUTED(),
-            ),
-        );
-        return;
-    }
-    let (choices, guidance) = if parts[1].height >= 22 {
-        let areas = Layout::vertical([Constraint::Length(18), Constraint::Min(4)]).split(parts[1]);
-        (areas[0], Some(areas[1]))
-    } else {
-        (parts[1], None)
-    };
-    let rows = labels
-        .iter()
-        .map(|(title, hint)| ListItem::new(vec![line(*title, TEXT()), line(*hint, MUTED())]))
-        .collect::<Vec<_>>();
-    let mut state = ListState::default().with_selected(Some(app.home_selected));
-    frame.render_stateful_widget(
-        List::new(rows)
-            .highlight_style(Style::default().bg(SELECT()))
-            .highlight_symbol("› ")
-            .block(block(" Start here ", !app.nav_focus)),
-        choices,
-        &mut state,
-    );
-    let list = inset(choices, 1, 1);
-    let offset = state.offset();
-    for i in offset..labels.len() {
-        let y = list.y + (i - offset) as u16 * 2;
-        if y >= list.bottom() {
-            break;
-        }
-        app.hits.push((
-            Rect::new(list.x, y, list.width, 2.min(list.bottom() - y)),
-            Hit::Home(i),
-        ));
-    }
-    if let Some(guidance) = guidance {
-        let cols = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(guidance);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line("1  Describe the result you want.", TEXT()),
-                line("2  Review commands and file changes.", TEXT()),
-                line("3  Check the results together.", TEXT()),
-                line("", TEXT()),
-                line(
-                    "You can stop a task with Esc. Conversations are saved as you work.",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" How it works ", false)),
-            cols[0],
-        );
-        let context = app
-            .current_profile()
-            .map(|(_, p)| p.context_tokens)
-            .unwrap_or(app.preferences.context_tokens);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line(
-                    format!("Context budget: {}K tokens", context / 1024),
-                    ACCENT(),
-                ),
-                line(
-                    "Start with a small 3B–4B quantized model. More context needs more memory.",
-                    TEXT(),
-                ),
-                line("", TEXT()),
-                line(
-                    "An existing model server can use your GPU. Alt's built-in runtime uses CPU.",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" For smaller computers ", false)),
-            cols[1],
-        );
-    }
-    paragraph(
-        frame,
-        parts[2],
-        line(
-            "Tip: your assistant can be wrong. Tool results show what actually happened.",
-            MUTED(),
-        ),
-    );
 }
 
 fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1820,9 +1469,9 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
             TEXT(),
         ),
         line("", TEXT()),
-        line("1. CONNECT A MODEL", ACCENT()),
+        line("1. CHOOSE A SOURCE", ACCENT()),
         line(
-            "A connection points to the application running your model. Use Ollama, LM Studio, another compatible server, or a local GGUF model file. The guided setup checks the address and lists models.",
+            "Sources (Alt+4) lists everything Alt can use. A subscription such as Claude, ChatGPT or Antigravity runs through that company's own agent, and you sign in with them; Alt never sees your password. An API key is pasted once and kept in a private file. Ollama, LM Studio and model files run on your computer. Click any part of the line at the top to change source, model, effort or mode. Ctrl+O switches source and keeps the conversation.",
             TEXT(),
         ),
         line("", TEXT()),
@@ -1840,7 +1489,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("FIND YOUR WAY", ACCENT()),
         line(
-            "Click a page or press Alt+1…8. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
+            "Click anything, or press Alt+1…9 and Alt+0 for pages. On Home, just type. In a message, / lists commands and @ picks a file. Click a code block to copy it. Council asks several sources the same question. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
             TEXT(),
         ),
         line("", TEXT()),
@@ -3219,6 +2868,9 @@ mod tests {
         assert!(text.contains("Choose a project folder"));
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
+        assert_eq!((app.page, app.dialog.is_none()), (Page::Connections, true));
+        assert!(render(&mut app, 120, 36).contains("Claude Pro, Max"));
+        app.connection_wizard();
         assert!(matches!(app.dialog, Some(Dialog::Menu { .. })));
         app.menu_action(MenuAction::Preset(1)).unwrap();
         if let Some(Dialog::Connection(form)) = &mut app.dialog {
@@ -3248,24 +2900,70 @@ mod tests {
         assert_eq!(app.tools.last().unwrap().status, "failed");
         assert!(app.tools.last().unwrap().content.contains("Exit code: 7"));
     }
-    #[test]
-    fn home_is_a_card_dashboard_when_wide_and_a_list_at_80x24() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::load(dir.path().to_path_buf(), "goose".into(), None).unwrap();
-        let wide = render(&mut app, 120, 40);
-        assert!(wide.contains("◈ MODEL") && wide.contains("▣ PROJECT") && wide.contains("◇ TOOLS"));
-        assert!(wide.contains("Try a practice project"));
-        assert!(!wide.contains("Start here"));
-        // Every action card is a mouse target with the list's indexes.
-        let cards = app
-            .hits
-            .iter()
-            .filter(|(_, hit)| matches!(hit, Hit::Home(_)))
-            .count();
-        assert_eq!(cards, 8);
-        let narrow = render(&mut app, 80, 24);
-        assert!(narrow.contains("Start here"));
-        assert!(!narrow.contains("◈ MODEL"));
+    #[tokio::test]
+    async fn sources_and_council_are_reachable_from_palette_and_settings() {
+        let (_dir, mut app) = setup();
+        let find = |app: &App, name: &str| {
+            app.palette_items()
+                .into_iter()
+                .find(|(label, _, _)| label == name)
+                .unwrap_or_else(|| panic!("{name} missing from the palette"))
+                .2
+        };
+        for (entry, group) in [("Use a subscription…", 1), ("Use an API key…", 2)] {
+            let action = find(&app, entry);
+            app.menu_action(action).unwrap();
+            assert_eq!((app.page, app.source_group), (Page::Connections, group));
+        }
+        let action = find(&app, "Add an agent by command…");
+        app.menu_action(action).unwrap();
+        assert!(app.dialog.is_some());
+        app.dialog = None;
+        // Nothing to switch between yet: it opens the way to add a source.
+        app.set_page(Page::Home);
+        let action = find(&app, "Switch source…");
+        app.menu_action(action).unwrap();
+        assert_eq!((app.page, app.source_group), (Page::Connections, 1));
+        app.dialog = None;
+        app.set_page(Page::Settings);
+        app.settings_tab = 1;
+        assert!(render(&mut app, 120, 40).contains("Ask a council"));
+        app.setting_action(26).unwrap();
+        assert_eq!(app.page, Page::Council);
+        app.setting_action(25).unwrap();
+        assert_eq!(app.page, Page::Connections);
+    }
+
+    #[tokio::test]
+    async fn home_shows_every_action_and_typing_starts_a_message() {
+        let (_dir, mut app) = setup();
+        for (width, height) in [(80, 24), (140, 44)] {
+            let text = render(&mut app, width, height);
+            for label in [
+                "Connect your first model",
+                "Try a practice project",
+                "Keep a project brief",
+                "I pay for a plan",
+                "I have an API key",
+                "Run it here",
+            ] {
+                assert!(text.contains(label), "{width}x{height}: {label}\n{text}");
+            }
+            let targets = app
+                .hits
+                .iter()
+                .filter(|(_, h)| matches!(h, Hit::Home(_)))
+                .count();
+            assert_eq!(targets, 8);
+        }
+        app.key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!((app.page, app.composer.text.as_str()), (Page::Chat, "H"));
+        app.set_page(Page::Home);
+        app.home_selected = 1;
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(app.home_selected, 5);
     }
     #[test]
     fn corrupt_settings_are_preserved_and_setup_still_opens() {

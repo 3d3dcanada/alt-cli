@@ -115,6 +115,7 @@ pub async fn probe(
     force_tool: bool,
     cancel: crate::models::Cancel,
 ) -> Result<Value> {
+    profile.measurable()?;
     ensure!(
         profile.uncensored,
         "Live probes require explicit uncensored/abliterated selection"

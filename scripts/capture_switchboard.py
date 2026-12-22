@@ -120,6 +120,13 @@ class Desk:
 
 def run(columns, lines, out):
     size = f"{columns}x{lines}"
+    with tempfile.TemporaryDirectory(prefix="alt-first-") as root:
+        desk = Desk(root, columns, lines, names=())
+        try:
+            desk.wait("I pay for a plan")
+            desk.shot(out / f"first-run-{size}")
+        finally:
+            desk.close()
     with tempfile.TemporaryDirectory(prefix="alt-board-") as root:
         desk = Desk(root, columns, lines)
         try:
@@ -170,6 +177,9 @@ def run(columns, lines, out):
             desk.send("\r")
             desk.wait("merge them")
             desk.shot(out / f"council-{size}")
+            desk.send("\x1b1")
+            desk.wait("Pick up where" if lines >= 30 else "Start here")
+            desk.shot(out / f"home-{size}")
         finally:
             desk.close()
     print(f"PASS captured {size}")

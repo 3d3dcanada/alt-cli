@@ -30,6 +30,22 @@ reports detected resources and guidance; `build-info` prints embedded provenance
 without opening saved state. An external server's native context must be set in
 that application; changing Alt's budget does not configure the server.
 
+## Subscriptions and keys
+
+```bash
+alt agents                                  # what is available, and how it would run
+alt agents install antigravity-acp          # only builds with a published checksum
+alt agents use claude-acp                   # save it as a source
+alt agents add my-agent 'my-agent --acp'    # any Agent Client Protocol program
+alt agents refresh                          # fetch the public registry again
+alt keys                                    # saved names, never values
+alt keys set NVIDIA_API_KEY < key.txt       # or type it at the hidden prompt
+alt keys remove NVIDIA_API_KEY
+```
+
+`alt run` works with an agent source once you have signed in to it. See
+[Sources](SOURCES.md).
+
 ## Get models and runtime components
 
 ```bash

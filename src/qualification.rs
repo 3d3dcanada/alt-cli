@@ -108,6 +108,7 @@ pub async fn run(
     repeats: usize,
     cancel: Cancel,
 ) -> Result<Value> {
+    profile.measurable()?;
     ensure!(
         profile.uncensored,
         "Select an explicit uncensored/abliterated model; qualification never substitutes one"

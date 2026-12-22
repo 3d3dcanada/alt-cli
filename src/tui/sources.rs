@@ -391,7 +391,7 @@ impl App {
         Ok(())
     }
 
-    fn preset_open(&mut self, index: usize) -> Result<()> {
+    pub(super) fn preset_open(&mut self, index: usize) -> Result<()> {
         let preset = PRESETS.get(index).context("That source is gone")?;
         // An address only the user knows needs the form first.
         if !preset.hosted || matches!(preset.id, "azure" | "bedrock") {

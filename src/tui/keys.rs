@@ -165,6 +165,13 @@ impl App {
                 KeyCode::Down => self.home_selected = (self.home_selected + 1) % 8,
                 KeyCode::Up => self.home_selected = (self.home_selected + 7) % 8,
                 KeyCode::Enter => self.home_action(self.home_selected)?,
+                // The grid is two columns of four, read downwards.
+                KeyCode::Left | KeyCode::Right => self.home_selected = (self.home_selected + 4) % 8,
+                // Typing on Home is the start of a message.
+                KeyCode::Char(_) if !ctrl && !alt => {
+                    self.set_page(Page::Chat);
+                    return self.key(key);
+                }
                 _ => {}
             },
             Page::Chat => match key.code {
@@ -400,18 +407,14 @@ impl App {
         match index {
             0 => {
                 if self.config.profiles.is_empty() {
-                    self.connection_wizard();
+                    self.source_group(1);
+                    self.set_page(Page::Connections);
                 } else {
                     self.new_conversation()?;
                 }
             }
             2 => self.open_browser(BrowserKind::Project, self.preferences.project.clone())?,
-            4 => {
-                self.set_page(Page::Connections);
-                if self.config.profiles.is_empty() {
-                    self.connection_wizard();
-                }
-            }
+            4 => self.set_page(Page::Connections),
             5 => self.action("templates")?,
             6 => {
                 if self.engine_ready() {
@@ -774,6 +777,16 @@ impl App {
             20 => return self.manager_action("params-menu", serde_json::json!({})),
             21 => return self.manager_action("probe-run", serde_json::json!({})),
             22 => return self.manager_action("cuda-runtime", serde_json::json!({})),
+            24 => return self.source_switcher(),
+            25 => {
+                self.source_group(1);
+                self.set_page(Page::Connections);
+                return Ok(());
+            }
+            26 => {
+                self.set_page(Page::Council);
+                return Ok(());
+            }
             23 => return self.manager_action("motion", serde_json::json!({})),
             12 => return self.manager_action("manage-tools", serde_json::json!({})),
             13 => return self.manager_action("manage-storage", serde_json::json!({})),
@@ -1096,6 +1109,10 @@ impl App {
             Some(Dialog::Palette { query, .. }) => query.insert(text, false),
             None if self.page == Page::Chat => self.composer.insert(text, true),
             Some(Dialog::PickModel { query, .. }) => query.insert(text, false),
+            None if self.page == Page::Home => {
+                self.set_page(Page::Chat);
+                self.composer.insert(text, true)
+            }
             None if self.page == Page::Council => self.council_editor.insert(text, false),
             None if self.page == Page::Connections && self.source_search => {
                 self.source_query.insert(text, false)

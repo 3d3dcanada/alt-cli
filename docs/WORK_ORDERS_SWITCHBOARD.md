@@ -1,0 +1,37 @@
+# Switchboard work orders
+
+Owner direction (2026-12-22): build Alt out far beyond what it is, with a unique clickable
+interface that works with any subscription and any API. Built on
+`pc/0.9-2026-11-19` (`ddd49ee`), the newest pushed version. Fixtures only: no keys, no GPU.
+
+| Order | Deliverable | Result |
+|---|---|---|
+| S01 | Subscriptions through vendors' own agents | `src/agents.rs`; 45 registry agents plus any command; checksum-verified installs; sign-in hand-over; plan-billing guard |
+| S02 | Any API | `src/keys.rs`, `src/anthropic.rs`, 35 presets |
+| S03 | Switchboard, route line, live switching and handoff | `src/tui/sources.rs`, `src/tui/board.rs` |
+| S04 | Conversation | `src/tui/markdown.rs`; copy, resend, fold, `/`, `@`, pointer scrolling; new Home |
+| S05 | Council | `src/tui/council.rs` |
+| S06 | Docs, screenshots, gates | this file, [Sources](SOURCES.md), [screens](screenshots/switchboard/) |
+
+## How it was checked
+
+- `scripts/smoke_switchboard.py` drives the real program at 120×40 and 80×24, by mouse and
+  keyboard, against `tests/fixtures/acp_agent.py`: sign-in, copying, model switch,
+  reject/allow, handoff, commands, key privacy, council.
+- `tests/agents.rs` covers the protocol; `tests/anthropic.rs` checks the Messages API
+  exchange against a scripted server.
+- Real agent programs were started without an account: Claude, Codex, Gemini CLI, Copilot
+  and Antigravity answered the handshake. Preset addresses were checked to exist.
+
+## Not checked
+
+- A signed-in subscription and a real API key, end to end.
+- Agents other than those five.
+- Anything on the GTX 1070 reference machine.
+
+## Decisions
+
+- No new dependency. The Anthropic adapter is plain HTTP in the existing relay, because the
+  relay keeps the provider's exact bytes as evidence.
+- Alt does not install an agent whose publisher gives no checksum.
+- `pc/0.9-f2-wip` is marked "paused, not gated" by its author and is not included.

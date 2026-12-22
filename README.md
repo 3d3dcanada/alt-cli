@@ -3,13 +3,17 @@
 [![Verify Alt](https://github.com/3d3dcanada/alt-cli/actions/workflows/verify.yml/badge.svg?branch=main)](https://github.com/3d3dcanada/alt-cli/actions/workflows/verify.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 
-**A coding agent in your terminal for the model you choose: local, uncensored or hosted.**
+**One desk in your terminal for every model you can use: your subscriptions, your API keys, your own computer.**
 
 Alt runs a full coding workspace (files, real terminal, checks, undo) around any
-model you bring: a GGUF file, Ollama, LM Studio, llama.cpp, vLLM, or a hosted API
-such as NVIDIA NIM or OpenRouter. Uncensored, abliterated and standard checkpoints
+model you bring: a Claude, ChatGPT, Antigravity or Copilot plan through that
+company's own agent; an API such as NVIDIA NIM, Claude or OpenRouter; or a GGUF
+file, Ollama, LM Studio, llama.cpp or vLLM. Click to switch between them in the
+middle of a conversation, or ask several at once. Uncensored, abliterated and standard checkpoints
 are all first-class. Alt never swaps your model behind your back, and it shows
 what actually changed instead of trusting the model's word.
+
+![The Switchboard: subscriptions, API keys and local models as clickable tiles](docs/screenshots/switchboard/subscriptions-120x40.png)
 
 ![Alt's actual 80×24 TUI after a MiMo 9B Q4 model repair and independent checks](docs/screenshots/v6/native-model-repair-80x24.png)
 
@@ -31,9 +35,23 @@ Alt opens on Home without any configuration. When Home offers **Install agent
 engine**, accept it (a pinned, checksummed Goose build). Building Alt downloads no
 model weights.
 
-## 2. Connect a model
+## 2. Choose a source
 
-Choose **Connect a model** on Home (or press **Ctrl+P** and type *connect*):
+Home offers three ways in, and **Sources** (Alt+4) lists everything:
+
+- **I pay for a plan.** Alt starts the company's own agent and you sign in with
+  them. 45 agents are listed, and any other command that speaks the Agent Client
+  Protocol can be added. Alt never sees your password or token.
+- **I have an API key.** Pick one of 28 services and paste the key once. It is
+  kept in a private file, or export the variable the preset names instead.
+- **Run it here.** Ollama, LM Studio, another local server, or a model file.
+
+The line at the top of every page shows project ━ source ━ model ━ effort ━ mode.
+Click any part to change it. **Ctrl+O** switches source and carries the
+conversation over. **Council** asks up to four sources the same question.
+See [Sources](docs/SOURCES.md) for what each kind can and cannot do.
+
+For a local or custom server you can also press **Ctrl+P** and type *connect*:
 
 | You have | Pick | Address it fills |
 |---|---|---|
@@ -43,8 +61,7 @@ Choose **Connect a model** on Home (or press **Ctrl+P** and type *connect*):
 | A hosted API | *A hosted API or another server preset* → NVIDIA NIM, OpenRouter, Groq, Together, DeepSeek, Mistral, Gemini, Cerebras | the provider's endpoint and key variable |
 | A `.gguf` file | *A GGUF file on this computer* | Alt runs it with its own CPU runtime |
 
-Keys stay in your environment: export the variable the preset names (for
-example `NVIDIA_API_KEY`) before starting Alt; Alt saves only the variable name.
+An exported key (for example `NVIDIA_API_KEY`) is always used before a saved one.
 Pick the model from the server's list (type to search long hosted catalogs).
 
 Headless, the same in one line:
@@ -83,6 +100,8 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 
 | Area | Included |
 |---|---|
+| Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council |
+| Conversation | Markdown with highlighted code; click to copy, resend or open; `/` commands and `@` files |
 | Models | Hugging Face search, verified/resumable downloads, multipart GGUF, imported files and server model selection |
 | Coding workspace | Browse/search/edit files, inspect diffs, checkpoint Alt edits, undo and resume conversations |
 | Terminal | Real PTY sessions, interactive input, resize, attach/detach, persistent jobs, stop/restart and health checks |
@@ -137,7 +156,7 @@ If Bubblewrap is missing, install the `bubblewrap` package instead.
 | LM Studio | Usually `http://127.0.0.1:1234/v1` | Load a model and start its compatible server first |
 | llama.cpp / ORA / other compatible servers | The server's OpenAI-compatible `/v1` address | Tool behavior depends on the model and chat template |
 | Managed local inference | A compatible GGUF file or complete split set | The pinned download is CPU first; GPU runtime selection is explicit |
-| Hosted APIs | NVIDIA NIM, OpenRouter, Groq, Together, DeepSeek, Mistral, Gemini, Cerebras presets | Key from an environment variable; retries and an output guard for flaky providers |
+| Hosted APIs | 28 presets, including NVIDIA NIM, Claude, OpenAI, OpenRouter, Groq, Gemini | Pasted or exported key; retries and an output guard for flaky providers |
 
 The reference target is **Linux, 16 GB RAM and a GTX 1070 with 8 GB VRAM**. Physical
 GTX 1070 performance has not been measured. Your selected 7B/9B Q4 model is a
@@ -163,6 +182,7 @@ and [live evaluations](docs/LIVE_EVALUATION.md).
 |---|---|
 | Navigate | Alt+1…9; Alt+0 opens Jobs; Ctrl+P lists every page |
 | Help / quick actions | F1 / Ctrl+P |
+| Switch source | Ctrl+O, or click the line at the top |
 | Send / newline | Enter / Alt+Enter or Ctrl+J |
 | New conversation / project brief | Ctrl+N / Ctrl+B |
 | Stop work / quit | Esc / Ctrl+Q |
@@ -185,20 +205,21 @@ alt state backup /path/outside-alt-state/backup.tar.gz
 [`docs/CLI.md`](docs/CLI.md) covers setup, headless execution, jobs, verification
 and export. State defaults to `$XDG_DATA_HOME/alt-cli` or
 `~/.local/share/alt-cli`; use `--data-dir` or `ALT_DATA_DIR` to choose another folder.
-Keys are referenced by environment-variable name, not saved in model profiles.
+Model profiles hold only a key's name. Pasted keys are in `keys.toml` (readable only
+by your account), which backups and exports leave out.
 
 ## Documentation
 
 - [Small-model implementation plan](docs/SMALL_MODEL_IMPLEMENTATION_PLAN.md) · [Training handoff](training/README.md)
 - [Small-model usage](docs/SMALL_MODEL_USAGE.md) · [Delivered work orders and remaining gates](docs/SMALL_MODEL_DELIVERY.md)
 - [Installation and updates](docs/INSTALLATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Workspace guide](docs/WORKSPACE_GUIDE.md) · [Motion](docs/MOTION.md) · [CLI reference](docs/CLI.md)
+- [Sources: subscriptions, API keys, local](docs/SOURCES.md) · [Workspace guide](docs/WORKSPACE_GUIDE.md) · [Motion](docs/MOTION.md) · [CLI reference](docs/CLI.md)
 - [Verification contracts](docs/VERIFICATION_CONTRACTS.md) · [Runtime qualification](docs/QUALIFICATION.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 - [Implementation and evidence](docs/IMPLEMENTATION.md) · [0.7 work orders](docs/WORK_ORDERS_0.7.md) · [0.9 work orders](docs/WORK_ORDERS_0.9.md) · [PC test guide](docs/PC_TESTING.md)
 - [Research and project history](docs/research/README.md) · [Documentation index](docs/README.md)
 
-Current source validation includes **200 Rust tests**, strict Clippy, both adapter
+Current source validation includes **234 Rust tests**, strict Clippy, both adapter
 fixtures for both compact edit formats, and actual small-terminal permission,
 edit/check/undo and conversation-continuation journeys. Compact follow-ups retain
 the complete original request as context, with the latest user message taking

@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased — Switchboard (work orders in docs/WORK_ORDERS_SWITCHBOARD.md)
+
+- **Use a subscription.** Alt drives a vendor's own agent over the Agent Client
+  Protocol: Claude, Codex (ChatGPT), Antigravity, Gemini CLI, Copilot and 40 more
+  from the public registry, or any command. Sign-in belongs to the vendor.
+- **Use any API.** 35 presets (28 hosted, 7 local), a native Anthropic Messages
+  connection, and keys you paste once into a private file.
+- **Switchboard**, a page of clickable tiles for every source; a route line on every
+  page to change source, model, effort or mode; `Ctrl+O` moves a conversation to
+  another source with its transcript.
+- **Conversation**: markdown, highlighted code, click to copy or resend, folded
+  thinking and plans, `/` commands, `@` files, scrolling under the pointer.
+- **Council**: one question to up to four sources, read-only, side by side.
+- **Home** starts with a message box; typing anywhere on it begins a message.
+- Approvals show the change first, in colour, and offer an agent's own "always".
+- Fixed: several workspaces writing at once could fail with "database is locked".
+- `alt agents` and `alt keys` for the command line.
+
 ## Unreleased — 0.8 motion (work orders in docs/WORK_ORDERS_0.8_MOTION.md)
 
 - **Motion** (Settings → Appearance → Motion, Ctrl+P `motion`, `ALT_MOTION`):

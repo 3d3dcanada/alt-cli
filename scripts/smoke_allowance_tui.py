@@ -78,7 +78,7 @@ def main():
                     term.send(('\x1b[<0;{};{}M\x1b[<0;{};{}m'.format(x, y + 1, x, y + 1)).encode())
                 def choose(index): term.send(b'\x1b[B' * index + b'\r')
                 try:
-                    term.wait('Alt'); term.send(b'\x0e'); term.wait('New conversation')
+                    term.wait('Type to start'); term.send(b'\x0e'); term.wait('New conversation')
                     term.paste('First request'); term.send(b'\r'); term.wait('Waiting for model output'); term.wait('Receiving model output'); term.wait('Response ready'); term.wait('Calls left: 0')
                     assert len(REQUESTS) == offset + 1
                     term.paste('Continue the saved task'); term.send(b'\r'); term.wait('Model call allowance exhausted')

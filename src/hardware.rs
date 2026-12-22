@@ -127,6 +127,7 @@ pub async fn evaluate(
     profile: &Profile,
     cancel: Arc<AtomicBool>,
 ) -> Result<Capability> {
+    profile.measurable()?;
     ensure!(
         profile.uncensored,
         "Live evaluation requires an explicitly selected uncensored/abliterated model. Mark its publisher/user claim first; Alt will not substitute a model"

@@ -109,6 +109,8 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         capture("home")
         assert not (state / "config.toml").exists()
         send(b"\r")
+        wait_for(b"SWITCHBOARD")
+        send(b"a")
         wait_for(b"Where will your model run?")
         send(b"\x1b[B\r")
         wait_for(b"Server address")
