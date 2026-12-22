@@ -5,6 +5,7 @@ Fixture agents only. The service manager is a stand-in that records its calls.
 """
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -89,15 +90,45 @@ def commands():
         (fake / "systemctl").write_text(f'#!/bin/sh\necho "$@" >> {root}/calls\n')
         (fake / "systemctl").chmod(0o755)
         home = {"PATH": f"{fake}:{os.environ['PATH']}", "HOME": root, "XDG_CONFIG_HOME": f"{root}/cfg"}
-        cli(desk, "schedule", "background", "on", env=home)
-        unit = Path(root, "cfg/systemd/user/alt-schedules.service")
+        # A source whose key only this shell has would fail there, so Alt says so.
+        config = desk.state / "config.toml"
+        plain = config.read_text()
+        config.write_text(plain + '\n[profiles."Paid"]\nprovider = "openai"\nendpoint = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
+                          'api_key_env = "ALT_SMOKE_KEY"\ncontext_tokens = 8192\nmax_turns = 5\n')
+        cli(desk, "--profile", "Paid", "schedule", "add", "Paid check", "--when", "daily at 4", "--ask", "hello")
+        said = cli(desk, "schedule", "background", "on", env={**home, "ALT_SMOKE_KEY": "fixture"})
+        assert "Save ALT_SMOKE_KEY in Alt" in said and "fixture" not in said, said
+        cli(desk, "schedule", "remove", "Paid check")
+        config.write_text(plain)
+        (unit,) = Path(root, "cfg/systemd/user").glob("alt-schedules-*.service")
+        # A second Alt with its own data has its own service, and leaves this one alone.
+        second = Path(root, "second")
+        run = lambda state: subprocess.run([str(binary), "--data-dir", str(second), "schedule", "background", state], cwd=desk.project,
+                                           env={**os.environ, **home}, capture_output=True, text=True, check=True)
+        run("on")
+        assert len(list(unit.parent.glob("alt-schedules-*.service"))) == 2
+        run("off")
+        assert unit.exists() and len(list(unit.parent.glob("alt-schedules-*.service"))) == 1
         assert f'--data-dir "{desk.state}" schedule watch' in unit.read_text() and str(fake) in unit.read_text()
-        watcher = subprocess.Popen([str(binary), "--data-dir", str(desk.state), "schedule", "watch"], stdout=subprocess.DEVNULL)
+        program = Path(root, "installed-alt")
+        shutil.copy2(binary, program)
+        watcher = subprocess.Popen([str(program), "--data-dir", str(desk.state), "schedule", "watch"], stdout=subprocess.DEVNULL)
         try:
             until(lambda: (desk.state / "schedules.runner").exists(), "the runner left no mark")
             time.sleep(0.3)
             cli(desk, "schedule", "watch", ok=False)
             assert "background on" not in cli(desk, "schedule")
+            # An update replaces the program under the runner; what is due still starts.
+            shutil.copy2(binary, Path(root, "new-alt"))
+            os.replace(Path(root, "new-alt"), program)
+            cli(desk, "schedule", "add", "After update", "--when", "hourly", "--ask", "hello")
+            everything = json.loads(path.read_text())
+            for s in everything:
+                if s["name"] == "After update":
+                    s["handled"] -= 3600
+            path.write_text(json.dumps(everything))
+            run = until(lambda: next((r for r in saved(desk)["After update"]["runs"] if r["state"] != "running"), None), "nothing ran after the update", 60)
+            assert run["state"] == "ok", run
         finally:
             watcher.terminate()
             assert watcher.wait(10) == 0
@@ -105,7 +136,7 @@ def commands():
         cli(desk, "schedule", "background", "off", env=home)
         assert not unit.exists()
         calls = Path(root, "calls").read_text()
-        assert "--user enable alt-schedules.service" in calls and "--user disable --now" in calls
+        assert f"--user enable {unit.name}" in calls and "--user disable --now" in calls
         cli(desk, "schedule", "pause", "Shell")
         assert "paused" in cli(desk, "schedule")
         cli(desk, "schedule", "remove", "Shell")

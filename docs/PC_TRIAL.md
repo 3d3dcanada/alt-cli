@@ -15,7 +15,9 @@ It builds this checkout, keeps everything in `~/alt-trial`, checks every part an
 practice project with one small bug. Reports are in `~/alt-trial/report-…`. Run it again to go
 on where you stopped; `--check` only checks.
 
-The first line it shows is `✗ Sources: None yet`. That is right: you connect them next.
+The first line it shows is `✗ Sources … None yet`. That is right: you connect them next. If
+**Isolated checks** also has a `✗`, run `sudo apt install bubblewrap`; if it stays, follow
+[the README](../README.md#isolation). Alt works without it, but Guided cannot run a project's checks.
 
 ## 2. Connect one of each
 

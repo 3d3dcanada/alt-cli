@@ -40,11 +40,12 @@ A scheduled command always runs with your own permissions.
 ## With Alt closed
 
 Schedules run while Alt is open. The line at the top of the page also turns on a small
-background service in your own account: a systemd user unit, `alt-schedules.service`,
+background service in your own account: a systemd user unit named `alt-schedules-…`, one for each Alt data folder,
 without administrator rights. It starts when you log in. Where systemd is not available,
 Alt shows a line to add to your crontab.
 
-If you move or replace the `alt` program, turn the service off and on again.
+The service cannot see keys that are only set in your shell; save those in Alt. An update of the
+`alt` program in the same place needs nothing. If you move it, turn the service off and on again.
 
 ## Command line
 

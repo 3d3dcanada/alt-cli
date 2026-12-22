@@ -552,7 +552,7 @@ pub fn for_agent(root: &Path, policy: crate::project::Policy) -> Result<Value> {
     if policy != crate::project::Policy::Trusted {
         return Ok(json!([]));
     }
-    let alt = std::env::current_exe()?;
+    let alt = crate::process::own_program()?;
     Ok(list(root)?
         .into_iter()
         .filter(|c| {

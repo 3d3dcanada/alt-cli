@@ -162,7 +162,7 @@ pub async fn start(root: &Path, mut spec: Spec) -> Result<Record> {
         error: None,
     };
     save(root, &r)?;
-    let mut command = std::process::Command::new(std::env::current_exe()?);
+    let mut command = std::process::Command::new(crate::process::own_program()?);
     command
         .args(["--data-dir"])
         .arg(root)

@@ -115,7 +115,7 @@ pub async fn run(
         "Use 30..3600 seconds, >=128 generated tokens and >=one request per candidate"
     );
     let engine = engine.canonicalize()?;
-    let executable = std::env::current_exe()?;
+    let executable = crate::process::own_program()?;
     let (baseline, files, checks, requirements, modes) = {
         let p = Project::open(data, cwd)?;
         let (hash, files) = p.snapshot()?;

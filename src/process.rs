@@ -49,3 +49,33 @@ pub async fn shutdown_signal() {
     }
     let _ = tokio::signal::ctrl_c().await;
 }
+
+/// The program file to start again as a child. After an update Linux calls the
+/// running one "alt (deleted)"; the new file is at the old place.
+pub fn own_program() -> std::io::Result<std::path::PathBuf> {
+    std::env::current_exe().map(still_there)
+}
+fn still_there(running: std::path::PathBuf) -> std::path::PathBuf {
+    match running.to_string_lossy().strip_suffix(" (deleted)") {
+        Some(path) if !running.exists() && std::path::Path::new(path).exists() => path.into(),
+        _ => running,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_replaced_program_is_found_at_its_old_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let alt = dir.path().join("alt");
+        let gone = dir.path().join("alt (deleted)");
+        assert_eq!(still_there(gone.clone()), gone);
+        std::fs::write(&alt, "").unwrap();
+        assert_eq!(still_there(gone.clone()), alt);
+        // A program really called that keeps its name.
+        std::fs::write(&gone, "").unwrap();
+        assert_eq!(still_there(gone.clone()), gone);
+    }
+}

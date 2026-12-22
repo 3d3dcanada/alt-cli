@@ -279,7 +279,9 @@ pub fn parse_when(text: &str) -> Result<String> {
     let words = clean
         .trim_start_matches("every ")
         .trim_start_matches("each ")
-        .replace(" at ", " ");
+        .replace(" at ", " ")
+        .replace(" am", "am")
+        .replace(" pm", "pm");
     let words: Vec<&str> = words.split_whitespace().collect();
     let example = "Try “every day at 9:00”, “weekdays at 8:30”, “monday at 10:00”, “every 2 hours” or cron fields such as “0 9 * * 1-5”";
     let time = |t: Option<&&str>| -> Result<(u32, u32)> {
@@ -329,8 +331,11 @@ pub fn parse_when(text: &str) -> Result<String> {
                     let found: Vec<String> = day
                         .split(',')
                         .map(|d| {
+                            let d = d.trim_end_matches('s');
                             DAYS.iter()
                                 .position(|n| d.len() >= 3 && d.starts_with(n))
+                                // "monthly" is no Monday.
+                                .filter(|n| DAY_NAMES[*n].to_lowercase().starts_with(d))
                                 .map(|n| n.to_string())
                                 .with_context(|| format!("Alt could not read “{text}”. {example}"))
                         })
@@ -671,13 +676,13 @@ async fn launch(root: &Path, schedule: Schedule, run: String) -> Result<String> 
         // The message stays out of the process list, which other users can read.
         Task::Ask { .. } => format!(
             "exec {} --data-dir {} schedule exec {}",
-            quote(&std::env::current_exe()?.to_string_lossy()),
+            quote(&crate::process::own_program()?.to_string_lossy()),
             quote(&root.to_string_lossy()),
             quote(&schedule.id)
         ),
         Task::Check { check } => format!(
             "exec {} --data-dir {} redteam run {}",
-            quote(&std::env::current_exe()?.to_string_lossy()),
+            quote(&crate::process::own_program()?.to_string_lossy()),
             quote(&root.to_string_lossy()),
             quote(check)
         ),
@@ -822,14 +827,22 @@ pub async fn run_now(root: &Path, name: &str) -> Result<String> {
 
 // ---- Background service ----------------------------------------------------
 
-const UNIT: &str = "alt-schedules.service";
-fn unit_path() -> Result<PathBuf> {
+/// One service for each data folder, so that a second Alt never turns the first one's off.
+fn unit_name(root: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(root.canonicalize()?.as_os_str().as_encoded_bytes());
+    Ok(format!(
+        "alt-schedules-{}.service",
+        &format!("{digest:x}")[..8]
+    ))
+}
+fn unit_path(name: &str) -> Result<PathBuf> {
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
         .context("Your home folder is unknown")?;
-    Ok(base.join("systemd/user").join(UNIT))
+    Ok(base.join("systemd/user").join(name))
 }
 /// The identity of the background runner, if one is alive.
 pub fn background(root: &Path) -> Option<jobs::Identity> {
@@ -858,7 +871,7 @@ pub fn crontab_line(root: &Path) -> Result<String> {
     Ok(format!(
         "* * * * * PATH={} {} --data-dir {} schedule tick",
         quote(&std::env::var("PATH").unwrap_or_default()).replace('%', "\\%"),
-        quote(&std::env::current_exe()?.to_string_lossy()).replace('%', "\\%"),
+        quote(&crate::process::own_program()?.to_string_lossy()).replace('%', "\\%"),
         quote(&root.to_string_lossy()).replace('%', "\\%")
     ))
 }
@@ -883,12 +896,13 @@ async fn systemctl(args: &[&str]) -> Result<()> {
 }
 /// Keep schedules running with Alt closed, through the user's own service manager.
 pub async fn set_background(root: &Path, on: bool) -> Result<String> {
-    let path = unit_path()?;
+    let name = unit_name(root)?;
+    let path = unit_path(&name)?;
     if !on {
         if !path.exists() {
             return Ok("Schedules already run only while Alt is open.".into());
         }
-        systemctl(&["disable", "--now", UNIT]).await?;
+        systemctl(&["disable", "--now", &name]).await?;
         std::fs::remove_file(&path)?;
         let _ = systemctl(&["daemon-reload"]).await;
         return Ok("Schedules now run only while Alt is open.".into());
@@ -902,15 +916,42 @@ pub async fn set_background(root: &Path, on: bool) -> Result<String> {
     systemctl(&["show-environment"]).await.map_err(without)?;
     std::fs::create_dir_all(path.parent().context("No service folder")?)?;
     let text = unit(
-        &std::env::current_exe()?,
+        &crate::process::own_program()?,
         &root.canonicalize()?,
         &std::env::var("PATH").unwrap_or_default(),
     );
     crate::config::atomic_write(&path, text.as_bytes())?;
     systemctl(&["daemon-reload"]).await?;
-    systemctl(&["enable", UNIT]).await?;
-    systemctl(&["restart", UNIT]).await?;
-    Ok("Schedules now run with Alt closed too, while you are logged in. To include logged-out times, run: loginctl enable-linger".into())
+    systemctl(&["enable", &name]).await?;
+    systemctl(&["restart", &name]).await?;
+    let mut said = "Schedules now run with Alt closed too, while you are logged in. To include logged-out times, run: loginctl enable-linger".to_owned();
+    let unseen = shell_only_keys(root);
+    if !unseen.is_empty() {
+        said.push_str(&format!(
+            "\n\nThe service cannot see keys that are only set in your shell. Save {} in Alt: Sources, choose the source, Paste its API key.",
+            unseen.join(", ")
+        ));
+    }
+    Ok(said)
+}
+/// Keys that schedules need and that only this shell has.
+fn shell_only_keys(root: &Path) -> Vec<String> {
+    let config = crate::config::Config::load(root).unwrap_or_default();
+    load(root)
+        .unwrap_or_default()
+        .iter()
+        .filter(|s| s.enabled)
+        .filter_map(|s| match &s.task {
+            Task::Ask { source, .. } => config.profiles.get(source)?.api_key_env.clone(),
+            _ => None,
+        })
+        .filter(|key| {
+            crate::keys::place(root, key) == crate::keys::Place::Environment
+                && !crate::keys::saved(root, key)
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 /// The background runner itself.
 pub async fn watch(root: &Path) -> Result<()> {
@@ -958,6 +999,12 @@ mod tests {
                 "every Monday, Thursday at 18:00",
             ),
             ("daily 12am", "0 0 * * *", "every day at 0:00"),
+            ("Weekdays at 9 PM", "0 21 * * 1-5", "weekdays at 21:00"),
+            (
+                "tuesdays,thursdays at 7",
+                "0 7 * * 2,4",
+                "every Tuesday, Thursday at 7:00",
+            ),
             ("every 15 minutes", "*/15 * * * *", "every 15 minutes"),
             ("every 2 hours", "0 */2 * * *", "every 2 hours"),
             ("hourly", "0 * * * *", "every hour"),
@@ -977,6 +1024,7 @@ mod tests {
             "* * 5-2 * *",
             "*/0 * * * *",
             "every ü at 9",
+            "monthly at 9",
         ] {
             assert!(parse_when(bad).is_err(), "{bad}");
         }

@@ -305,14 +305,14 @@ impl Bridge {
         self.decisions.lock().expect("tool decisions").clear();
     }
     pub fn extensions(&self) -> Result<Value> {
-        let mut values = json!([{"type":"mcp","server":{"name":"alt","command":std::env::current_exe().unwrap_or_else(|_|PathBuf::from("alt")),"args":["tool-server","--socket",self.path,"--tool-profile",self.tool_profile.label()],"env":[]},"timeout":900}]);
+        let mut values = json!([{"type":"mcp","server":{"name":"alt","command":crate::process::own_program().unwrap_or_else(|_|PathBuf::from("alt")),"args":["tool-server","--socket",self.path,"--tool-profile",self.tool_profile.label()],"env":[]},"timeout":900}]);
         if self.policy == Policy::Trusted {
             for c in crate::extensions::list(&self.data)?
                 .into_iter()
                 .filter(|c| c.enabled)
             {
                 crate::extensions::selected_inventory(&self.data, &c.name)?;
-                values.as_array_mut().expect("array").push(json!({"type":"mcp","server":{"name":c.name,"command":std::env::current_exe()?,"args":["--data-dir",self.data,"external-server","--name",c.name,"--socket",self.path],"env":[]},"timeout":180}));
+                values.as_array_mut().expect("array").push(json!({"type":"mcp","server":{"name":c.name,"command":crate::process::own_program()?,"args":["--data-dir",self.data,"external-server","--name",c.name,"--socket",self.path],"env":[]},"timeout":180}));
             }
         }
         Ok(values)
@@ -768,7 +768,7 @@ async fn execute(
             let p = Project::open_waiting(&s.data, &s.cwd)?;
             let files = p.browse()?;
             Ok(
-                json!({"files":files.iter().take(256).collect::<Vec<_>>(),"total_files":files.len(),"files_omitted":files.len().saturating_sub(256),"checks":p.checks()?,"verification":p.verification()?,"access":s.policy.label(),"alt_cli":std::env::current_exe()?,"data_directory":s.data,"workflow_help":"Use search for files beyond this bounded listing. Full access: use alt_cli --data-dir data_directory packs --help or jobs --help for structured workflows and persistent terminals. Quote paths as shell arguments. Call --help for exact options before a new command."}),
+                json!({"files":files.iter().take(256).collect::<Vec<_>>(),"total_files":files.len(),"files_omitted":files.len().saturating_sub(256),"checks":p.checks()?,"verification":p.verification()?,"access":s.policy.label(),"alt_cli":crate::process::own_program()?,"data_directory":s.data,"workflow_help":"Use search for files beyond this bounded listing. Full access: use alt_cli --data-dir data_directory packs --help or jobs --help for structured workflows and persistent terminals. Quote paths as shell arguments. Call --help for exact options before a new command."}),
             )
         }
         "read" => {

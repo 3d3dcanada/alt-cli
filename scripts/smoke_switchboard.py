@@ -329,7 +329,10 @@ def check_everything():
             run = lambda: subprocess.run([str(binary), "--data-dir", str(desk.state), "doctor", "--all"], cwd=desk.project,
                                          capture_output=True, text=True)
             fine = run()
-            assert fine.returncode == 0 and "Nothing to fix" in fine.stdout, fine
+            # Only what this computer itself lacks may be wrong, and that is reported.
+            lacking = [line for line in fine.stdout.splitlines() if line.startswith("✗")]
+            assert all(line.startswith("✗ Isolated checks") for line in lacking), fine
+            assert (fine.returncode != 0) == bool(lacking) and ("Nothing to fix" in fine.stdout) != bool(lacking), fine
             assert "✓ Claude Agent" in fine.stdout and "is not signed in" in fine.stdout, fine.stdout
             assert all(prompts(desk, name) == [] for name in desk.homes), "a check sent a message"
             config.write_text(config.read_text() + broken)
@@ -343,7 +346,7 @@ def check_everything():
             desk.send("\x10")
             desk.wait("Command palette")
             desk.send("check everything\r")
-            desk.wait("1 to fix", 30)
+            desk.wait(f"{len(lacking) + 1} to fix", 30)
             desk.click("✗ Paid API")
             desk.wait("Continue opens the place")
             desk.send("\r")

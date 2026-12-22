@@ -64,10 +64,14 @@ impl Place {
 fn environment(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.trim().is_empty())
 }
+/// Whether Alt itself keeps this key, so that it is there without your shell too.
+pub fn saved(root: &Path, name: &str) -> bool {
+    read(root).is_ok_and(|s| s.keys.contains_key(name))
+}
 pub fn place(root: &Path, name: &str) -> Place {
     if environment(name).is_some() {
         Place::Environment
-    } else if read(root).is_ok_and(|s| s.keys.contains_key(name)) {
+    } else if saved(root, name) {
         Place::Saved
     } else {
         Place::Missing
