@@ -2,11 +2,48 @@
 //! reviews, each picked by the user, each starting fresh with the transcript.
 //! Planning and reviewing only read; building uses the access the user chose.
 use super::app::*;
-use crate::project::Policy;
+use crate::{
+    project::Policy,
+    redteam::{self, claims},
+};
 use anyhow::{Context, Result, ensure};
 use serde_json::{Value, json};
 
-pub const STEPS: [&str; 3] = ["Plan", "Build", "Review"];
+/// What a relay is for. Exactly one of its three steps may change files.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Kind {
+    #[default]
+    Build,
+    /// Look for holes, try to prove each one wrong, and fix what holds.
+    Hunt,
+}
+impl Kind {
+    pub fn steps(self) -> [&'static str; 3] {
+        match self {
+            Self::Build => ["Plan", "Build", "Review"],
+            Self::Hunt => ["Look", "Challenge", "Fix"],
+        }
+    }
+    pub fn writes(self) -> usize {
+        match self {
+            Self::Build => 1,
+            Self::Hunt => 2,
+        }
+    }
+    /// The step a relay of this kind is nothing without.
+    fn needed(self) -> usize {
+        match self {
+            Self::Build => 1,
+            Self::Hunt => 0,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Build => "Relay",
+            Self::Hunt => "Hunt",
+        }
+    }
+}
 const BUILD: usize = 1;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -19,12 +56,19 @@ pub enum State {
 }
 #[derive(Debug, Clone)]
 pub struct Run {
+    pub kind: Kind,
     pub goal: String,
     pub steps: [Option<String>; 3],
     pub at: usize,
     pub state: State,
     /// Building again on what a review found.
     pub fixing: bool,
+    /// A hunt's claims by ID, as numbered for the next source.
+    claims: Vec<String>,
+    /// That list, or what is left of it, as text.
+    list: String,
+    /// A hunt's result so far, in words; " · " between its parts.
+    pub said: String,
     /// The user ended it while a step was still stopping.
     ending: bool,
     /// The conversation continues into the first step.
@@ -32,9 +76,10 @@ pub struct Run {
 }
 #[derive(Default)]
 pub struct Relay {
-    /// Who takes each step; `None` skips it. Unset until the page is opened.
-    pub picks: Option<[Option<String>; 3]>,
-    /// 0–2 a step, 3 the request.
+    pub kind: Kind,
+    /// Who takes each step of each kind; `None` skips it. Unset until chosen.
+    pub picks: [Option<[Option<String>; 3]>; 2],
+    /// 0–2 a step, 3 the request, 4 the kind.
     pub focus: usize,
     pub run: Option<Run>,
     /// Alt itself is moving to the next step's source.
@@ -47,6 +92,13 @@ impl Run {
     }
     fn prompt(&self) -> String {
         let goal = &self.goal;
+        if self.kind == Kind::Hunt {
+            return match self.at {
+                0 => self.list.clone(),
+                1 => claims::challenge_prompt(&self.list),
+                _ => claims::fix_prompt(&self.list),
+            };
+        }
         match self.at {
             0 => format!(
                 "Plan this, and change nothing yet: {goal}\n\nRead the project first. Give short numbered steps, the files each one touches, and how to check the result. Another assistant will carry the plan out."
@@ -60,6 +112,14 @@ impl Run {
                 "Review the work above against this request: {goal}\n\nRead the changed files yourself; do not trust the summary. Change nothing. List real problems, worst first, with file and line, and say what you could not check. End with one line: VERDICT: READY or VERDICT: FIX FIRST."
             ),
         }
+    }
+    /// Claims the second source did not reject.
+    pub fn left(&self) -> usize {
+        self.claims.len()
+    }
+    /// The step that may change files is behind it.
+    pub fn fixed(&self) -> bool {
+        self.state == State::Finished && self.at == self.kind.writes()
     }
     fn after(&self) -> Option<usize> {
         (self.at + 1..3).find(|i| self.steps[*i].is_some())
@@ -89,7 +149,11 @@ impl App {
             name.as_ref()
                 .is_none_or(|n| self.config.profiles.contains_key(n))
         };
-        if let Some(picks) = self.relay.picks.clone().filter(|p| p.iter().all(known)) {
+        let kind = self.relay.kind;
+        if let Some(picks) = self.relay.picks[kind as usize]
+            .clone()
+            .filter(|p| p.iter().all(known))
+        {
             return picks;
         }
         let first = self
@@ -103,21 +167,44 @@ impl App {
             .find(|n| Some(*n) != first.as_ref())
             .cloned()
             .or_else(|| first.clone());
-        [first.clone(), first, other]
+        match kind {
+            Kind::Build => [first.clone(), first, other],
+            // Changing files comes after the user has seen what was found.
+            Kind::Hunt => [first, other, None],
+        }
     }
 
-    /// Planning and reviewing never write, whatever the project's access is.
+    /// Every step but one never writes, whatever the project's access is.
     pub(super) fn relay_access(&self) -> Option<Policy> {
         self.relay
             .run
             .as_ref()
-            .filter(|r| r.state != State::Finished && r.at != BUILD)
+            .filter(|r| r.state != State::Finished && r.at != r.kind.writes())
             .map(|_| Policy::ReviewOnly)
     }
 
     pub(super) fn manage_relay(&mut self, action: &str, state: Value) -> Result<()> {
         match action {
             "relay-open" => self.set_page(Page::Relay),
+            "relay-kind" => {
+                let kind = match state["hunt"].as_bool() {
+                    Some(true) => Kind::Hunt,
+                    Some(false) => Kind::Build,
+                    None if self.relay.kind == Kind::Build => Kind::Hunt,
+                    None => Kind::Build,
+                };
+                self.set_page(Page::Relay);
+                if kind != self.relay.kind {
+                    ensure!(
+                        self.relay
+                            .run
+                            .as_ref()
+                            .is_none_or(|r| r.state == State::Finished),
+                        "The other relay is still going; end it first"
+                    );
+                    self.relay.kind = kind;
+                }
+            }
             "relay-focus" => self.relay.focus = 3,
             "relay-example" => {
                 ensure!(
@@ -158,7 +245,8 @@ impl App {
                         )
                     })
                     .collect();
-                if step != BUILD {
+                let kind = self.relay.kind;
+                if step != kind.needed() {
                     items.push((
                         "Skip this step".into(),
                         "The relay goes on without it".into(),
@@ -167,7 +255,7 @@ impl App {
                     ));
                 }
                 self.manager_menu(
-                    &format!("Who does this: {}", STEPS[step]),
+                    &format!("Who does this: {}", kind.steps()[step]),
                     if self
                         .relay
                         .run
@@ -175,7 +263,7 @@ impl App {
                         .is_some_and(|r| r.at == step && matches!(r.state, State::Paused(_)))
                     {
                         "The relay is paused here. It goes on as soon as you pick."
-                    } else if step == BUILD {
+                    } else if step == kind.writes() {
                         "This step may change files, with your project's access mode."
                     } else {
                         "This step only reads."
@@ -192,7 +280,7 @@ impl App {
                 {
                     run.steps = picks.clone();
                     let go = run.at == step;
-                    self.relay.picks = Some(picks);
+                    self.relay.picks[self.relay.kind as usize] = Some(picks);
                     // Giving the paused step to someone is the go-ahead.
                     return if go {
                         self.manage_relay("relay-resume", json!({}))
@@ -200,7 +288,7 @@ impl App {
                         Ok(())
                     };
                 }
-                self.relay.picks = Some(picks);
+                self.relay.picks[self.relay.kind as usize] = Some(picks);
             }
             "relay-start" => self.relay_start()?,
             "relay-resume" => {
@@ -219,16 +307,21 @@ impl App {
                     };
                     run.at = next;
                 }
-                run.carry = true;
+                run.carry = run.kind == Kind::Build;
                 run.state = State::Next;
                 self.relay_tick()?;
             }
             "relay-fix" => {
                 ensure!(!self.busy && !self.connecting, "Wait for the current step");
                 let run = self.relay.run.as_mut().context("No relay is running")?;
-                run.at = BUILD;
+                run.at = run.kind.writes();
                 run.fixing = true;
-                run.carry = true;
+                run.carry = run.kind == Kind::Build;
+                if run.steps[run.at].is_none() {
+                    let step = run.at;
+                    run.state = State::Paused("choose who fixes it".into());
+                    return self.manage_relay("relay-pick", json!({"step":step}));
+                }
                 run.state = State::Next;
                 self.relay_tick()?;
             }
@@ -257,27 +350,47 @@ impl App {
             !self.busy && !self.connecting,
             "Stop the current task before starting a relay"
         );
+        let kind = self.relay.kind;
         let goal = self.relay_editor.text.trim().to_owned();
-        ensure!(!goal.is_empty(), "Say what you want done first");
+        ensure!(
+            !goal.is_empty() || kind == Kind::Hunt,
+            "Say what you want done first"
+        );
         ensure!(
             !self.config.profiles.is_empty(),
             "Add a source first, on Sources"
         );
         let steps = self.relay_picks();
         ensure!(
-            steps.iter().flatten().count() >= 2,
+            steps.iter().flatten().count() >= 2 || kind == Kind::Hunt,
             "A relay needs at least two steps; for one, use the Workspace"
         );
         let at = usize::from(steps[0].is_none());
-        self.relay.picks = Some(steps.clone());
+        self.relay.picks[kind as usize] = Some(steps.clone());
+        let mut list = String::new();
+        if kind == Kind::Hunt {
+            let project = self.preferences.project.canonicalize()?;
+            let ledger = redteam::load(&self.root, &project)?;
+            let known: Vec<_> = ledger
+                .findings
+                .iter()
+                .filter(|f| f.state != redteam::State::Fixed)
+                .collect();
+            list = claims::look_prompt(&goal, &known);
+        }
         self.relay.run = Some(Run {
+            kind,
+            list,
+            claims: Vec::new(),
+            said: String::new(),
             goal,
             steps,
             at,
             state: State::Next,
             fixing: false,
             ending: false,
-            carry: self.conversation_open(),
+            // A hunt starts with a clear mind.
+            carry: kind == Kind::Build && self.conversation_open(),
         });
         self.relay_editor.clear();
         self.relay_tick()
@@ -301,7 +414,8 @@ impl App {
         let name = run.who().to_owned();
         // Set before connecting: the step decides the access it connects with.
         run.state = State::Working;
-        let carry = std::mem::replace(&mut run.carry, true);
+        let carry = std::mem::replace(&mut run.carry, run.kind == Kind::Build);
+        let kind = run.kind;
         let prompt = run.prompt();
         self.relay.switching = true;
         let started = self.switch_source(&name, carry);
@@ -311,8 +425,8 @@ impl App {
             return Err(error);
         }
         self.pending_prompt = Some(prompt);
-        let step = self.relay.run.as_ref().map_or("", |r| STEPS[r.at]);
-        self.notify(format!("Relay: {step} with {name}."));
+        let step = self.relay.run.as_ref().map_or("", |r| kind.steps()[r.at]);
+        self.notify(format!("{}: {step} with {name}.", kind.name()));
         Ok(())
     }
 
@@ -336,7 +450,13 @@ impl App {
             self.relay_pause("It gave no answer");
             return Ok(());
         }
-        match run.after() {
+        let mut next = run.after();
+        if run.kind == Kind::Hunt {
+            let more = self.hunt_step()?;
+            next = next.filter(|_| more);
+        }
+        let run = self.relay.run.as_mut().context("No relay is running")?;
+        match next {
             Some(next) => {
                 run.at = next;
                 run.state = State::Next;
@@ -345,11 +465,88 @@ impl App {
                 run.state = State::Finished;
                 // The reviewer was read-only. Reconnecting for the next message
                 // applies the project's own access again.
+                let news = match run.kind {
+                    Kind::Build => "Relay finished. Read the review, then decide.".into(),
+                    Kind::Hunt => format!("Hunt finished: {}.", run.said),
+                };
                 self.relay_disconnect();
-                self.notify("Relay finished. Read the review, then decide.");
+                self.notify(news);
             }
         }
         Ok(())
+    }
+
+    /// Put what a hunt's step said into the list of findings. False when there
+    /// is nothing left for the next step.
+    fn hunt_step(&mut self) -> Result<bool> {
+        let answer: Vec<_> = self
+            .messages
+            .iter()
+            .rev()
+            .take_while(|m| m.role != "You")
+            .filter(|m| m.role == "Assistant")
+            .map(|m| m.text.as_str())
+            .collect();
+        let answer = answer.into_iter().rev().collect::<Vec<_>>().join("\n");
+        let project = self.preferences.project.canonicalize()?;
+        let run = self.relay.run.as_mut().context("No relay is running")?;
+        let who = run.who().to_owned();
+        match run.at {
+            0 => {
+                let source = format!("model {who}");
+                let outcome = claims::read(&project, &answer);
+                let pass = redteam::record(&self.root, &project, &source, &outcome)?;
+                let ledger = redteam::load(&self.root, &project)?;
+                let now: Vec<_> = ledger
+                    .findings
+                    .iter()
+                    .filter(|f| f.source == source && f.last_seen == pass.at && f.state.counts())
+                    .collect();
+                run.claims = now.iter().map(|f| f.id.clone()).collect();
+                run.list = claims::numbered(now.iter().copied());
+                run.said = match run.claims.len() {
+                    0 => format!(
+                        "{who} claims nothing Alt could check · that does not show that nothing is wrong"
+                    ),
+                    n => format!("{n} claimed by {who}"),
+                };
+            }
+            1 => {
+                let opinions = claims::opinions(&who, &answer);
+                let ledger = redteam::update(&self.root, &project, |ledger| {
+                    ledger.hear(&run.claims, &opinions, redteam::now());
+                    Ok(ledger.clone())
+                })?;
+                let count = |holds| {
+                    opinions
+                        .iter()
+                        .filter(|(n, o)| *n < run.claims.len() && o.holds == holds)
+                        .count()
+                };
+                let (holds, wrong) = (count(Some(true)), count(Some(false)));
+                run.said.push_str(&format!(
+                    " · {who}: {holds} upheld, {wrong} rejected, {} unclear",
+                    run.claims.len().saturating_sub(holds + wrong)
+                ));
+                // What the second source rejects is not worth changing files for.
+                run.claims.retain(|id| {
+                    ledger.findings.iter().any(|f| {
+                        f.id == *id && f.opinion.as_ref().is_none_or(|o| o.holds != Some(false))
+                    })
+                });
+                run.list = claims::numbered(
+                    run.claims
+                        .iter()
+                        .filter_map(|id| ledger.findings.iter().find(|f| f.id == *id)),
+                );
+            }
+            _ => run
+                .said
+                .push_str(" · read the changes, then sweep or hunt again"),
+        }
+        let more = !run.claims.is_empty();
+        self.redteam_load();
+        Ok(more)
     }
 
     /// What the relay can do now, for the palette.
@@ -370,10 +567,19 @@ impl App {
         let mut found = Vec::new();
         match &run.state {
             State::Paused(_) => found.push(entry(
-                "Relay: continue",
+                &format!("{}: continue", run.kind.name()),
                 "Try the paused step again",
                 "relay-resume",
             )),
+            State::Finished if run.kind == Kind::Hunt => {
+                if !run.claims.is_empty() {
+                    found.push(entry(
+                        "Hunt: fix what is left",
+                        "You choose who changes the files",
+                        "relay-fix",
+                    ));
+                }
+            }
             State::Finished => found.push(entry(
                 "Relay: fix what the review found",
                 "The builder goes on from the review",
@@ -382,7 +588,7 @@ impl App {
             _ => {}
         }
         found.push(entry(
-            "Relay: end",
+            &format!("{}: end", run.kind.name()),
             "The conversation stays as it is",
             "relay-end",
         ));
@@ -416,7 +622,7 @@ impl App {
     fn relay_close(&mut self) {
         // A read-only step's connection must not outlive the relay.
         if let Some(run) = self.relay.run.take()
-            && run.at != BUILD
+            && run.at != run.kind.writes()
         {
             self.relay_disconnect();
         }
@@ -429,7 +635,13 @@ impl App {
             KeyCode::Enter if on_steps => {
                 self.manager_action("relay-pick", json!({"step":self.relay.focus}))?
             }
+            KeyCode::Enter | KeyCode::Left | KeyCode::Right if self.relay.focus == 4 => {
+                self.manager_action("relay-kind", json!({}))?
+            }
             KeyCode::Enter if key.modifiers.is_empty() => self.relay_start()?,
+            KeyCode::Up if on_steps => self.relay.focus = 4,
+            KeyCode::Down if self.relay.focus == 4 => self.relay.focus = 1,
+            KeyCode::Up if self.relay.focus == 4 => {}
             KeyCode::Up if !on_steps => self.relay.focus = 1,
             KeyCode::Down if on_steps => self.relay.focus = 3,
             KeyCode::Left if on_steps => self.relay.focus = self.relay.focus.saturating_sub(1),
@@ -462,16 +674,20 @@ mod tests {
         }
         config.default_profile = "one".into();
         config.save(data.path()).unwrap();
-        for (step, wanted) in [
-            (0, Policy::ReviewOnly),
-            (1, Policy::Trusted),
-            (2, Policy::ReviewOnly),
+        for (kind, step, wanted) in [
+            (Kind::Build, 0, Policy::ReviewOnly),
+            (Kind::Build, 1, Policy::Trusted),
+            (Kind::Build, 2, Policy::ReviewOnly),
+            (Kind::Hunt, 0, Policy::ReviewOnly),
+            (Kind::Hunt, 1, Policy::ReviewOnly),
+            (Kind::Hunt, 2, Policy::Trusted),
         ] {
             let mut app = App::load(data.path().into(), "goose".into(), None).unwrap();
             app.preferences.project = work.path().into();
             app.preferences.access_policy = Policy::Trusted;
             let mut run = run([Some("one"), Some("two"), Some("one")], step);
             run.state = State::Next;
+            run.kind = kind;
             app.relay.run = Some(run);
             app.relay_tick().unwrap();
             assert!(app.relay_working());
@@ -482,7 +698,10 @@ mod tests {
             let JobResult::PreparedWorkspace(options, ..) = result.unwrap() else {
                 panic!("the step did not prepare a connection")
             };
-            assert_eq!(options.preferences.access_policy, wanted, "step {step}");
+            assert_eq!(
+                options.preferences.access_policy, wanted,
+                "{kind:?} step {step}"
+            );
             // The project's own setting is untouched.
             assert_eq!(app.preferences.access_policy, Policy::Trusted);
         }
@@ -512,6 +731,10 @@ mod tests {
 
     fn run(steps: [Option<&str>; 3], at: usize) -> Run {
         Run {
+            kind: Kind::Build,
+            claims: vec![],
+            list: String::new(),
+            said: String::new(),
             goal: "Add a flag".into(),
             steps: steps.map(|s| s.map(str::to_owned)),
             at,

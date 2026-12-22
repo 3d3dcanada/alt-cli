@@ -156,6 +156,9 @@ impl Schedule {
             Task::Check { check } if check.starts_with("tool") => {
                 "security check · starts an installed scanner".into()
             }
+            Task::Check { check } if check.starts_with("hunt") => {
+                "security check · asks a model · only reads".into()
+            }
             Task::Check { .. } => "security check · changes nothing".into(),
         }
     }

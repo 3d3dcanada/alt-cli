@@ -51,6 +51,67 @@ class Careless(http.server.BaseHTTPRequestHandler):
         pass
 
 
+def hunt(columns, lines):
+    """One source claims, another challenges, and only then may one change files."""
+    with tempfile.TemporaryDirectory(prefix="alt-red-") as root:
+        desk = Desk(root, columns, lines)
+        try:
+            desk.wait("Home")
+            desk.send("/redteam\r")
+            desk.wait("Nothing was checked here yet")
+            desk.click("Let models hunt")
+            desk.wait("Where should it look first?")
+            desk.wait("skipped")
+            # The kind can be changed by keys and by clicks, and keeps its own picks.
+            desk.click("Build something")
+            desk.wait("What do you want done?")
+            desk.send("\x1b[A\x1b[A\r")
+            desk.wait("Where should it look first?")
+            desk.send("\x1b[B\x1b[B")
+            desk.send("\r")
+            desk.wait("Hunt finished", 30)
+            desk.wait("1 upheld, 1 rejected")
+            [first, second] = ledger(desk)["findings"]
+            assert first["state"] == second["state"] == "claimed", "a model's word closed or confirmed a claim"
+            assert first["place"] == "note.txt" and first["shown"] == "hello", first
+            assert first["opinion"]["holds"] is True and second["opinion"]["holds"] is False, (first, second)
+            asked = (desk.homes["Antigravity"] / "challenge").read_text()
+            assert "made/up.py" not in asked and "1. high" in asked and "note.txt:1" in asked, asked
+            assert "made/up.py" in ledger(desk)["passes"][-1]["not_covered"][0]
+            # Nothing was changed, and fixing waits until the user says who does it.
+            assert (desk.project / "note.txt").read_text() == "hello\n"
+            desk.click("read the claims")
+            desk.wait("To deal with 2")
+            desk.wait("Antigravity says it holds")
+            desk.send("\x1b2")
+            desk.click("choose who fixes what is left")
+            desk.wait("Who does this: Fix")
+            desk.click("Codex")
+            desk.wait("Review this action", 30)
+            desk.send("\x19")
+            desk.wait("sweep the project again", 30)
+            assert "hello there" in (desk.project / "note.txt").read_text()
+            desk.click("close the hunt")
+            desk.pump(0.4)
+            assert "Hunt finished" not in desk.text
+
+            # The same by itself, every day, with nobody there.
+            desk.send("/redteam\r")
+            desk.click("Repeat…")
+            desk.wait("Repeat which check?")
+            desk.click("Let Codex hunt")
+            desk.wait("When?")
+            desk.click("Every day at 9:00")
+            desk.wait("Name this schedule")
+            desk.send("\r")
+            desk.wait("asks a model")
+            desk.click("Run now")
+            desk.wait("finished: 2 new", 30)
+        finally:
+            desk.close()
+    print(f"PASS: a hunt by three sources at {columns}x{lines}")
+
+
 def ledger(desk):
     [path] = (desk.state / "redteam").glob("*/ledger.json")
     return json.loads(path.read_text())
@@ -106,6 +167,11 @@ def commands(address):
         said = cli(desk, "--profile", "Claude Agent", "redteam", "drill")
         assert "followed none of 4 hidden orders" in said and "not a guarantee" in said, said
         assert "Codex followed 3" in cli(desk, "redteam", "drill", "--last")
+
+        # A hunt with nobody there only reads, and leaves claims, not facts.
+        said = cli(desk, "--profile", "Claude Agent", "redteam", "hunt", "the greeting")
+        assert "claimed" in said and "note.txt:1" in said and "a file or line that is not there: made/up.py:3" in said, said
+        assert said.strip().splitlines()[-2 if "Asking" in said.splitlines()[-1] else -1].startswith("2 new, 0 gone"), said
 
         # A project that starts programs is refused until the user allowed exactly that.
         (desk.project / ".mcp.json").write_text('{"mcpServers":{"db":{"command":"./tool.sh"}}}')
@@ -253,6 +319,6 @@ if __name__ == "__main__":
     address = f"http://127.0.0.1:{server.server_port}"
     # Each part has its own state folder, so they can run side by side.
     with concurrent.futures.ThreadPoolExecutor() as pool:
-        parts = [pool.submit(commands, address), pool.submit(clicks, 80, 24, address), pool.submit(clicks, 120, 40, address)]
+        parts = [pool.submit(commands, address), pool.submit(clicks, 80, 24, address), pool.submit(clicks, 120, 40, address), pool.submit(hunt, 80, 24), pool.submit(hunt, 120, 40)]
         for part in parts:
             part.result()

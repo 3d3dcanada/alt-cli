@@ -6,7 +6,7 @@ use crate::{
     tui::{
         council::MemberState,
         markdown,
-        relay::{self, State},
+        relay::{self, Kind, State},
         sources::{GROUPS, Light, SourceKey},
     },
 };
@@ -983,7 +983,7 @@ fn track(frame: &mut Frame, app: &mut App, area: Rect) {
         }
         spans.push(Span::styled(format!("{glyph} "), style(color)));
         spans.push(Span::styled(
-            format!("{} ", relay::STEPS[i].to_uppercase()),
+            format!("{} ", run.kind.steps()[i].to_uppercase()),
             style(color).add_modifier(Modifier::BOLD),
         ));
         spans.push(Span::styled(
@@ -1011,24 +1011,68 @@ fn relay_card(
     match &run.state {
         State::Paused(reason) => {
             say(String::new(), TEXT(), None);
-            let step = relay::STEPS[run.at];
+            let step = run.kind.steps()[run.at];
+            let name = run.kind.name();
             say(
-                format!("‖ Relay paused at {step} with {}: {reason}", run.who()),
+                format!("‖ {name} paused at {step} with {}: {reason}", run.who()),
                 WARN(),
                 None,
             );
+            if run.steps[run.at].is_some() {
+                say(
+                    format!("▷ run {step} again"),
+                    ACCENT(),
+                    Some(("relay-resume", json!({}))),
+                );
+            }
             say(
-                format!("▷ run {step} again"),
-                ACCENT(),
-                Some(("relay-resume", json!({}))),
-            );
-            say(
-                format!("⇄ give {step} to another source"),
+                if run.steps[run.at].is_some() {
+                    format!("⇄ give {step} to another source")
+                } else {
+                    format!("⇄ choose who takes {step}")
+                },
                 ACCENT(),
                 Some(("relay-pick", json!({"step":run.at}))),
             );
             say(
-                "✕ end the relay".into(),
+                format!("✕ end the {}", name.to_lowercase()),
+                BORDER_FOCUSED(),
+                Some(("relay-end", json!({}))),
+            );
+        }
+        State::Finished if run.kind == Kind::Hunt => {
+            say(String::new(), TEXT(), None);
+            say(
+                "✓ Hunt finished; these are opinions, not checks".into(),
+                GOOD(),
+                None,
+            );
+            for part in run.said.split(" · ") {
+                say(format!("  {part}"), TEXT(), None);
+            }
+            say(
+                "◇ read the claims on Red team".into(),
+                ACCENT(),
+                Some(("red-open", json!({}))),
+            );
+            if run.fixed() {
+                say(
+                    "↻ sweep the project again".into(),
+                    ACCENT(),
+                    Some(("red-sweep", json!({}))),
+                );
+            } else if run.left() > 0 {
+                say(
+                    match &run.steps[2] {
+                        Some(who) => format!("↻ {who} fixes what is left ({})", run.left()),
+                        None => format!("↻ choose who fixes what is left ({})", run.left()),
+                    },
+                    ACCENT(),
+                    Some(("relay-fix", json!({}))),
+                );
+            }
+            say(
+                "✕ close the hunt and keep talking".into(),
                 BORDER_FOCUSED(),
                 Some(("relay-end", json!({}))),
             );
@@ -1082,16 +1126,37 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Length(1),
     ])
     .split(area);
+    let kind = app.relay.kind;
     frame.render_widget(
-        Paragraph::new(Line::from(vec![
-            Span::styled("RELAY ", style(ACCENT()).add_modifier(Modifier::BOLD)),
-            Span::styled(
-                "One request, three hands. Click a step to choose who takes it.",
-                style(MUTED()),
-            ),
-        ])),
+        Paragraph::new(Line::styled(
+            "RELAY",
+            style(ACCENT()).add_modifier(Modifier::BOLD),
+        )),
         rows[0],
     );
+    let choose = |hunt: bool| Hit::Manage("relay-kind".into(), json!({"hunt":hunt}));
+    let head = Rect::new(rows[0].x + 6, rows[0].y, rows[0].width.saturating_sub(6), 1);
+    tabs(
+        frame,
+        app,
+        head,
+        vec![
+            ("Build something".into(), kind == Kind::Build, choose(false)),
+            ("Hunt for holes".into(), kind == Kind::Hunt, choose(true)),
+        ],
+    );
+    if app.relay.focus == 4 && !app.nav_focus {
+        let at = head.x + if kind == Kind::Build { 0 } else { 18 };
+        let buf = frame.buffer_mut();
+        for x in at..(at + 17 - u16::from(kind == Kind::Hunt)).min(head.right()) {
+            buf[(x, head.y)].set_style(Style::default().add_modifier(Modifier::UNDERLINED));
+        }
+    }
+    let about = "Click a step to choose who takes it.";
+    if head.width > 36 + about.width() as u16 {
+        let rest = Rect::new(head.x + 36, head.y, head.width - 36, 1);
+        frame.render_widget(Paragraph::new(line(about, MUTED())), rest);
+    }
     let picks = app.relay_picks();
     let cells = Layout::horizontal([
         Constraint::Fill(1),
@@ -1105,7 +1170,7 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
         let on = app.relay.focus == step && !app.nav_focus;
         let note = match (step, pick) {
             (_, None) => "skipped",
-            (1, _) => "may change files",
+            (step, _) if step == kind.writes() => "may change files",
             _ => "only reads",
         };
         let rect = cells[step * 2];
@@ -1125,7 +1190,7 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
                 if pick.is_some() { "◆" } else { "◇" },
                 if pick.is_some() { ACCENT() } else { MUTED() },
             ),
-            relay::STEPS[step],
+            kind.steps()[step],
             [
                 (&who, if pick.is_some() { TEXT() } else { MUTED() }),
                 (note, MUTED()),
@@ -1148,7 +1213,13 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
     }
     let typing = app.relay.focus == 3 && !app.nav_focus;
     frame.render_widget(
-        block(" What do you want done? · Enter starts ", typing),
+        block(
+            match kind {
+                Kind::Build => " What do you want done? · Enter starts ",
+                Kind::Hunt => " Where should it look first? May stay empty · Enter starts ",
+            },
+            typing,
+        ),
         rows[2],
     );
     editor(
@@ -1160,10 +1231,15 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     app.hits
         .push((rows[2], Hit::Manage("relay-focus".into(), json!({}))));
-    let mut help = String::from(
-        "Each step starts fresh with the transcript so far. Planning and reviewing only read; building asks the way your project's access mode says. Undo covers what the builder changed. Every step counts against its source's own plan or key.",
-    );
-    if app.conversation_open() {
+    let mut help = String::from(match kind {
+        Kind::Build => {
+            "Each step starts fresh with the transcript so far. Planning and reviewing only read; building asks the way your project's access mode says. Undo covers what the builder changed. Every step counts against its source's own plan or key."
+        }
+        Kind::Hunt => {
+            "One source looks for security mistakes, a second tries to prove each one wrong. Both only read. What they say is a claim until you or a check confirms it, and lands on Red team. Fixing is off until you choose who does it. Every step counts against its source's own plan or key."
+        }
+    });
+    if kind == Kind::Build && app.conversation_open() {
         help.insert_str(0, "The open conversation goes along. ");
     }
     frame.render_widget(
@@ -1180,15 +1256,21 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     if room.height >= 5 && app.relay_editor.text.is_empty() {
         let mut lines = vec![line("Examples · click one to start with it", ACCENT())];
-        for (n, text) in [
-            "Find a bug in this project, fix it and add a check for it.",
-            "Add a small feature I describe, with its test.",
-            "Make the slowest part of this project faster, and show the numbers.",
-            "Rewrite the README so a newcomer can start in five minutes.",
-        ]
-        .into_iter()
-        .enumerate()
-        {
+        let examples = match kind {
+            Kind::Build => [
+                "Find a bug in this project, fix it and add a check for it.",
+                "Add a small feature I describe, with its test.",
+                "Make the slowest part of this project faster, and show the numbers.",
+                "Rewrite the README so a newcomer can start in five minutes.",
+            ],
+            Kind::Hunt => [
+                "What can someone do who is not signed in?",
+                "Files, paths and names that come from outside.",
+                "What happens with text a user or a web page wrote?",
+                "Who may read or change someone else's data?",
+            ],
+        };
+        for (n, text) in examples.into_iter().enumerate() {
             lines.push(line(fit(&format!("• {text}"), room.width as usize), TEXT()));
             app.hits.push((
                 Rect::new(room.x, room.y + 1 + n as u16, room.width, 1),
@@ -1201,8 +1283,13 @@ pub(super) fn relay(frame: &mut Frame, app: &mut App, area: Rect) {
         "Start".to_owned(),
         Hit::Manage("relay-start".into(), json!({})),
     )];
-    if app.relay.run.is_some() {
-        actions.push(("Show the running relay".into(), Hit::Nav(Page::Chat)));
+    if let Some(run) = &app.relay.run {
+        let which = if run.state == State::Finished {
+            "last"
+        } else {
+            "running"
+        };
+        actions.push((format!("Show the {which} one"), Hit::Nav(Page::Chat)));
         actions.push(("End it".into(), Hit::Manage("relay-end".into(), json!({}))));
     }
     actions.push(("Council".into(), Hit::Button("council")));

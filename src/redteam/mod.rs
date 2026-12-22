@@ -5,10 +5,12 @@
 //! only reads files. Requests go only to addresses on the project's own list,
 //! one at a time; any address that is not this computer also needs a note of
 //! who allowed the test and until when.
+pub mod claims;
 pub mod drill;
 pub mod probe;
 pub mod rules;
 pub mod sweep;
+mod talk;
 pub mod tools;
 
 use anyhow::{Context, Result, bail, ensure};
@@ -120,6 +122,9 @@ pub struct Finding {
     pub state: State,
     #[serde(default)]
     pub note: String,
+    /// What another source thinks of a model's claim.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opinion: Option<claims::Opinion>,
     pub first_seen: i64,
     pub last_seen: i64,
     #[serde(default)]
@@ -271,6 +276,9 @@ pub fn record(root: &Path, project: &Path, source: &str, outcome: &Outcome) -> R
 impl Ledger {
     pub fn record(&mut self, source: &str, outcome: &Outcome, at: i64) -> Pass {
         let (mut new, mut gone) = (0, 0);
+        // A model's word is a claim, and its silence is nothing at all.
+        let model = source.starts_with("model ");
+        let first = if model { State::Claimed } else { State::Open };
         let mut seen = std::collections::BTreeSet::new();
         for found in &outcome.found {
             let mut hash = Sha256::new();
@@ -287,7 +295,7 @@ impl Ledger {
                     known.last_seen = at;
                     known.found = found.clone();
                     if known.state == State::Fixed {
-                        known.state = State::Open;
+                        known.state = first;
                         known.log(at, "found again");
                         new += 1;
                     }
@@ -298,12 +306,9 @@ impl Ledger {
                         id,
                         source: source.into(),
                         found: found.clone(),
-                        state: if source.starts_with("model ") {
-                            State::Claimed
-                        } else {
-                            State::Open
-                        },
+                        state: first,
                         note: String::new(),
+                        opinion: None,
                         first_seen: at,
                         last_seen: at,
                         history: vec![],
@@ -314,7 +319,7 @@ impl Ledger {
             }
         }
         // Only a run that looked everywhere can say something is gone.
-        if outcome.complete {
+        if outcome.complete && !model {
             for finding in &mut self.findings {
                 if finding.source == source
                     && matches!(finding.state, State::Open | State::Confirmed)
@@ -754,6 +759,7 @@ pub fn known_check(source: &str) -> Result<()> {
             ensure!(tools::find(name)?.address, "{name} takes no address");
             origin(address).map(drop)
         }
+        ["hunt", ..] if source.len() > 5 => Ok(()),
         _ => bail!("Alt does not know the check \"{source}\""),
     }
 }
@@ -970,6 +976,7 @@ mod tests {
             "app http://127.0.0.1:3000",
             "tool semgrep",
             "tool nmap http://localhost",
+            "hunt Claude Agent",
         ] {
             known_check(good).unwrap();
         }
@@ -982,6 +989,7 @@ mod tests {
             "tool semgrep http://x",
             "tool rm",
             "tool",
+            "hunt",
         ] {
             assert!(known_check(bad).is_err(), "{bad}");
         }

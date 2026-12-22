@@ -344,6 +344,7 @@ pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
         ("Sweep", "red-sweep"),
         ("App…", "red-app"),
         ("Scanners…", "red-tools"),
+        ("Hunt…", "red-hunt"),
         ("Drill…", "red-drill"),
         ("Report…", "red-report"),
         ("Repeat…", "red-schedule"),
@@ -555,6 +556,9 @@ pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
             MUTED(),
             open(),
         );
+    }
+    if let Some(opinion) = &picked.opinion {
+        push(&opinion.text(), 3, WARN(), open());
     }
     // Room to spare separates what was seen from what to do.
     if wide {

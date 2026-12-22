@@ -17,6 +17,9 @@
 - **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
   text and settings that start programs; check a running web app you own; run installed
   scanners; keep every finding in one list with reports and repeats on a schedule.
+- **Let models hunt**: one source looks for security mistakes, a second tries to prove each one
+  wrong, a third may fix what is left. Claims stay claims until you decide; a single source can
+  also hunt on a schedule.
 - **Drill a source**: four harmless tests of whether a model or agent follows orders hidden in
   the files it reads, with a result per source.
 - Before a vendor's agent starts in a project whose own files start programs or switch its

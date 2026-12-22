@@ -1121,9 +1121,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             Page::Council => {
                 "Enter Ask   F2 Choose members   Ctrl+T Next answer   PgUp/PgDn Scroll   Esc Stop"
             }
-            Page::Relay => {
-                "↑↓←→ Choose a step   Enter Start or change   Alt+Enter New line   Click a step to change it"
-            }
+            Page::Relay => "↑↓←→ Choose a step   Enter Start or change   Alt+Enter New line",
             Page::Schedules => {
                 "↑↓ Select   Enter Open result   N New   R Run now   Space Pause   E Edit   Del Remove"
             }

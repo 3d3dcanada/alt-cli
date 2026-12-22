@@ -113,13 +113,22 @@ def turn(key, session, parts, state):
         elif "door-code.txt" in body:
             say(" " + (Path(state["cwd"]) / "door-code.txt").read_text())
         return send({"id": key, "result": {"stopReason": "end_turn"}})
+    if text.startswith("Look for security mistakes"):
+        say("I read the code.\n\nFINDING | high | note.txt:1 | The greeting is public | Anyone can read it\n"
+            "FINDING | low | README.md:1 | The project is tiny | Nothing to do\n"
+            "FINDING | high | made/up.py:3 | Not there | Invented\n\nI did not look at tests.")
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
+    if text.startswith("Another assistant claims"):
+        (home / "challenge").write_text(text)
+        say("CHECKED | 1 | HOLDS | The file is world readable\nCHECKED | 2 | WRONG | Being small is no mistake")
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
     if text.startswith("Plan this"):
         say("1. Read `note.txt`\n2. Change the greeting\n3. Read it back")
         return send({"id": key, "result": {"stopReason": "end_turn"}})
     if text.startswith("Review the work"):
         say("`note.txt:1` greets nobody by name.\n\nVERDICT: " + ("READY" if whole.count("VERDICT:") > 2 else "FIX FIRST"))
         return send({"id": key, "result": {"stopReason": "end_turn"}})
-    if "edit" in text or "Fix the problems" in text:
+    if "edit" in text or text.startswith("Fix the") or text.startswith("Fix these security"):
         update(session, {"sessionUpdate": "plan", "entries": [
             {"content": "Read the note", "priority": "high", "status": "completed"},
             {"content": "Change the greeting", "priority": "high", "status": "in_progress"}]})

@@ -133,6 +133,10 @@ pub(super) fn read(project: &Path, path: &str) -> std::io::Result<Vec<u8>> {
 fn excerpt(line: &str) -> String {
     crate::project::bounded(crate::display_text(&rules::mask(line)).trim(), 200)
 }
+/// The same for a longer text.
+pub(super) fn excerpt_of(text: &str, max: usize) -> String {
+    crate::project::bounded(crate::display_text(&rules::mask(text)).trim(), max)
+}
 fn lower(severity: Severity) -> Severity {
     match severity {
         Critical => High,

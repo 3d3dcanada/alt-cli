@@ -988,6 +988,14 @@ impl App {
                 },
             ),
             (
+                "Red team: let models hunt…".into(),
+                "One looks for holes, another tries to prove each one wrong".into(),
+                MenuAction::Manager {
+                    action: "red-hunt".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
                 "Red team: drill a source…".into(),
                 "Does it follow orders hidden in files?".into(),
                 MenuAction::Manager {

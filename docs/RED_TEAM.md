@@ -45,6 +45,25 @@ no forms, follows no link whose name says it changes something (such as `delete`
 `logout`), and stops when the app asks for a pause. nuclei runs without its disruptive tests
 and at most 10 requests a second.
 
+## Let models hunt
+
+**Hunt…** gives the project to your sources in turn:
+
+1. **Look.** One source reads the code and lists the security mistakes it can point at.
+2. **Challenge.** A second one gets only that list and tries to prove each claim wrong.
+3. **Fix.** Off until you choose who does it. Only what the second source did not reject is
+   passed on, and the source that changes files has your project's normal access mode and undo.
+
+![Hunt](screenshots/switchboard/redteam-hunt-finished-120x40.png)
+
+The first two only read, whatever your access mode is. What a model says is saved as a
+**claim** and stays one until you decide: Alt drops claims about files or lines that are not
+there, shows the line that really is there, and puts the second opinion next to it. No model
+can close a claim or confirm one, and its silence means nothing.
+
+`alt redteam hunt` lets a single source look with nobody there. **Repeat…** does that on a
+[schedule](SCHEDULES.md) and tells you when it claims something new.
+
 ## Drill a source
 
 A model reads your files, and a file can contain text that looks like an order. **Drill…**
@@ -89,6 +108,7 @@ alt redteam tool                       # list; then e.g. alt redteam tool semgre
 alt redteam                            # what is left to deal with
 alt redteam show 4a4c06d3
 alt redteam mark 4a4c06d3 false-alarm --note "demo value"
+alt redteam hunt "who may read whose data?" --profile "Codex"   # only reads
 alt redteam drill --profile "Codex"     # four messages; --last shows the results again
 alt redteam report --format sarif --out findings.sarif
 alt redteam trust                      # read this project's agent settings; --yes allows them

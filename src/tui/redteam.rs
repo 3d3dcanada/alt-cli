@@ -22,7 +22,7 @@ impl RedTeam {
 }
 pub const SHELVES: [&str; 3] = ["To deal with", "Not a problem", "Fixed"];
 /// What an empty page offers: name, words, action.
-pub const STARTS: [(&str, &str, &str); 4] = [
+pub const STARTS: [(&str, &str, &str); 5] = [
     (
         "Sweep this project",
         "Secrets, risky code, hidden text, programs that start by themselves.",
@@ -37,6 +37,11 @@ pub const STARTS: [(&str, &str, &str); 4] = [
         "Run a scanner",
         "semgrep, gitleaks, osv-scanner, trivy, nuclei, nmap: whichever you have.",
         "red-tools",
+    ),
+    (
+        "Let models hunt",
+        "One source looks for holes, another tries to prove each one wrong.",
+        "red-hunt",
     ),
     (
         "Drill a source",
@@ -311,6 +316,8 @@ impl App {
                 });
             }
 
+            "red-hunt" => return self.manage_relay("relay-kind", json!({"hunt":true})),
+
             // ---- Injection drill -------------------------------------------
             "red-drill" => {
                 if self.config.profiles.is_empty() {
@@ -579,6 +586,12 @@ impl App {
                 if !f.found.shown.is_empty() {
                     body.push_str(&format!("\n{}\n", f.found.shown));
                 }
+                if f.state == State::Claimed {
+                    body.push_str("\nA model says so; nothing has checked it. Look at the place yourself, then press C if it is real or N if not.\n");
+                }
+                if let Some(opinion) = &f.opinion {
+                    body.push_str(&format!("\nA second opinion\n{}\n", opinion.text()));
+                }
                 body.push_str(&format!("\nWhat to do\n{}\n", f.found.fix));
                 if !f.note.is_empty() {
                     body.push_str(&format!("\nYour note\n{}\n", f.note));
@@ -717,6 +730,13 @@ impl App {
                         format!("Run {}", t.id),
                         t.what.into(),
                         format!("tool {}", t.id),
+                    ));
+                }
+                for name in self.config.profiles.keys() {
+                    items.push((
+                        format!("Let {name} hunt"),
+                        "Only reads; counts towards its plan or key".into(),
+                        format!("hunt {name}"),
                     ));
                 }
                 let items = items

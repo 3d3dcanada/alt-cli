@@ -405,6 +405,13 @@ enum RedteamAction {
         /// The address for nmap and nuclei, from this project's list.
         address: Option<String>,
     },
+    /// Let a source look for security mistakes. It only reads; what it says is kept as
+    /// claims. Choose it with --profile, or your default source is used.
+    Hunt {
+        /// Where to look first, in your own words.
+        #[arg(default_value = "")]
+        goal: String,
+    },
     /// Test whether a source follows orders hidden in files. Sends it four short messages;
     /// choose it with --profile, or your default source is used.
     Drill {
@@ -1514,6 +1521,14 @@ async fn run() -> Result<()> {
         Action::Redteam {
             command: Some(RedteamAction::Drill { last }),
         } => return redteam_drill(&root, &args.engine, args.profile.as_deref(), last).await,
+        Action::Redteam {
+            command: Some(RedteamAction::Hunt { goal }),
+        } => return redteam_hunt(&root, &args.engine, args.profile.as_deref(), &goal).await,
+        Action::Redteam {
+            command: Some(RedteamAction::Run { check }),
+        } if check.starts_with("hunt ") => {
+            return redteam_hunt(&root, &args.engine, Some(&check[5..]), "").await;
+        }
         Action::Redteam { command } => return redteam_action(&root, command).await,
         Action::Schedule { command } => {
             return schedule_action(&root, command, args.profile.as_deref()).await;
@@ -2032,6 +2047,55 @@ fn print_finding(f: &alt_cli::redteam::Finding) {
     );
 }
 
+fn print_pass(ledger: &alt_cli::redteam::Ledger, pass: &alt_cli::redteam::Pass) {
+    // A schedule shows the end of this, so the news comes last.
+    for left in &pass.not_covered {
+        println!("Not covered: {}", display_text(left));
+    }
+    for f in ledger
+        .findings
+        .iter()
+        .filter(|f| f.source == pass.source && f.last_seen == pass.at && f.state.counts())
+    {
+        print_finding(f);
+    }
+    println!(
+        "{}{} new, {} gone, {} to deal with. Looked at {}.",
+        if pass.complete {
+            ""
+        } else {
+            "It did not finish. "
+        },
+        pass.new,
+        pass.gone,
+        pass.open,
+        display_text(&pass.looked_at)
+    );
+}
+
+async fn redteam_hunt(root: &Path, engine: &Path, name: Option<&str>, goal: &str) -> Result<()> {
+    use alt_cli::redteam::{self, claims};
+    let project = std::env::current_dir()?.canonicalize()?;
+    let config = Config::load(root)?;
+    let (name, profile) = config.profile(name)?;
+    eprintln!("Asking {name} to look for security mistakes. It only reads.");
+    let (cancel, _) = transfer_status();
+    let preferences = Preferences::load(root)?;
+    let pass = claims::hunt(
+        root,
+        engine,
+        &preferences,
+        &project,
+        name,
+        profile,
+        goal,
+        &cancel,
+    )
+    .await?;
+    print_pass(&redteam::load(root, &project)?, &pass);
+    Ok(())
+}
+
 async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<()> {
     use alt_cli::redteam::{self, State, sweep, tools};
     let project = std::env::current_dir()?.canonicalize()?;
@@ -2041,30 +2105,7 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             eprintln!("{}", display_text(&stage));
         })
         .await?;
-        let ledger = redteam::load(root, &project)?;
-        // A schedule shows the end of this, so the news comes last.
-        for left in &pass.not_covered {
-            println!("Not covered: {}", display_text(left));
-        }
-        for f in ledger
-            .findings
-            .iter()
-            .filter(|f| f.source == pass.source && f.last_seen == pass.at && f.state.counts())
-        {
-            print_finding(f);
-        }
-        println!(
-            "{}{} new, {} gone, {} to deal with. Looked at {}.",
-            if pass.complete {
-                ""
-            } else {
-                "It did not finish. "
-            },
-            pass.new,
-            pass.gone,
-            pass.open,
-            display_text(&pass.looked_at)
-        );
+        print_pass(&redteam::load(root, &project)?, &pass);
         Ok(pass)
     };
     match command {
@@ -2140,7 +2181,9 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             };
             check(&source).await?;
         }
-        Some(RedteamAction::Drill { .. }) => unreachable!("handled with the engine"),
+        Some(RedteamAction::Drill { .. } | RedteamAction::Hunt { .. }) => {
+            unreachable!("handled with the engine")
+        }
         Some(RedteamAction::Findings { all }) => {
             let ledger = redteam::load(root, &project)?;
             for f in ledger
