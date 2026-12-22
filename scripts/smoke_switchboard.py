@@ -315,6 +315,44 @@ def tools():
     print("PASS: a tool connected once reaches a subscription, as ticked, without its key")
 
 
+def check_everything():
+    """One list for every source and part, that leads to where a problem is dealt with."""
+    import subprocess
+    from capture_switchboard import binary
+    with tempfile.TemporaryDirectory(prefix="alt-check-") as root:
+        desk = Desk(root, 80, 24)
+        try:
+            (desk.homes["Codex"] / "signed-in").unlink()
+            config = desk.state / "config.toml"
+            broken = ('\n[profiles."Paid API"]\nprovider = "openai"\nendpoint = "http://127.0.0.1:9/v1"\nmodel = "m"\n'
+                      'api_key_env = "ALT_SMOKE_KEY"\ncontext_tokens = 8192\nmax_turns = 5\n')
+            run = lambda: subprocess.run([str(binary), "--data-dir", str(desk.state), "doctor", "--all"], cwd=desk.project,
+                                         capture_output=True, text=True)
+            fine = run()
+            assert fine.returncode == 0 and "Nothing to fix" in fine.stdout, fine
+            assert "✓ Claude Agent" in fine.stdout and "is not signed in" in fine.stdout, fine.stdout
+            assert all(prompts(desk, name) == [] for name in desk.homes), "a check sent a message"
+            config.write_text(config.read_text() + broken)
+            bad = run()
+            assert bad.returncode != 0 and "✗ Paid API" in bad.stdout and "ALT_SMOKE_KEY" in bad.stdout, bad
+        finally:
+            desk.close()
+        desk = Desk.again(desk)
+        try:
+            desk.wait("Home")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("check everything\r")
+            desk.wait("1 to fix", 30)
+            desk.click("✗ Paid API")
+            desk.wait("Continue opens the place")
+            desk.send("\r")
+            desk.wait("paste your API key")
+        finally:
+            desk.close()
+    print("PASS: one check covers every source, sends nothing, and leads to the fix")
+
+
 def saved_key():
     """`alt keys` stores a piped value privately and never prints it."""
     import subprocess
@@ -343,6 +381,7 @@ if __name__ == "__main__":
     from concurrent.futures import ThreadPoolExecutor
     saved_key()
     with ThreadPoolExecutor() as pool:
-        extra = pool.submit(tools)
+        extra = [pool.submit(tools), pool.submit(check_everything)]
         list(pool.map(lambda size: journey(*size), [(120, 40), (80, 24)]))
-        extra.result()
+        for part in extra:
+            part.result()

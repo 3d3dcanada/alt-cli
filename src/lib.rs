@@ -40,6 +40,7 @@ pub fn display_text(text: &str) -> String {
 
 pub mod packs;
 pub mod params;
+pub mod preflight;
 pub mod presets;
 pub mod probe;
 

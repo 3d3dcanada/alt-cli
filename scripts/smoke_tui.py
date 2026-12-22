@@ -61,16 +61,23 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
             output.extend(data)
             terminal_stream.feed(data)
 
+    def shown():
+        try:
+            return "\n".join(screen.display)
+        except IndexError:
+            # Half of a wide character was replaced; the rest of the frame is still to be read.
+            return ""
+
     def wait_for(needle, timeout=10):
         global checkpoint
         start = time.monotonic()
         while time.monotonic() - start < timeout:
             pump()
-            if needle.decode() in "\n".join(screen.display):
+            if needle.decode() in shown():
                 checkpoint = len(output)
                 return
             if process.poll() is not None: break
-        raise AssertionError(f"Missing terminal text {needle!r}; exit={process.poll()}; screen:\n" + "\n".join(screen.display))
+        raise AssertionError(f"Missing terminal text {needle!r}; exit={process.poll()}; screen:\n" + shown())
 
     def send(data):
         global checkpoint

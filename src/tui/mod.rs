@@ -31,6 +31,7 @@ pub fn record(event: &Event) -> Value {
 mod council;
 mod management;
 mod markdown;
+mod preflight;
 mod redteam;
 mod relay;
 mod schedules;

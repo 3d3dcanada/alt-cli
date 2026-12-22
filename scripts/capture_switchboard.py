@@ -41,6 +41,17 @@ class Desk:
         head = f'default_profile = "{names[0]}"\n\n' if names else 'default_profile = ""\n[profiles]\n'
         (self.state / "config.toml").write_text(head + "\n".join(profiles))
         (self.state / "preferences.toml").write_text(f'project = "{self.project}"\nmouse = {str(mouse).lower()}\nmotion = "off"\n')
+        self.start(columns, lines)
+
+    @classmethod
+    def again(cls, old):
+        """Open Alt a second time with what the first one left."""
+        desk = cls.__new__(cls)
+        desk.project, desk.state, desk.homes = old.project, old.state, old.homes
+        desk.start(old.screen.columns, old.screen.lines)
+        return desk
+
+    def start(self, columns, lines):
         self.master, self.slave = pty.openpty()
         fcntl.ioctl(self.slave, termios.TIOCSWINSZ, struct.pack("HHHH", lines, columns, 0, 0))
         env = {k: v for k, v in os.environ.items() if not k.endswith("_API_KEY") and not k.startswith(("CLAUDE", "ANTHROPIC"))}
@@ -140,6 +151,13 @@ def run(columns, lines, out):
             desk.send("\x1b4")
             desk.wait("SWITCHBOARD")
             desk.shot(out / f"connected-{size}")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("check everything\r")
+            desk.wait("to know", 30)
+            desk.shot(out / f"check-{size}")
+            desk.send("\x1b")
+            desk.pump(0.3)
             desk.click("Subscriptions")
             desk.wait("GitHub Copilot")
             desk.shot(out / f"subscriptions-{size}")

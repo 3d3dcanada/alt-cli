@@ -36,6 +36,10 @@ Alt opens on Home without any configuration. When Home offers **Install agent
 engine**, accept it (a pinned, checksummed Goose build). Building Alt downloads no
 model weights.
 
+To try a new version beside the one you use, run `bash scripts/pc-trial.sh` and follow
+[the trial](docs/PC_TRIAL.md). `Ctrl+P` → **Check everything** shows at any time what works and
+what does not.
+
 ## 2. Choose a source
 
 Home offers three ways in, and **Sources** (Alt+4) lists everything:

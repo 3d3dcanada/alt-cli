@@ -16,6 +16,7 @@ alt init --provider ollama --model YOUR_MODEL --uncensored
 # Alternative for a new configuration:
 # alt init --model YOUR_MODEL --endpoint http://127.0.0.1:1234/v1 --uncensored
 alt doctor
+alt doctor --all              # every source, tools, schedules and this project
 alt hardware
 alt build-info
 ```
@@ -25,7 +26,9 @@ or edit profiles. Ollama uses its server root; OpenAI-compatible endpoints norma
 include `/v1`. Mark `--uncensored` only when that is the artifact you selected.
 It records a user/publisher claim; it does not alter the model.
 
-`doctor` checks inventory and the engine protocol without inference. `hardware`
+`doctor` checks inventory and the engine protocol without inference. `doctor --all` starts
+each installed agent, contacts each saved address and looks at everything else Alt uses; it
+sends no message, and exits with an error only when something is broken. `hardware`
 reports detected resources and guidance; `build-info` prints embedded provenance
 without opening saved state. An external server's native context must be set in
 that application; changing Alt's budget does not configure the server.

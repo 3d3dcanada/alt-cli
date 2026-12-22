@@ -706,7 +706,7 @@ impl App {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
             &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27, 28],
-            &[8, 17, 12, 29, 30, 31],
+            &[8, 17, 12, 29, 30, 31, 32],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
         ];
@@ -901,6 +901,10 @@ impl App {
                 "This project's own agent settings".into(),
                 "Read and allow the hooks and tools a coding agent would start here.".into(),
             ),
+            (
+                "Check everything".into(),
+                "Every source, the engine, this project, tools and schedules. Sends no message.".into(),
+            ),
         ]
     }
 
@@ -984,6 +988,15 @@ impl App {
                 "semgrep, gitleaks, trivy, nuclei, nmap and more, if installed".into(),
                 MenuAction::Manager {
                     action: "red-tools".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Check everything".into(),
+                "Every source, the engine, this project, tools and schedules; sends no message"
+                    .into(),
+                MenuAction::Manager {
+                    action: "desk-check".into(),
                     state: serde_json::json!({}),
                 },
             ),

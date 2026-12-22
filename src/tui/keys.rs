@@ -834,6 +834,7 @@ impl App {
             29 => return self.manager_action("sched-open", serde_json::json!({})),
             30 => return self.manager_action("red-open", serde_json::json!({})),
             31 => return self.manager_action("red-trust", serde_json::json!({})),
+            32 => return self.manager_action("desk-check", serde_json::json!({})),
             23 => return self.manager_action("motion", serde_json::json!({})),
             12 => return self.manager_action("manage-tools", serde_json::json!({})),
             13 => return self.manager_action("manage-storage", serde_json::json!({})),

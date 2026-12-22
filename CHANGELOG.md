@@ -17,6 +17,10 @@
 - **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
   text and settings that start programs; check a running web app you own; run installed
   scanners; keep every finding in one list with reports and repeats on a schedule.
+- **Check everything** (`Ctrl+P`, Settings, `alt doctor --all`): every source, the engine, this
+  project, tools and schedules in one list; each problem opens the place to fix it.
+- **Trial on your own computer**: `scripts/pc-trial.sh` builds this version beside the one you
+  use, and [docs/PC_TRIAL.md](docs/PC_TRIAL.md) says what to try and what to expect.
 - **Messages wait their turn.** Send the next one while a source works; it goes out when the
   answer is done, and comes back to you if you stop it.
 - **Pictures.** Drop one on the window, press Ctrl+V or write `@shot.png`. It reaches

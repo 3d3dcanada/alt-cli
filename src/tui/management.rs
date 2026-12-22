@@ -61,6 +61,17 @@ impl App {
             self.dialog = None;
             return Ok(());
         }
+        if action.starts_with("desk-") {
+            return self.manage_check(action, state);
+        }
+        if action == "engine-install" {
+            self.dialog = None;
+            self.install_dialog(crate::runtime::Component::Engine);
+            return Ok(());
+        }
+        if action == "project-pick" {
+            return self.action("project");
+        }
         if action.starts_with("council-") {
             return self.manage_council(action, state);
         }

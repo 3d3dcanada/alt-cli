@@ -326,7 +326,12 @@ enum Action {
         api_key_env: Option<String>,
     },
     /// Check the model endpoint and ACP engine without running inference.
-    Doctor,
+    Doctor {
+        /// Check every source, the engine, this project, tools and schedules. Starts
+        /// each installed agent and contacts each saved address; sends no message
+        #[arg(long)]
+        all: bool,
+    },
     /// Browse, import, or download models; no subcommand lists server models.
     Models {
         /// Only list server models whose id contains every word (hosted catalogs are long).
@@ -1521,6 +1526,11 @@ async fn run() -> Result<()> {
         Action::Redteam {
             command: Some(RedteamAction::Drill { last }),
         } => return redteam_drill(&root, &args.engine, args.profile.as_deref(), last).await,
+        // A new desk has no configuration, and that is one of its answers.
+        Action::Doctor { all: true } => {
+            private_dir(&root)?;
+            return check_all(&root.canonicalize()?, &args.engine).await;
+        }
         Action::Redteam {
             command: Some(RedteamAction::Hunt { goal }),
         } => return redteam_hunt(&root, &args.engine, args.profile.as_deref(), &goal).await,
@@ -1709,7 +1719,7 @@ async fn run() -> Result<()> {
     if let Some(warning) = alt_cli::project::broad_root_warning(&cwd) {
         eprintln!("Warning: {warning}");
     }
-    if matches!(command, Action::Doctor) {
+    if matches!(command, Action::Doctor { .. }) {
         let access = args.access.unwrap_or(preferences.access_policy);
         return doctor(&root, &cwd, found.as_deref(), profile, &preferences, access).await;
     }
@@ -2417,6 +2427,25 @@ async fn schedule_action(
 
 /// Prints every line it can establish, even with no engine or an unreachable
 /// endpoint, then fails if anything it found is broken.
+async fn check_all(root: &Path, engine: &Path) -> Result<()> {
+    use alt_cli::preflight;
+    eprintln!("Checking every source. No message is sent to any model.");
+    let lines = preflight::look(root, engine, &std::env::current_dir()?, |_, _| {}).await?;
+    let wide = lines
+        .iter()
+        .map(|l| l.what.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(32);
+    for line in &lines {
+        println!("{} {:wide$}  {}", line.mark.sign(), line.what, line.said);
+    }
+    let (said, good) = preflight::summary(&lines);
+    println!("\n{said}");
+    ensure!(good, "Something needs attention; see the lines marked ✗");
+    Ok(())
+}
+
 async fn doctor(
     root: &Path,
     cwd: &Path,

@@ -840,6 +840,11 @@ impl App {
                     }
                 }
             }
+            "source-menu" => {
+                let name = state["name"].as_str().context("Which source?")?.to_owned();
+                self.set_page(Page::Connections);
+                self.connection_menu(&name)?;
+            }
             "source-key" => {
                 let name = text("name")?;
                 let key = self
