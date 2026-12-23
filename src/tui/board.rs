@@ -252,17 +252,11 @@ pub(super) fn home(frame: &mut Frame, app: &mut App, area: Rect) {
     let recent: Vec<_> = app
         .sessions
         .iter()
-        // An unused conversation has nothing to pick up.
-        .filter(|s| !s.archived && s.title != "New conversation")
+        // One row for each job, whatever its number of steps; an unused
+        // conversation has nothing to pick up.
+        .filter(|s| !s.archived && s.latest && s.title != "New conversation")
         .take(if area.height >= 34 { 6 } else { 3 })
-        .map(|s| {
-            let model = if s.model == "default" {
-                "agent"
-            } else {
-                &s.model
-            };
-            (s.id.clone(), s.title.clone(), model.to_owned())
-        })
+        .map(|s| (s.id.clone(), s.title.clone(), s.source.clone()))
         .collect();
     let show_recent = tall && !recent.is_empty();
     let rows = Layout::vertical([
@@ -477,18 +471,18 @@ pub(super) fn home(frame: &mut Frame, app: &mut App, area: Rect) {
     if show_recent {
         frame.render_widget(block(" Pick up where you left off ", false), rows[4]);
         let inner = inset(rows[4], 1, 1);
-        for (y, (id, title, model)) in recent.into_iter().enumerate() {
+        for (y, (id, title, source)) in recent.into_iter().enumerate() {
             let rect = Rect::new(inner.x, inner.y + y as u16, inner.width, 1);
             let room = inner.width as usize;
-            let model = fit(&model, room / 4);
-            let title = fit(&title, room.saturating_sub(model.width() + 5));
-            let gap = room.saturating_sub(title.width() + model.width() + 4);
+            let source = fit(&source, room / 4);
+            let title = fit(&title, room.saturating_sub(source.width() + 5));
+            let gap = room.saturating_sub(title.width() + source.width() + 4);
             frame.render_widget(
                 Paragraph::new(Line::from(vec![
                     Span::styled(" ↩ ", style(ACCENT())),
                     Span::styled(title, style(TEXT())),
                     Span::raw(" ".repeat(gap)),
-                    Span::styled(model, style(MUTED())),
+                    Span::styled(source, style(MUTED())),
                 ])),
                 rect,
             );

@@ -76,10 +76,14 @@ impl App {
         }
         if alt
             && let KeyCode::Char(c) = key.code
-            && let Some(n) = c.to_digit(10)
-            && n <= 9
+            && let Some(page) = Page::at_digit(c)
         {
-            self.set_page(Page::ALL[if n == 0 { 9 } else { n as usize - 1 }]);
+            self.set_page(page);
+            return Ok(());
+        }
+        // The other pages of this place.
+        if alt && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            self.set_page(self.page.beside(key.code == KeyCode::Right));
             return Ok(());
         }
         if ctrl {
@@ -146,15 +150,7 @@ impl App {
             return Ok(());
         }
         if self.nav_focus {
-            match key.code {
-                KeyCode::Down => self.nav_index = (self.nav_index + 1) % Page::ALL.len(),
-                KeyCode::Up => {
-                    self.nav_index = (self.nav_index + Page::ALL.len() - 1) % Page::ALL.len()
-                }
-                KeyCode::Enter | KeyCode::Right => self.set_page(Page::ALL[self.nav_index]),
-                _ => {}
-            }
-            return Ok(());
+            return self.nav_key(key);
         }
         if self.source_search && self.page == Page::Connections {
             match key.code {
@@ -280,6 +276,7 @@ impl App {
                 KeyCode::Char('r') => self.action("rename")?,
                 KeyCode::Char('e') => self.action("export")?,
                 KeyCode::Char('a') => self.action("show-archived")?,
+                KeyCode::Char('s') => self.action("show-steps")?,
                 KeyCode::Delete => self.action("archive")?,
                 _ => {}
             },
@@ -352,6 +349,7 @@ impl App {
                 }
                 _ => self.council_editor.key(key, false),
             },
+            Page::Automations => self.automations_key(key),
             Page::Relay => self.relay_key(key)?,
             Page::Schedules => self.schedules_key(key)?,
             Page::RedTeam => self.redteam_key(key)?,
@@ -692,6 +690,12 @@ impl App {
             }
             "show-archived" => {
                 self.archived = !self.archived;
+                self.refresh_sessions()?;
+            }
+            // A relay, a council or a change of source makes several
+            // conversations of one job; they are listed as one until asked.
+            "show-steps" => {
+                self.every_part = !self.every_part;
                 self.refresh_sessions()?;
             }
             "archive" => {

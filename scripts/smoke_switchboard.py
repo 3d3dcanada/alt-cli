@@ -266,6 +266,32 @@ def journey(columns, lines):
             desk.send("\r")
             desk.click("Continue with this")
             desk.wait("Continued from the council")
+
+            # One job is one row, whatever its number of steps and sources.
+            desk.click("Conversations" if columns >= 85 else "Saved")
+            desk.wait("Saved work")
+            desk.wait("4 steps")
+            assert desk.text.count("edit the note for me") == 1, desk.text
+            assert "Plan this" not in desk.text and "Review the work" not in desk.text, desk.text
+            desk.click("Show steps")
+            desk.wait("Council · ")
+            desk.send("/not too much\r")
+            desk.wait("Review · ")
+            assert "Plan · " in desk.text and "Build · " in desk.text, desk.text
+            desk.click("Hide steps")
+            desk.wait("steps · ")
+            desk.send("/\x15\r")
+            if lines >= 30:
+                desk.send("\x1b1")
+                desk.wait("Pick up where you left off")
+                desk.wait("edit the note for me")
+                assert "Plan this" not in desk.text and "Council ·" not in desk.text, desk.text
+            # Five places by click, and the pages of the open one.
+            for place, page in (("4 Sources", "Models"), ("5 Settings", "Help"), ("3 Automations", "Red team"), ("2 Chat", "Terminal jobs" if columns >= 85 else "Jobs")):
+                desk.click(place)
+                desk.click(page)
+                name = {"Jobs": "Terminal jobs"}.get(page, page)
+                desk.wait(f"{place[2:]} › {name}")
             desk.send("\x11")
         finally:
             desk.close()

@@ -162,7 +162,7 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         wait_for(b"waiting")
         send(b"\x1b")
         wait_saved(lambda rows: any(e["type"] == "turn_end" and e["data"]["stopReason"] == "cancelled" for e in rows))
-        send(b"\x1b5")
+        send(b"\x1b6")
         wait_for(b"Saved work")
         send(b"/tools\r")
         send(b"r")
@@ -196,7 +196,7 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         wait_for(b"Choose your model")
         send(b"\r")
         wait_for(b"Connection saved")
-        send(b"\x1b3")
+        send(b"\x1b4\x1b[1;3C")
         wait_for(b"On this computer")
         send(b"i")
         wait_for(b"Import a GGUF model")
@@ -208,7 +208,7 @@ with tempfile.TemporaryDirectory(prefix="alt-tui-smoke-") as directory:
         wait_for(b"Model verified and added")
         assert len(list((state / "models").glob("*.json"))) == 1
         assert (project / "sample.gguf").exists()
-        for page in [b"\x1b6", b"\x1b7", b"\x1b1"]:
+        for page in [b"\x1b3", b"\x1b5", b"\x1b7", b"\x1b1"]:
             send(page)
             pump(0.1)
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))

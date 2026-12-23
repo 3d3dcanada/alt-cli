@@ -42,7 +42,7 @@ process. Use the reviewed edit tool for file-version undo.
 
 ## Task progress
 
-Open **Task progress** (Alt+8), or the Workspace's Task button. It shows the goal,
+Open **Task progress** (Alt+8), or Chat's Task button. It shows the goal,
 Inspect → Plan → Edit → Test → Results phase, current evidence, next action, and
 tracked changes. The application derives edit/check status from its own records;
 a model's claim of success cannot turn a failed check into a pass.

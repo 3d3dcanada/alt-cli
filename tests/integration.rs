@@ -139,10 +139,16 @@ fn session_recovery_and_profile_validation() {
     assert_eq!(recent.last().unwrap()["index"], 649);
     assert_eq!(store.history("s1").unwrap().len(), 651);
     store.rename("s1", "A project check").unwrap();
-    assert_eq!(store.summaries("project check", false).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .summaries("project check", false, false)
+            .unwrap()
+            .len(),
+        1
+    );
     store.archive("s1", true).unwrap();
-    assert!(store.summaries("", false).unwrap().is_empty());
-    assert_eq!(store.summaries("", true).unwrap().len(), 1);
+    assert!(store.summaries("", false, false).unwrap().is_empty());
+    assert_eq!(store.summaries("", true, false).unwrap().len(), 1);
     store.archive("s1", false).unwrap();
     assert_eq!(alt_cli::display_text("\x1b]52;bad\x07ok\n"), "]52;badok\n");
 }

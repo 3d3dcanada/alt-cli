@@ -24,6 +24,7 @@ interface that works with any subscription and any API. Built on
 | S16 | Messages that wait their turn, pictures, MCP tools for subscriptions too | `pictures.rs`, `extensions.rs`, `tui/draft.rs`, [Sources](SOURCES.md#messages-pictures-and-tools) |
 | S17 | One check for every source and part; trial on the owner's computer | `preflight.rs`, `tui/preflight.rs`, `scripts/pc-trial.sh`, [Trial](PC_TRIAL.md) |
 | S18 | Two independent reviews of S12 to S17: 24 findings, fixed with a test for each | `redteam/`, `workspace.rs`, `preflight.rs`, `extensions.rs`, `pictures.rs` |
+| S19 | Five places instead of 15 pages; Home and Conversations list a job once | `tui/places.rs`, `tui/nav.rs`, `store.rs`, [Guide](WORKSPACE_GUIDE.md#five-places) |
 
 ## How it was checked
 

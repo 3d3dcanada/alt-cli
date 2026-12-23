@@ -286,7 +286,7 @@ def clicks(columns, lines, address):
             desk.send("\x1b")
             desk.pump(0.4)
             # The exchange is kept, but not among the user's own conversations.
-            desk.send("\x1b5")
+            desk.send("\x1b6")
             desk.pump(1)
             assert "Injection drill" not in desk.text, desk.text
             desk.send("a")

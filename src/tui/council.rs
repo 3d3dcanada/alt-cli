@@ -6,6 +6,7 @@ use crate::{
     config::Provider,
     display_text,
     engine::Event,
+    store::Part,
     workspace::{self, Command, Handoff, Update, Workspace},
 };
 use anyhow::{Context, Result, ensure};
@@ -37,6 +38,8 @@ pub struct Council {
     /// Saved connections the user ticked.
     pub picked: Vec<String>,
     pub question: String,
+    /// What the members' conversations are saved under.
+    job: String,
     pub members: Vec<Member>,
     pub focus: usize,
 }
@@ -232,6 +235,10 @@ impl App {
             from: from.into(),
             messages,
         });
+        self.part = Some(Part {
+            of: self.council.job.clone(),
+            ..Part::default()
+        });
         self.start_workspace(None)
     }
 
@@ -362,6 +369,8 @@ impl App {
         let mut preferences = self.preferences.clone();
         preferences.access_policy = crate::project::Policy::ReviewOnly;
         self.council.question = question;
+        let job = uuid::Uuid::new_v4().to_string();
+        self.council.job = job.clone();
         self.council.focus = 0;
         self.council.members = picked
             .into_iter()
@@ -375,6 +384,11 @@ impl App {
                     resume: None,
                     sign_in: None,
                     handoff: None,
+                    part: Some(Part {
+                        of: job.clone(),
+                        title: Some(self.council.question.clone()),
+                        name: "Council".into(),
+                    }),
                     journal: false,
                 })),
                 name,

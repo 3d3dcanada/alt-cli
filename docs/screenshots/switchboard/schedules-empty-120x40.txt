@@ -1,21 +1,21 @@
-  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source cb18cf5 modified  
-  Schedules                                                                                         Ready when you are  
+  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source baf1a09 modified  
+  Automations › Schedules                                                                           Ready when you are  
   ◇ greeter ━━━ ◇ Antigravity ━━━ ◇ Fixture Large ━━━ ◇ High effort ━━━ ◇ Plan mode                                     
     1 Home          │ SCHEDULES Messages and commands that run by themselves.                                           
-    2 Workspace     │ ◇ They run only while Alt is open · click to keep them running                                    
-    3 Models        │                                                                                                   
-    4 Sources       │ Nothing is scheduled yet. Click one to start with it:                                             
-    5 Conversations │                                                                                                   
-    6 Settings      │ ◇ Morning summary · weekdays at 8:30                                                              
-    7 Help          │   Look at what changed in this project since yesterday. Say what is risky or unfinished, in five… 
-    8 Task progress │                                                                                                   
-    9 Project files │ ◇ Nightly review · every day at 2:00                                                              
-    0 Terminal jobs │   Review the newest changes in this project for bugs. List real problems only, worst first, with… 
-    · Context & mem │                                                                                                   
-    · Council       │ ◇ Weekly tidy-up list · friday at 16:00                                                           
-    · Relay         │   List the five most useful clean-ups in this project, with the reason and the effort for each. … 
-  ▸ · Schedules     │                                                                                                   
-    · Red team      │ ◇ Back up my Alt data · sunday at 12:00                                                           
+                    │ ◇ They run only while Alt is open · click to keep them running                                    
+    2 Chat          │                                                                                                   
+                    │ Nothing is scheduled yet. Click one to start with it:                                             
+    3 Automations   │                                                                                                   
+      Relay         │ ◇ Morning summary · weekdays at 8:30                                                              
+      Council       │   Look at what changed in this project since yesterday. Say what is risky or unfinished, in five… 
+  ▸   Schedules     │                                                                                                   
+      Red team      │ ◇ Nightly review · every day at 2:00                                                              
+                    │   Review the newest changes in this project for bugs. List real problems only, worst first, with… 
+    4 Sources       │                                                                                                   
+                    │ ◇ Weekly tidy-up list · friday at 16:00                                                           
+    5 Settings      │   List the five most useful clean-ups in this project, with the reason and the effort for each. … 
+                    │                                                                                                   
+                    │ ◇ Back up my Alt data · sunday at 12:00                                                           
                     │   alt state backup "$HOME/alt-backup-$(date +%F).tar.gz"                                          
                     │                                                                                                   
                     │                                                                                                   

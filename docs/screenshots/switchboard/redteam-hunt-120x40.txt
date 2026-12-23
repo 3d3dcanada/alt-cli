@@ -1,21 +1,21 @@
-  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source cb18cf5 modified  
-  Relay                                                                                             Ready when you are  
+  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source baf1a09 modified  
+  Automations › Relay                                                                               Ready when you are  
   ◇ greeter ━━━ ◇ Antigravity ━━━ ◇ Fixture Large ━━━ ◇ High effort ━━━ ◇ Plan mode                                     
     1 Home          │ RELAY  Build something   Hunt for holes   Click a step to choose who takes it.                    
-    2 Workspace     │ ╭ ◆ Look ────────────────────╮   ╭ ◆ Challenge ────────────────╮   ╭ ◇ Fix ─────────────────────╮ 
-    3 Models        │ │ Antigravity                │━━▸│ Claude Agent                │━━▸│ nobody                     │ 
-    4 Sources       │ │ only reads                 │   │ only reads                  │   │ skipped                    │ 
-    5 Conversations │ ╰────────────────────────────╯   ╰─────────────────────────────╯   ╰────────────────────────────╯ 
-    6 Settings      │ ╭ Where should it look first? May stay empty · Enter starts ────────────────────────────────────╮ 
-    7 Help          │ │                                                                                               │ 
-    8 Task progress │ │                                                                                               │ 
-    9 Project files │ │                                                                                               │ 
-    0 Terminal jobs │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
-    · Context & mem │  One source looks for security mistakes, a second tries to prove each one wrong. Both only read.  
-    · Council       │  What they say is a claim until you or a check confirms it, and lands on Red team. Fixing is off  
-  ▸ · Relay         │  until you choose who does it. Every step counts against its source's own plan or key.            
-    · Schedules ●2  │                                                                                                   
-    · Red team      │                                                                                                   
+                    │ ╭ ◆ Look ────────────────────╮   ╭ ◆ Challenge ────────────────╮   ╭ ◇ Fix ─────────────────────╮ 
+    2 Chat          │ │ Antigravity                │━━▸│ Claude Agent                │━━▸│ nobody                     │ 
+                    │ │ only reads                 │   │ only reads                  │   │ skipped                    │ 
+    3 Automations   │ ╰────────────────────────────╯   ╰─────────────────────────────╯   ╰────────────────────────────╯ 
+  ▸   Relay         │ ╭ Where should it look first? May stay empty · Enter starts ────────────────────────────────────╮ 
+      Council       │ │                                                                                               │ 
+      Schedules ●2  │ │                                                                                               │ 
+      Red team      │ │                                                                                               │ 
+                    │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
+    4 Sources       │  One source looks for security mistakes, a second tries to prove each one wrong. Both only read.  
+                    │  What they say is a claim until you or a check confirms it, and lands on Red team. Fixing is off  
+    5 Settings      │  until you choose who does it. Every step counts against its source's own plan or key.            
+                    │                                                                                                   
+                    │                                                                                                   
                     │  Examples · click one to start with it                                                            
                     │  • What can someone do who is not signed in?                                                      
                     │  • Files, paths and names that come from outside.                                                 

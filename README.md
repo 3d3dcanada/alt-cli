@@ -89,7 +89,7 @@ reasoning are detected and offered a labelled recovery; see
 2. **Choose access** in Settings → Tools & access: *Review only*, *Guided changes*
    (reviewed edits, checks isolated with Bubblewrap) or *Full access* (any command
    and network, with your own permissions).
-3. Type what you want in the Workspace, for example *"The tests in test_cart.py
+3. Type what you want in Chat, for example *"The tests in test_cart.py
    fail; find out why and fix it."* Review each proposed edit or command.
 4. Open **Task progress** to see the diff, run the checks and undo if needed. A
    model saying "done" does not mark the work verified; the checks do.
@@ -188,7 +188,7 @@ and [live evaluations](docs/LIVE_EVALUATION.md).
 
 | Action | Control |
 |---|---|
-| Navigate | Alt+1…9; Alt+0 opens Jobs; Ctrl+P lists every page |
+| Navigate | Alt+1…5 for the five places, Alt+←→ for the pages of one; Ctrl+P lists every page |
 | Help / quick actions | F1 / Ctrl+P |
 | Switch source | Ctrl+O, or click the line at the top |
 | Send / newline | Enter / Alt+Enter or Ctrl+J |
@@ -227,7 +227,7 @@ by your account), which backups and exports leave out.
 - [Implementation and evidence](docs/IMPLEMENTATION.md) · [0.7 work orders](docs/WORK_ORDERS_0.7.md) · [0.9 work orders](docs/WORK_ORDERS_0.9.md) · [PC test guide](docs/PC_TESTING.md)
 - [Research and project history](docs/research/README.md) · [Documentation index](docs/README.md)
 
-Current source validation includes **341 Rust tests**, strict Clippy, both adapter
+Current source validation includes **344 Rust tests**, strict Clippy, both adapter
 fixtures for both compact edit formats, and actual small-terminal permission,
 edit/check/undo and conversation-continuation journeys. Compact follow-ups retain
 the complete original request as context, with the latest user message taking

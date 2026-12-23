@@ -73,6 +73,8 @@ pub struct Run {
     ending: bool,
     /// The conversation continues into the first step.
     carry: bool,
+    /// What its steps' conversations are saved under.
+    job: String,
 }
 #[derive(Default)]
 pub struct Relay {
@@ -188,6 +190,21 @@ impl App {
             .as_ref()
             .filter(|r| r.state != State::Finished && r.at != r.kind.writes())
             .map(|_| Policy::ReviewOnly)
+    }
+
+    /// The step about to start, for the list of saved conversations.
+    pub(super) fn relay_part(&self) -> Option<crate::store::Part> {
+        let run = self.relay.run.as_ref();
+        run.filter(|r| r.state == State::Working)
+            .map(|run| crate::store::Part {
+                of: run.job.clone(),
+                title: Some(if run.goal.is_empty() {
+                    "Hunt for holes".into()
+                } else {
+                    run.goal.clone()
+                }),
+                name: run.kind.steps()[run.at].into(),
+            })
     }
 
     pub(super) fn manage_relay(&mut self, action: &str, state: Value) -> Result<()> {
@@ -370,7 +387,7 @@ impl App {
         let steps = self.relay_picks();
         ensure!(
             steps.iter().flatten().count() >= 2 || kind == Kind::Hunt,
-            "A relay needs at least two steps; for one, use the Workspace"
+            "A relay needs at least two steps; for one, use Chat"
         );
         let at = usize::from(steps[0].is_none());
         self.relay.picks[kind as usize] = Some(steps.clone());
@@ -385,8 +402,13 @@ impl App {
                 .collect();
             list = claims::look_prompt(&goal, &known);
         }
+        // A hunt starts with a clear mind.
+        let carry = kind == Kind::Build && self.conversation_open();
+        let before = self.session.as_ref().filter(|_| carry);
+        let job = before.map_or_else(|| uuid::Uuid::new_v4().to_string(), |s| s.id.clone());
         self.relay.run = Some(Run {
             kind,
+            job,
             list,
             claims: Vec::new(),
             said: String::new(),
@@ -396,8 +418,7 @@ impl App {
             state: State::Next,
             fixing: false,
             ending: false,
-            // A hunt starts with a clear mind.
-            carry: kind == Kind::Build && self.conversation_open(),
+            carry,
         });
         self.relay_editor.clear();
         self.relay_tick()
@@ -716,6 +737,13 @@ mod tests {
                 options.preferences.access_policy, wanted,
                 "{kind:?} step {step}"
             );
+            // Its conversation is listed under the user's words, not Alt's.
+            let part = options.part.unwrap();
+            assert_eq!(
+                (part.of.as_str(), part.name.as_str()),
+                ("job", kind.steps()[step])
+            );
+            assert_eq!(part.title.as_deref(), Some("Add a flag"));
             // The project's own setting is untouched.
             assert_eq!(app.preferences.access_policy, Policy::Trusted);
         }
@@ -774,6 +802,7 @@ mod tests {
             fixing: false,
             ending: false,
             carry: false,
+            job: "job".into(),
         }
     }
 

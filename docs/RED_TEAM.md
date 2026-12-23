@@ -1,7 +1,7 @@
 # Red team
 
-Look for the holes in your own project before someone else does. Open **Red team** from the
-sidebar, `Ctrl+P`, Settings → Tools & access, or type `/redteam`.
+Look for the holes in your own project before someone else does. Open **Automations →
+Red team**, `Ctrl+P`, Settings → Tools & access, or type `/redteam`.
 
 ![Red team](screenshots/switchboard/redteam-120x40.png)
 

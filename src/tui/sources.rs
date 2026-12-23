@@ -549,10 +549,16 @@ impl App {
             })
             .collect();
         let handoff = (carry && !messages.is_empty()).then_some(Handoff { from, messages });
+        let before = self.session.as_ref().filter(|_| handoff.is_some());
+        let part = before.map(|s| crate::store::Part {
+            of: s.id.clone(),
+            ..Default::default()
+        });
         self.config.default_profile = name.into();
         self.config.save(&self.root)?;
         self.new_conversation()?;
         self.handoff = handoff;
+        self.part = part;
         self.start_workspace(None)
     }
 

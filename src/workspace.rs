@@ -105,6 +105,8 @@ pub struct Options {
     pub sign_in: Option<String>,
     /// A conversation continuing from another source, oldest first.
     pub handoff: Option<Handoff>,
+    /// The job this conversation belongs to, when it is one of several.
+    pub part: Option<crate::store::Part>,
     /// Journal what each turn changes. Off for council members, which only read
     /// and share one project.
     pub journal: bool,
@@ -379,6 +381,7 @@ async fn worker(
         profile,
         resume,
         mut handoff,
+        part,
         journal,
         ..
     } = options;
@@ -446,6 +449,9 @@ async fn worker(
     let mut before: Option<TurnStart> = None;
     if store.get(&session.id).is_err() {
         store.create(&session)?;
+        if let Some(part) = &part {
+            store.join(&session.id, part)?;
+        }
         if let Some(handoff) = &handoff {
             store.append(&session.id, &handoff.event())?;
         }
@@ -658,6 +664,7 @@ async fn agent_worker(
         resume,
         sign_in,
         mut handoff,
+        part,
         journal,
         ..
     } = options;
@@ -715,6 +722,9 @@ async fn agent_worker(
     };
     if store.get(&session.id).is_err() {
         store.create(&session)?;
+        if let Some(part) = &part {
+            store.join(&session.id, part)?;
+        }
         if let Some(handoff) = &handoff {
             store.append(&session.id, &handoff.event())?;
         }

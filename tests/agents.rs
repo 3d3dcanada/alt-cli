@@ -59,6 +59,7 @@ impl Desk {
             resume: None,
             sign_in: None,
             handoff: None,
+            part: None,
             journal: true,
         }
     }

@@ -39,11 +39,11 @@ NEEDS_SERVER = {"a05"}
 PLANS = {
     "a05": [("wait", "Type to start"), *palette("probe this model"), ("wait", "Probe results"), ("shot", "probe-results"),
             ("send", b"\x1b[B\r"), ("wait", "applied to this connection"), ("shot", "probe-applied")],
-    "a07": [("wait", "Type to start"), ("send", b"\x1b2"), ("wait", "Workspace"), ("send", b"tools"), ("send", b"\r"),
+    "a07": [("wait", "Type to start"), ("send", b"\x1b2"), ("wait", "Conversation"), ("send", b"tools"), ("send", b"\r"),
             ("wait", "Review this action"), ("shot", "terminal-approval"), ("send", b"\x0e")],
     "a01": [("wait", "Type to start"), *palette("model thinking"), ("wait", "Model thinking"), ("shot", "thinking-menu"), ("send", b"\x1b"),
             *palette("recover from a thinking"), ("wait", "whole answer allowance"), ("shot", "cutoff-recovery"), ("send", b"\x1b"),
-            ("send", b"\x1b6"), ("wait", "Preferences"), ("send", b"\x1b[C"), ("wait", "Thinking:"), ("shot", "settings-models")],
+            ("send", b"\x1b5"), ("wait", "Preferences"), ("send", b"\x1b[C"), ("wait", "Thinking:"), ("shot", "settings-models")],
     "a02": [("wait", "Type to start"), *palette("advanced parameters"), ("wait", "Show raw JSON"), ("shot", "params-menu"),
             ("send", b"\x1b[B\r"), ("wait", "Set Repeat penalty"), ("shot", "params-field"), ("send", b"\x1b"), ("send", b"\x1b"),
             *palette("advanced parameters"), ("wait", "Show raw JSON"), ("send", b"\r"), ("wait", "raw JSON"), ("shot", "params-raw")],

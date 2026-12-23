@@ -344,6 +344,7 @@ pub async fn run(
         resume: None,
         sign_in: None,
         handoff: None,
+        part: None,
         journal: false,
     });
     progress(format!("Connecting {name}"));

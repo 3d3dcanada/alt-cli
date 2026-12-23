@@ -31,62 +31,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Home,
-    Chat,
-    Models,
-    Connections,
-    Sessions,
-    Settings,
-    Help,
-    Task,
-    Files,
-    Jobs,
-    Context,
-    Council,
-    Relay,
-    Schedules,
-    RedTeam,
-}
-impl Page {
-    pub const ALL: [Self; 15] = [
-        Self::Home,
-        Self::Chat,
-        Self::Models,
-        Self::Connections,
-        Self::Sessions,
-        Self::Settings,
-        Self::Help,
-        Self::Task,
-        Self::Files,
-        Self::Jobs,
-        Self::Context,
-        Self::Council,
-        Self::Relay,
-        Self::Schedules,
-        Self::RedTeam,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Home => "Home",
-            Self::Chat => "Workspace",
-            Self::Models => "Models",
-            Self::Connections => "Sources",
-            Self::Sessions => "Conversations",
-            Self::Settings => "Settings",
-            Self::Help => "Help",
-            Self::Task => "Task progress",
-            Self::Files => "Project files",
-            Self::Jobs => "Terminal jobs",
-            Self::Context => "Context & memory",
-            Self::Council => "Council",
-            Self::Relay => "Relay",
-            Self::Schedules => "Schedules",
-            Self::RedTeam => "Red team",
-        }
-    }
-}
+pub use super::places::Page;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutMode {
@@ -337,7 +282,7 @@ pub enum JobResult {
     Brief(String),
     Dialog(Dialog),
     Context(String),
-    Sessions(String, bool, Vec<SessionSummary>, UsageBySource),
+    Sessions(String, (bool, bool), Vec<SessionSummary>, UsageBySource),
     Jobs(Vec<crate::jobs::Record>),
     Saved(String),
     Manager(String, Value),
@@ -425,6 +370,8 @@ pub struct App {
     pub plan: Vec<(String, String)>,
     pub cost: Option<String>,
     pub handoff: Option<workspace::Handoff>,
+    /// The job the next conversation carries on.
+    pub(super) part: Option<crate::store::Part>,
     pub sign_in: Option<String>,
     pub pending_terminal: Option<TerminalVisit>,
     pub council: super::council::Council,
@@ -452,6 +399,10 @@ pub struct App {
     pub settings_selected: usize,
     pub settings_tab: usize,
     pub sessions: Vec<SessionSummary>,
+    /// List every conversation of a job, not only its newest.
+    pub every_part: bool,
+    /// The chosen row on Automations.
+    pub way: usize,
     pub session_search: Editor,
     pub search_focus: bool,
     pub archived: bool,
@@ -545,7 +496,7 @@ impl App {
         let preferences =
             recover_settings(&root, "preferences.toml", Preferences::load, &mut recovery)?;
         let store = Store::open(&root)?;
-        let sessions = store.summaries("", false)?;
+        let sessions = store.summaries("", false, false)?;
         let brief = store.brief(&preferences.project)?;
         let artifacts = match models::library(&root) {
             Ok(artifacts) => artifacts,
@@ -596,6 +547,7 @@ impl App {
             plan: Vec::new(),
             cost: None,
             handoff: None,
+            part: None,
             sign_in: None,
             pending_terminal: None,
             council: Default::default(),
@@ -625,6 +577,8 @@ impl App {
             session_search: Editor::default(),
             search_focus: false,
             archived: false,
+            every_part: false,
+            way: 0,
             model_tab: 0,
             model_selected: 0,
             artifacts,
@@ -916,7 +870,11 @@ impl App {
             .map(|p| {
                 (
                     p.name().to_string(),
-                    "Open page".into(),
+                    if p.first() {
+                        "Open page".into()
+                    } else {
+                        format!("Open page · in {}", p.place().name)
+                    },
                     MenuAction::Page(*p),
                 )
             })
@@ -1371,7 +1329,7 @@ impl App {
             || lowered.contains("server")
             || lowered.contains("disconnected")
         {
-            "Open Sources to test the address, or choose Reconnect in Workspace. Your unsent request is preserved."
+            "Open Sources to test the address, or choose Reconnect in Chat. Your unsent request is preserved."
         } else if lowered.contains("memory")
             || lowered.contains("allocation")
             || lowered.contains("gpu")
@@ -1433,13 +1391,20 @@ impl App {
             self.error(e);
         }
 
-        self.page = page;
-        self.nav_index = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
+        self.turn_to(page);
         self.nav_focus = false;
         self.search_focus = false;
         if page == Page::Task && self.job.is_none() {
             let _ = self.refresh_task();
         }
+    }
+    /// Show a page as it is, without reading its content again.
+    pub(super) fn turn_to(&mut self, page: Page) {
+        self.page = page;
+        self.nav_index = super::places::rows(page)
+            .iter()
+            .position(|p| *p == page)
+            .unwrap_or(0);
     }
     pub fn refresh_sessions(&mut self) -> Result<()> {
         if self.job.is_some() {
@@ -1448,11 +1413,16 @@ impl App {
         }
         let root = self.root.clone();
         let query = self.session_search.text.clone();
-        let archived = self.archived;
+        let (archived, every) = (self.archived, self.every_part);
         self.launch_io("Reading saved conversations", move || {
             let store = Store::open(&root)?;
-            let rows = store.summaries(&query, archived)?;
-            Ok(JobResult::Sessions(query, archived, rows, store.usage()?))
+            let rows = store.summaries(&query, archived, every)?;
+            Ok(JobResult::Sessions(
+                query,
+                (archived, every),
+                rows,
+                store.usage()?,
+            ))
         })?;
         if let Some(job) = &mut self.job {
             job.replaceable = true;
@@ -1614,6 +1584,7 @@ impl App {
             resume,
             sign_in: self.sign_in.take(),
             handoff: self.handoff.clone(),
+            part: self.relay_part().or_else(|| self.part.clone()),
             journal: true,
         };
         if let Some(policy) = self.relay_access() {
@@ -1920,6 +1891,7 @@ impl App {
                 let session = *session;
                 self.session = Some(session);
                 self.handoff = None;
+                self.part = None;
                 self.connecting = false;
                 self.connected = true;
                 self.notify("Ready. Describe what you want to do.");
@@ -2316,9 +2288,11 @@ impl App {
                             self.notify("Background operation completed. Your open form was preserved; reopen the result when ready.");
                         }
                     }
-                    Ok(JobResult::Sessions(query, archived, rows, usage)) => {
+                    Ok(JobResult::Sessions(query, shown, rows, usage)) => {
                         self.usage = usage;
-                        if self.session_search.text == query && self.archived == archived {
+                        if self.session_search.text == query
+                            && (self.archived, self.every_part) == shown
+                        {
                             self.sessions = rows;
                             self.session_selected = self
                                 .session_selected
@@ -2360,8 +2334,7 @@ impl App {
                         self.notify(format!("Job {}: {}", record.spec.name, record.status));
                         self.workbench_action("jobs-refresh")?;
                         if record.status == "running" {
-                            self.page = Page::Jobs;
-                            self.nav_index = 9;
+                            self.turn_to(Page::Jobs);
                             self.workbench.job_selected = self
                                 .workbench
                                 .jobs
@@ -2735,6 +2708,7 @@ impl App {
         self.commands.clear();
         self.cost = None;
         self.handoff = None;
+        self.part = None;
         self.tools.clear();
         self.trust_session = false;
         self.trust_host = false;
@@ -3122,9 +3096,15 @@ impl App {
                 })?;
             }
             ConfirmAction::Archive(id, archived) => {
-                let root = self.root.clone();
+                let (root, every) = (self.root.clone(), self.every_part);
                 self.launch_io("Updating saved conversation", move || {
-                    Store::open(&root)?.archive(&id, archived)?;
+                    let store = Store::open(&root)?;
+                    // What is listed as one job is put away as one.
+                    if every {
+                        store.archive(&id, archived)?;
+                    } else {
+                        store.archive_job(&id, archived)?;
+                    }
                     Ok(JobResult::Saved(
                         if archived {
                             "Conversation archived. Switch to Archived to restore it."

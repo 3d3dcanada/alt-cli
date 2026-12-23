@@ -115,7 +115,7 @@ usually an estimate, not a charge, and use outside Alt is not included.
 
 ## Relay
 
-**Ctrl+P → Relay**, `/relay`, or Relay in the page list. Say what you want, choose who
+**Automations → Relay**, `Ctrl+P` or `/relay`. Say what you want, choose who
 plans, who builds and who reviews, and press Enter. Plan and Review can be skipped, and one
 source may take several steps.
 

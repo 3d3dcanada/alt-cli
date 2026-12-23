@@ -43,7 +43,7 @@ An 8K Rust development trial stopped at ten issued requests because input exceed
 its reserve; an explicit 16K trial reached twelve requests but still failed the
 unchanged check. More room and reasoning output alone did not establish a repair.
 
-**Alt+6 → Tool focus → Compact** selects smaller current-source context and simple
+**Alt+5 → Tool focus → Compact** selects smaller current-source context and simple
 text edits. The host supplies complete observed source spans with short handles;
 the model sends a path, handle and replacement text. Failed or stale writes are
 refused. A successful edit returns the actual updated source and its new handle
@@ -69,7 +69,7 @@ The equivalent commands are `alt tools compact`, `alt tools compact-lines` and
 quality presets. See [repair work orders](REPAIR_WORK_ORDERS.md) for the tests and
 the database migration note.
 
-Press **Alt+6 → Model and runtime settings**. The menu offers:
+Press **Alt+5 → Model and runtime settings**. The menu offers:
 
 - **Model output and sampling:** total output, thinking allocation, action
   headroom and sampling. Output includes reasoning and tool arguments. Blank

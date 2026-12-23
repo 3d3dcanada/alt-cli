@@ -6,6 +6,8 @@ use super::{app::*, fx, input::Editor, motion, theme};
 use crate::{display_text, models::human_bytes};
 #[path = "board.rs"]
 mod board;
+#[path = "nav.rs"]
+mod nav;
 #[path = "ops.rs"]
 mod ops;
 pub use board::LayoutCache;
@@ -279,7 +281,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 Span::styled(" // ", style(ACCENT2())),
                 Span::styled("ANY MODEL, ONE DESK", style(MUTED())),
             ]),
-            line(app.page.name(), TEXT()),
+            line(app.page.path(), TEXT()),
         ],
     );
     // M04: the wordmark is a two-accent gradient.
@@ -367,7 +369,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         LayoutMode::Sidebar if area.width >= 85 => {
             let cols =
                 Layout::horizontal([Constraint::Length(21), Constraint::Min(30)]).split(root[1]);
-            nav(frame, app, cols[0]);
+            nav::side(frame, app, cols[0]);
             inset(cols[1], 1, 0)
         }
         LayoutMode::Split if area.width >= 100 => {
@@ -377,20 +379,20 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 Constraint::Length(38),
             ])
             .split(root[1]);
-            nav(frame, app, cols[0]);
+            nav::side(frame, app, cols[0]);
             activity_column(frame, app, inset(cols[2], 1, 0));
             inset(cols[1], 1, 0)
         }
         LayoutMode::BottomTabs if area.width >= 60 => {
             let parts =
                 Layout::vertical([Constraint::Min(8), Constraint::Length(2)]).split(root[1]);
-            tab_strip(frame, app, parts[1], area.width);
+            nav::tabs(frame, app, parts[1]);
             inset(parts[0], 1, 0)
         }
         _ => {
             let parts =
                 Layout::vertical([Constraint::Length(2), Constraint::Min(8)]).split(root[1]);
-            tab_strip(frame, app, parts[0], area.width);
+            nav::tabs(frame, app, parts[0]);
             inset(parts[1], 1, 0)
         }
     };
@@ -399,6 +401,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Chat => chat(frame, app, content),
         Page::Models => models(frame, app, content),
         Page::Connections => board::sources(frame, app, content),
+        Page::Automations => nav::automations(frame, app, content),
         Page::Council => board::council(frame, app, content),
         Page::Relay => board::relay(frame, app, content),
         Page::Schedules => ops::schedules(frame, app, content),
@@ -845,140 +848,6 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-/// Horizontal page tab strip shared by the TopTabs and BottomTabs layouts.
-fn tab_strip(frame: &mut Frame, app: &mut App, area: Rect, width: u16) {
-    let labels = [
-        "Home", "Chat", "Models", "Sources", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
-        "Memory", "Council", "Relay", "Schedule", "Red team",
-    ];
-    let visible = (width as usize / 10).clamp(3, 7);
-    let active = Page::ALL.iter().position(|p| *p == app.page).unwrap_or(0);
-    let start = active
-        .saturating_sub(visible / 2)
-        .min(Page::ALL.len() - visible);
-    let cols = Layout::horizontal(vec![Constraint::Fill(1); visible]).split(area);
-    for (column, i) in (start..start + visible).enumerate() {
-        let page = &Page::ALL[i];
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(
-                        "{}{} ",
-                        if *page == app.page {
-                            theme::cur().pointer
-                        } else {
-                            ' '
-                        },
-                        if i < 9 {
-                            (i + 1).to_string()
-                        } else if i == 9 {
-                            "0".to_string()
-                        } else {
-                            "·".to_string()
-                        }
-                    ),
-                    style(if *page == app.page {
-                        ACCENT2()
-                    } else {
-                        MUTED()
-                    }),
-                ),
-                Span::styled(
-                    labels[i].to_string(),
-                    style(if *page == app.page { ACCENT() } else { MUTED() }),
-                ),
-            ])),
-            cols[column],
-        );
-        app.hits.push((cols[column], Hit::Nav(*page)));
-    }
-}
-
-fn nav(frame: &mut Frame, app: &mut App, area: Rect) {
-    let inner = inset(area, 1, 0);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::RIGHT)
-            .border_style(style(BORDER())),
-        area,
-    );
-    let pages = Page::ALL.len() as u16;
-    // The facts at the bottom need five rows of their own.
-    let spacing = if inner.height >= pages * 2 + 5 { 2 } else { 1 };
-    let th = theme::cur();
-    for (i, page) in Page::ALL.iter().enumerate() {
-        let rect = Rect::new(
-            inner.x,
-            inner.y + i as u16 * spacing,
-            inner.width.saturating_sub(1),
-            spacing,
-        );
-        let active = *page == app.page;
-        let focused = app.nav_focus && app.nav_index == i;
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(" {} ", if active { th.pointer } else { ' ' }),
-                    style(if active || focused {
-                        ACCENT()
-                    } else {
-                        BORDER()
-                    }),
-                ),
-                Span::styled(
-                    if i < 9 {
-                        (i + 1).to_string()
-                    } else if i == 9 {
-                        "0".into()
-                    } else {
-                        "·".into()
-                    },
-                    style(if active || focused {
-                        ACCENT2()
-                    } else {
-                        MUTED()
-                    }),
-                ),
-                Span::styled(
-                    match (page, app.schedules_unread()) {
-                        (Page::Schedules, n) if n > 0 => format!(" {} ●{n}", page.name()),
-                        _ => format!(" {}", page.name()),
-                    },
-                    if active || focused {
-                        Style::default()
-                            .bg(SELECT())
-                            .fg(ACCENT())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().bg(BG()).fg(MUTED())
-                    },
-                ),
-            ]))
-            .style(Style::default().bg(if active || focused {
-                SELECT()
-            } else {
-                BG()
-            })),
-            rect,
-        );
-        app.hits.push((rect, Hit::Nav(*page)));
-    }
-    if inner.height >= pages + 6 {
-        let start = inner.bottom().saturating_sub(5);
-        let rect = Rect::new(inner.x, start, inner.width, 5);
-        let mut rows = source_facts(app, inner.width as usize);
-        rows.extend([
-            line("Ctrl+P  Actions", MUTED()),
-            line("F1      Help", MUTED()),
-        ]);
-        paragraph(frame, rect, rows);
-        app.hits.push((
-            Rect::new(rect.x, rect.y, rect.width, 3),
-            Hit::Manage("usage-open".into(), serde_json::json!({})),
-        ));
-    }
-}
-
 /// Three lines about the source in use: a computer's memory matters to a local
 /// model, a plan's use to a subscription, the bill to an API key.
 fn source_facts(app: &App, width: usize) -> Vec<Line<'static>> {
@@ -1100,7 +969,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
     );
     let hint = if app.nav_focus {
-        "↑↓ Choose page   Enter Open   Tab Return"
+        "↑↓ Choose a place or page   Enter Open   Alt+←→ Pages of this place   Tab Return"
     } else {
         match app.page {
             Page::Files => "↑↓ Select  Enter View  E Edit  S Find  G Line  / Filter",
@@ -1118,6 +987,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             Page::Connections => {
                 "Arrows Choose   Enter Open   [ ] Group   / Search   E Edit   T Test   Delete Remove"
             }
+            Page::Automations => "↑↓ Choose   Enter Open   Tab Places   Ctrl+P Actions",
             Page::Council => {
                 "Enter Ask   F2 Choose members   Ctrl+T Next answer   PgUp/PgDn Scroll   Esc Stop"
             }
@@ -1129,7 +999,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
                 "↑↓ Select   Enter Details   S Sweep   F Fix it   N Not a problem   D Fixed"
             }
             Page::Sessions => {
-                "↑↓ Select   Enter Resume   / Search   R Rename   E Export   Delete Archive"
+                "↑↓ Select  Enter Resume  / Search  R Rename  E Export  S Steps  Del Archive"
             }
             Page::Task => {
                 "↑↓ Change   Enter Diff   R Run checks   U Undo   C Configure   M Memory   E Evidence"
@@ -1138,7 +1008,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
                 "←→ Category   ↑↓ Choose setting   Enter Change   Settings are saved automatically"
             }
             Page::Help => {
-                "Alt+1…8 Switch page   Tab Navigation   Ctrl+P Quick actions   Ctrl+Q Quit"
+                "Alt+1…5 Places   Alt+←→ Pages   Tab Navigation   Ctrl+P Actions   Ctrl+Q Quit"
             }
         }
     };
@@ -1506,10 +1376,19 @@ fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
         .sessions
         .iter()
         .map(|s| {
-            (
-                s.title.clone(),
-                format!("{} · {} · {}", s.updated, s.model, s.cwd),
-            )
+            (s.title.clone(), {
+                let part = match (app.every_part, s.parts) {
+                    (true, _) if !s.part.is_empty() => format!("{} · ", s.part),
+                    (false, n) if n > 1 => format!("{n} steps · "),
+                    _ => String::new(),
+                };
+                let model = if s.model == "default" {
+                    String::new()
+                } else {
+                    format!(" · {}", s.model)
+                };
+                format!("{part}{} · {}{model} · {}", s.updated, s.source, s.cwd)
+            })
         })
         .collect();
     if app.sessions.is_empty() {
@@ -1537,21 +1416,22 @@ fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
             ),
         );
     }
-    buttons(
-        frame,
-        app,
-        rows[3],
-        &[
-            ("Resume", "resume"),
-            ("Rename", "rename"),
-            ("Export", "export"),
-            (if app.archived { "Restore" } else { "Archive" }, "archive"),
-            (
-                if app.archived { "Current" } else { "Archived" },
-                "show-archived",
-            ),
-        ],
-    );
+    let mut actions = vec![
+        ("Resume", "resume"),
+        ("Rename", "rename"),
+        ("Export", "export"),
+        (if app.archived { "Restore" } else { "Archive" }, "archive"),
+        (
+            if app.archived { "Current" } else { "Archived" },
+            "show-archived",
+        ),
+    ];
+    if app.every_part {
+        actions.push(("Hide steps", "show-steps"));
+    } else if app.sessions.iter().any(|s| s.parts > 1) {
+        actions.push(("Show steps", "show-steps"));
+    }
+    buttons(frame, app, rows[3], &actions);
 }
 
 fn settings(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1666,7 +1546,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("FIND YOUR WAY", ACCENT()),
         line(
-            "Click anything, or press Alt+1…9 and Alt+0 for pages. On Home, just type. In a message, / lists commands and @ picks a file; drop a picture on the window, or press Ctrl+V for one you copied, to show it. A message sent while a source works waits its turn. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
+            "Everything is in five places: Home, Chat, Automations, Sources and Settings. Click one, or press Alt+1 to Alt+5; Alt+Left and Alt+Right go through its pages. On Home, just type. In a message, / lists commands and @ picks a file; drop a picture on the window, or press Ctrl+V for one you copied, to show it. A message sent while a source works waits its turn. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
             TEXT(),
         ),
         line("", TEXT()),
@@ -2869,7 +2749,7 @@ mod tests {
         let (rect, _) = app
             .hits
             .iter()
-            .find(|(_, hit)| matches!(hit, Hit::Nav(Page::Models)))
+            .find(|(_, hit)| matches!(hit, Hit::Nav(Page::Connections)))
             .cloned()
             .unwrap();
         let plain = render_buffer(&mut app, 100, 30)[(rect.x + 2, rect.y)].bg;
@@ -2882,7 +2762,7 @@ mod tests {
         assert_ne!(plain, hovered, "hover tints the target");
         app.mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 2, rect.y)
             .unwrap();
-        assert_eq!(app.page, Page::Models);
+        assert_eq!(app.page, Page::Connections);
         assert!(app.motion.press().is_some(), "the click flashes");
     }
     #[tokio::test]
@@ -3009,6 +2889,15 @@ mod tests {
                 app.set_page(page);
                 let text = render(&mut app, width, height);
                 assert!(text.contains("ALT"));
+                assert!(text.contains(&page.path()), "{page:?} {width}x{height}");
+                // Every place, and every page of this one, is a click away.
+                for goal in super::super::places::rows(page) {
+                    let there = app
+                        .hits
+                        .iter()
+                        .any(|(_, hit)| matches!(hit, Hit::Nav(p) if *p == goal));
+                    assert!(there, "{goal:?} from {page:?} {width}x{height}");
+                }
             }
             app.connection_wizard();
             render(&mut app, width, height);

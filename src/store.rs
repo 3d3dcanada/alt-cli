@@ -21,8 +21,37 @@ pub struct SessionSummary {
     pub title: String,
     pub cwd: String,
     pub model: String,
+    /// The saved connection it was held with.
+    pub source: String,
     pub updated: String,
     pub archived: bool,
+    /// What this conversation did in a job of several: "plan", "review"…
+    pub part: String,
+    /// The newest conversation of its job.
+    pub latest: bool,
+    /// How many conversations the job has.
+    pub parts: usize,
+}
+
+/// A conversation that belongs to a job of several: a relay's steps, a council's
+/// members, or one conversation that moved on to another source.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Part {
+    /// Any conversation of the same job, or an ID made up for it.
+    pub of: String,
+    /// The job in the user's words. Without one it keeps the job's title.
+    pub title: Option<String>,
+    pub name: String,
+}
+
+/// The first words of a message, as a title.
+fn title(text: &str) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(80)
+        .collect()
 }
 
 /// Switching a new database to WAL reports "locked" at once, ignoring the busy
@@ -72,6 +101,12 @@ impl Store {
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);
             CREATE TABLE IF NOT EXISTS project_briefs (cwd TEXT PRIMARY KEY, body TEXT NOT NULL,
             updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP);"))?;
+        // Beside the versioned schema on purpose: an older Alt ignores this table,
+        // but would refuse to open a database with a newer version number.
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS session_parts (session_id TEXT PRIMARY KEY,
+            job TEXT NOT NULL, part TEXT NOT NULL DEFAULT '');",
+        )?;
         Ok(Self(db))
     }
 
@@ -185,15 +220,7 @@ impl Store {
             params![id, serde_json::to_string(event)?],
         )?;
         if event["type"] == "user" {
-            let title: String = event["text"]
-                .as_str()
-                .unwrap_or("New conversation")
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-                .chars()
-                .take(80)
-                .collect();
+            let title = title(event["text"].as_str().unwrap_or("New conversation"));
             tx.execute("INSERT INTO session_details(session_id,title) VALUES (?1,?2)
                 ON CONFLICT(session_id) DO UPDATE SET title=CASE WHEN title='' THEN excluded.title ELSE title END, updated_at=CURRENT_TIMESTAMP", params![id,title])?;
         } else if event["type"] == "turn_end" || event["type"] == "error" {
@@ -206,21 +233,83 @@ impl Store {
         Ok(())
     }
 
-    pub fn summaries(&self, filter: &str, archived: bool) -> Result<Vec<SessionSummary>> {
-        let mut stmt = self.0.prepare("SELECT s.id, COALESCE(NULLIF(d.title,''),'New conversation'), s.cwd,
-            COALESCE(json_extract(s.profile,'$.model'),s.profile_name), COALESCE(d.updated_at,s.created_at), COALESCE(d.archived,0)
-            FROM sessions s LEFT JOIN session_details d ON d.session_id=s.id
-            WHERE COALESCE(d.archived,0)=?1 AND (?2='' OR instr(lower(COALESCE(d.title,'') || ' ' || s.cwd || ' ' || s.profile),lower(?2)) > 0)
-            ORDER BY COALESCE(d.updated_at,s.created_at) DESC,s.rowid DESC LIMIT 500")?;
+    /// Say which job a conversation belongs to, and take over the job's title.
+    pub fn join(&self, id: &str, part: &Part) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let tx = self.write()?;
+        let job: String = tx
+            .query_row(
+                "SELECT job FROM session_parts WHERE session_id=?1",
+                [&part.of],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or_else(|| part.of.clone());
+        tx.execute(
+            "INSERT OR REPLACE INTO session_parts(session_id,job,part) VALUES (?1,?2,?3)",
+            params![id, job, part.name],
+        )?;
+        let known: Option<String> = match &part.title {
+            Some(words) => Some(title(words)),
+            None => tx
+                .query_row(
+                    "SELECT d.title FROM session_details d
+                    LEFT JOIN session_parts p ON p.session_id=d.session_id
+                    WHERE d.title<>'' AND (d.session_id=?1 OR p.job=?2)
+                    ORDER BY d.session_id=?1 DESC, d.updated_at DESC LIMIT 1",
+                    [&part.of, &job],
+                    |r| r.get(0),
+                )
+                .optional()?,
+        };
+        if let Some(known) = known {
+            tx.execute(
+                "UPDATE session_details SET title=?2 WHERE session_id=?1 AND title=''",
+                params![id, known],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Saved conversations, newest first. Of a job with several, only the newest
+    /// one that matches, unless `every` is set.
+    pub fn summaries(
+        &self,
+        filter: &str,
+        archived: bool,
+        every: bool,
+    ) -> Result<Vec<SessionSummary>> {
+        let mut stmt = self.0.prepare(
+            "WITH saved AS (
+                SELECT s.id AS id, s.rowid AS place, COALESCE(NULLIF(d.title,''),'New conversation') AS title,
+                    s.cwd AS cwd, COALESCE(json_extract(s.profile,'$.model'),s.profile_name) AS model,
+                    s.profile_name AS source, COALESCE(d.updated_at,s.created_at) AS updated,
+                    COALESCE(d.archived,0) AS archived, COALESCE(p.part,'') AS part,
+                    COALESCE(p.job,s.id) AS job
+                FROM sessions s LEFT JOIN session_details d ON d.session_id=s.id
+                    LEFT JOIN session_parts p ON p.session_id=s.id
+                WHERE COALESCE(d.archived,0)=?1
+                    AND (?2='' OR instr(lower(COALESCE(d.title,'') || ' ' || s.cwd || ' ' || s.profile),lower(?2)) > 0)),
+            ranked AS (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY job ORDER BY updated DESC, place DESC) AS age,
+                    COUNT(*) OVER (PARTITION BY job) AS parts FROM saved)
+            SELECT id,title,cwd,model,source,updated,archived,part,age=1,parts FROM ranked
+            WHERE ?3 OR age=1 ORDER BY updated DESC, place DESC LIMIT 500",
+        )?;
         Ok(stmt
-            .query_map(params![archived, filter], |r| {
+            .query_map(params![archived, filter, every], |r| {
                 Ok(SessionSummary {
                     id: r.get(0)?,
                     title: r.get(1)?,
                     cwd: r.get(2)?,
                     model: r.get(3)?,
-                    updated: r.get(4)?,
-                    archived: r.get(5)?,
+                    source: r.get(4)?,
+                    updated: r.get(5)?,
+                    archived: r.get(6)?,
+                    part: r.get(7)?,
+                    latest: r.get(8)?,
+                    parts: r.get(9)?,
                 })
             })?
             .collect::<rusqlite::Result<_>>()?)
@@ -247,6 +336,24 @@ impl Store {
             ON CONFLICT(session_id) DO UPDATE SET archived=excluded.archived",
             params![id, archived],
         )?;
+        Ok(())
+    }
+
+    /// Archive or restore every conversation of the job this one belongs to.
+    pub fn archive_job(&self, id: &str, archived: bool) -> Result<()> {
+        let all: Vec<String> = self
+            .0
+            .prepare(
+                "WITH mine AS (SELECT COALESCE((SELECT job FROM session_parts WHERE session_id=?1),?1) AS job)
+                SELECT s.id FROM sessions s LEFT JOIN session_parts p ON p.session_id=s.id, mine
+                WHERE COALESCE(p.job,s.id)=mine.job",
+            )?
+            .query_map([id], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ensure!(!all.is_empty(), "Saved session not found");
+        for id in all {
+            self.archive(&id, archived)?;
+        }
         Ok(())
     }
 
@@ -453,6 +560,7 @@ impl Store {
             for (id, _) in &rows {
                 tx.execute("DELETE FROM events WHERE session_id=?1", [id])?;
                 tx.execute("DELETE FROM session_details WHERE session_id=?1", [id])?;
+                tx.execute("DELETE FROM session_parts WHERE session_id=?1", [id])?;
                 tx.execute("DELETE FROM sessions WHERE id=?1", [id])?;
             }
         }
@@ -533,6 +641,94 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_of_several_conversations_is_listed_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let agent = crate::agents::find(dir.path(), "claude").unwrap();
+        let start = |id: &str, part: Option<Part>| {
+            store
+                .create(&Session {
+                    id: id.into(),
+                    engine_id: "e".into(),
+                    cwd: "/tmp".into(),
+                    profile_name: id.into(),
+                    profile: Profile::agent(&agent, None),
+                })
+                .unwrap();
+            if let Some(part) = part {
+                store.join(id, &part).unwrap();
+            }
+        };
+        let say = |id: &str, text: &str| {
+            store
+                .append(id, &serde_json::json!({"type":"user","text":text}))
+                .unwrap()
+        };
+        let list = |every| -> Vec<(String, String, String, usize)> {
+            let rows = store.summaries("", false, every).unwrap();
+            assert_eq!(rows.iter().filter(|r| r.latest).count(), 2);
+            rows.into_iter()
+                .map(|r| (r.id, r.title, r.part, r.parts))
+                .collect()
+        };
+        let row = |id: &str, title: &str, part: &str, parts| {
+            (id.to_owned(), title.to_owned(), part.to_owned(), parts)
+        };
+        start("alone", None);
+        say("alone", "What is this?");
+        // A conversation, a relay that carries it on, and a move to another source.
+        start("talk", None);
+        say("talk", "Add search");
+        let step = |of: &str, title: Option<&str>, name: &str| {
+            Some(Part {
+                of: of.into(),
+                title: title.map(str::to_owned),
+                name: name.into(),
+            })
+        };
+        start("plan", step("talk", Some("Add a filter"), "plan"));
+        say("plan", "Plan this, and change nothing yet: Add a filter");
+        start("moved", step("plan", None, ""));
+        assert_eq!(
+            list(false),
+            [
+                row("moved", "Add a filter", "", 3),
+                row("alone", "What is this?", "", 1)
+            ]
+        );
+        assert_eq!(
+            list(true),
+            [
+                row("moved", "Add a filter", "", 3),
+                row("plan", "Add a filter", "plan", 3),
+                row("talk", "Add search", "", 3),
+                row("alone", "What is this?", "", 1),
+            ]
+        );
+        // A search finds an earlier part by its own words.
+        let found = store.summaries("add search", false, false).unwrap();
+        assert_eq!(found[0].id, "talk");
+        // Putting the job away takes every part along.
+        store.archive_job("moved", true).unwrap();
+        let ids = |archived| -> Vec<String> {
+            let rows = store.summaries("", archived, true).unwrap();
+            rows.into_iter().map(|r| r.id).collect()
+        };
+        assert_eq!(ids(false), ["alone"]);
+        assert_eq!(ids(true).len(), 3);
+        store.archive_job("talk", false).unwrap();
+        assert_eq!(ids(false).len(), 4);
+        // An older Alt can still open it.
+        let version: i64 = store
+            .0
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(version, 1);
+    }
+
     #[test]
     fn appends_skip_the_per_commit_fsync() {
         let dir = tempfile::tempdir().unwrap();

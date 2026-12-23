@@ -44,25 +44,33 @@ Atomic storage work completes before stopping. Ctrl+Q exits and restores termina
 settings. Unsent prompts survive connection errors. Close an error to return to a
 preserved form; its Next step points to the appropriate recovery controls.
 
-## Pages and controls
+## Five places
 
-| Page | What you can do |
-|---|---|
-| Home | Connect a model, choose a folder, install engine, use task starters |
-| Workspace | Chat, inspect tool requests/results, approve, stop and reconnect |
-| Models | Import GGUF, inspect a server's models, search/open Hub repositories, download/resume |
-| Connections | Add, test, edit and select model endpoints |
-| Conversations | Search, rename, resume, archive/restore and export saved conversations |
-| Settings | Access/context, tool paths, workflows/MCP, storage, model cache, runtime tuning, benchmark |
-| Help | Keyboard shortcuts and usage guidance |
-| Task | Objective, plan, evidence, configured/required checks, decisions, diffs and undo |
-| Files | Browse paths, filter names, view/search/edit/create text, grouped change history |
-| Jobs | Start, attach/detach, stop/restart, view output and persistent job state |
-| Context | Inspect the last assembled memory and brief; pin/remove durable requirements |
+Everything is in five places. Open one and its other pages appear below it in the side
+list, or in a second row of tabs in a narrow terminal.
 
-Alt+1 through Alt+9 open the first nine pages; Alt+0 opens Jobs. Ctrl+P lists every
-page, including Context. Narrow terminals show a window of readable navigation
-labels; all pages remain keyboard-accessible. Tab focuses navigation. F1 opens Help.
+| Place | Page | What you can do |
+|---|---|---|
+| **1 Home** | | Type to start, pick a source, pick up an earlier job, use task starters |
+| **2 Chat** | Chat | Talk, inspect tool requests/results, approve, stop and reconnect |
+| | Conversations | Search, rename, resume, archive/restore and export saved conversations |
+| | Task progress | Objective, plan, evidence, configured/required checks, decisions, diffs and undo |
+| | Project files | Browse paths, filter names, view/search/edit/create text, grouped change history |
+| | Terminal jobs | Start, attach/detach, stop/restart, view output and persistent job state |
+| | Memory | Inspect the last assembled memory and brief; pin/remove durable requirements |
+| **3 Automations** | Relay, Council, Schedules, Red team | Put several sources to work, or let work start by itself |
+| **4 Sources** | Sources | Add, test, edit and select subscriptions, API keys and local servers |
+| | Models | Import GGUF, inspect a server's models, search/open Hub repositories, download/resume |
+| **5 Settings** | Settings | Access/context, tool paths, workflows/MCP, storage, model cache, runtime tuning, benchmark |
+| | Help | Keyboard shortcuts and usage guidance |
+
+Alt+1 to Alt+5 open the places; Alt+← and Alt+→ go through the pages of the open one.
+Alt+6 opens Conversations, Alt+7 Help, Alt+8 Task progress, Alt+9 Project files and
+Alt+0 Terminal jobs. Ctrl+P lists every page. Tab focuses navigation. F1 opens Help.
+
+A relay, a council or a change of source makes several conversations of one job. Home and
+Conversations list such a job once, with its newest conversation. **Show steps** (S) on
+Conversations lists them all.
 
 In **Files**, use arrows and Enter to view, `/` to filter names, `S` to find text
 in the selected file and `G` to go to a line. Views show up to 300 lines / 24,000
