@@ -262,6 +262,14 @@ impl Engine {
         Ok(engine)
     }
 
+    /// Let questions wait this long for the user. Set before a session starts.
+    pub fn wait_for_answers(&self, time: Duration) {
+        if let Some(bridge) = &self.bridge {
+            bridge
+                .patience
+                .store(time.as_secs(), std::sync::atomic::Ordering::Relaxed);
+        }
+    }
     pub fn bridge_cancel(&self) -> Option<crate::models::Cancel> {
         self.bridge.as_ref().map(|bridge| bridge.cancel.clone())
     }

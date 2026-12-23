@@ -58,7 +58,7 @@ list, or in a second row of tabs in a narrow terminal.
 | | Project files | Browse paths, filter names, view/search/edit/create text, grouped change history |
 | | Terminal jobs | Start, attach/detach, stop/restart, view output and persistent job state |
 | | Memory | Inspect the last assembled memory and brief; pin/remove durable requirements |
-| **3 Automations** | Relay, Council, Schedules, Red team | Put several sources to work, or let work start by itself |
+| **3 Automations** | Contest, Relay, Council, Schedules, Red team | Put several sources to work, or let work start by itself |
 | **4 Sources** | Sources | Add, test, edit and select subscriptions, API keys and local servers |
 | | Models | Import GGUF, inspect a server's models, search/open Hub repositories, download/resume |
 | **5 Settings** | Settings | Access/context, tool paths, workflows/MCP, storage, model cache, runtime tuning, benchmark |

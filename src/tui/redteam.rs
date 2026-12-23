@@ -760,11 +760,14 @@ impl App {
                     None => {
                         self.notify("Nothing in this project starts programs in a coding agent.")
                     }
-                    Some((digest, found)) => self.ask_trust(Untrusted {
-                        project,
-                        digest,
-                        found,
-                    }),
+                    Some((digest, found)) => self.ask_trust(
+                        Untrusted {
+                            project,
+                            digest,
+                            found,
+                        },
+                        None,
+                    ),
                 }
             }
             "red-trust-set" => {
@@ -773,8 +776,8 @@ impl App {
                     .context("Read the settings first")?;
                 redteam::trust(&self.root, &self.preferences.project, digest)?;
                 self.redteam_load();
-                if state["connect"] == true {
-                    return self.manager_action("source-retry", json!({}));
+                if let Some(then) = state["then"].as_str() {
+                    return self.manager_action(then, json!({}));
                 }
                 self.notify("Allowed for this project until those settings change.");
             }
@@ -784,7 +787,8 @@ impl App {
     }
 
     /// A vendor's agent was about to start in a project that starts programs.
-    pub(super) fn ask_trust(&mut self, asked: Untrusted) {
+    /// `then` is what waits for the answer, if it is not the conversation.
+    pub(super) fn ask_trust(&mut self, asked: Untrusted, then: Option<&str>) {
         let body = format!(
             "These files belong to the project, not to Alt or to you. A coding agent that opens the folder follows them before it asks anything. {}:\n\n{}\n\nAllow them only if you know where the project comes from. Alt asks again when these files change, but not when a program they start does.",
             match asked.found.len() {
@@ -793,13 +797,13 @@ impl App {
             },
             asked.lines().join("\n")
         );
-        let connect = !self.connected && !self.connecting;
+        let connect = (!self.connected && !self.connecting).then_some("source-retry");
         self.interrupt(Dialog::Confirm {
             title: "Allow this project's settings?".into(),
             body,
             action: ConfirmAction::Manager {
                 action: "red-trust-set".into(),
-                state: json!({"digest":asked.digest,"connect":connect}),
+                state: json!({"digest":asked.digest,"then":then.or(connect)}),
             },
             selected: 0,
         });

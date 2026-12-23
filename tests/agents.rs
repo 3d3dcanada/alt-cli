@@ -61,6 +61,7 @@ impl Desk {
             handoff: None,
             part: None,
             journal: true,
+            turn: None,
         }
     }
     fn trace(&self) -> Vec<Value> {

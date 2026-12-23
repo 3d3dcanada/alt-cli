@@ -25,6 +25,7 @@ interface that works with any subscription and any API. Built on
 | S17 | One check for every source and part; trial on the owner's computer | `preflight.rs`, `tui/preflight.rs`, `scripts/pc-trial.sh`, [Trial](PC_TRIAL.md) |
 | S18 | Two independent reviews of S12 to S17: 24 findings, fixed with a test for each | `redteam/`, `workspace.rs`, `preflight.rs`, `extensions.rs`, `pictures.rs` |
 | S19 | Five places instead of 15 pages; Home and Conversations list a job once | `tui/places.rs`, `tui/nav.rs`, `store.rs`, [Guide](WORKSPACE_GUIDE.md#five-places) |
+| S20 | Contest: several sources do one job in their own copies, the project's checks rank them, one result is kept and can be undone | `contest/`, `tui/contest.rs`, `tui/scoreboard.rs`, [Guide](CONTEST.md) |
 
 ## How it was checked
 
@@ -33,6 +34,9 @@ interface that works with any subscription and any API. Built on
   reject/allow, handoff, commands, key privacy, council, reviewing, undoing and redoing a message, limits and the relay.
 - `scripts/smoke_schedule.py`: schedules by command and by clicking, refused and allowed edits,
   racing runners, the background service against a stand-in `systemctl`.
+- `scripts/smoke_contest.py`: a contest by mouse, by keys (down to 60×18) and by commands, with
+  stand-ins that ask, stay idle, get it wrong, change the test or name the project itself.
+  With `--goose` two scripted API models also compete through the real engine.
 - `tests/agents.rs` covers the protocol; `tests/anthropic.rs` checks the Messages API
   exchange against a scripted server.
 - Real agent programs were started without an account: Claude, Codex, Gemini CLI, Copilot

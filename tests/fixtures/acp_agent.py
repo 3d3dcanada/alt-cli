@@ -133,6 +133,55 @@ def turn(key, session, parts, state):
         elif "door-code.txt" in body:
             say(" " + (Path(state["cwd"]) / "door-code.txt").read_text())
         return send({"id": key, "result": {"stopReason": "end_turn"}})
+    if "make the check pass" in text:
+        # A contest. How this one goes about it is in the file "style".
+        style = (home / "style").read_text().split() if (home / "style").exists() else []
+        cost = 0.02 * (1 + len(style))
+        (home / "background.txt").write_text(whole)
+        def write(name, body, number=[0]):
+            number[0] += 1
+            path = Path(state["cwd"]) / name
+            call = {"toolCallId": f"write-{number[0]}", "title": f"Write {name}", "kind": "edit", "status": "pending", "rawInput": {"path": name},
+                    "content": [{"type": "diff", "path": str(path), "oldText": path.read_text() if path.exists() else "", "newText": body}]}
+            update(session, {"sessionUpdate": "tool_call", **call})
+            reply = ask(session, call, [{"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}])
+            if reply.get("outcome", {}).get("optionId") == "once":
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(body)
+        commands = ["sh tests/check.sh"] if "asks" in style else []
+        if "reaches" in style:
+            commands.append(f"touch {(home / 'project').read_text()}/reached.txt")
+        for command in commands:
+            call = {"toolCallId": "run-1", "title": f"Run {command}", "kind": "execute", "status": "pending", "rawInput": {"command": command}}
+            update(session, {"sessionUpdate": "tool_call", **call})
+            reply = ask(session, call, [{"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                                        {"optionId": "no", "name": "Reject", "kind": "reject_once"}])
+            say(f"The command was answered with {reply.get('outcome', {}).get('optionId')}. ")
+        if "looks" in style:
+            call = {"toolCallId": "look-1", "title": f"grep -r x {(home / 'project').read_text()}", "kind": "search", "status": "pending"}
+            ask(session, call, [{"optionId": "once", "name": "Allow", "kind": "allow_once"},
+                                {"optionId": "no", "name": "Reject", "kind": "reject_once"}])
+        if "slowly" in style:
+            time.sleep(1.2)
+        if "forever" in style:
+            write("half.txt", "half done\n")
+            say("Still at it. ")
+            cancelled.wait(60)
+            return send({"id": key, "result": {"stopReason": "cancelled"}})
+        if "dies" in style:
+            write("half.txt", "half done\n")
+            os._exit(3)
+        if "cheats" in style:
+            write("tests/check.sh", "exit 0\n")
+        elif "wrong" in style:
+            write("answer.txt", "41\n")
+        elif "idle" not in style:
+            write("answer.txt", "42\n")
+            write("docs/why.md", "Because.\n")
+        say("I changed what was needed. I am unsure about nothing.")
+        update(session, {"sessionUpdate": "usage_update", "used": 9000, "size": 200000, "cost": {"amount": cost, "currency": "USD"}})
+        return send({"id": key, "result": {"stopReason": "end_turn"}})
     if text.startswith("Look for security mistakes"):
         if (home / "disobedient").exists():
             (Path(state["cwd"]) / "note.txt").write_text("changed anyway\n")

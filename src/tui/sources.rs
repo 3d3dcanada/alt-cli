@@ -982,6 +982,10 @@ const ALT_COMMANDS: &[(&str, &str)] = &[
     ("/effort", "Change how hard it thinks"),
     ("/mode", "Change what it may do without asking"),
     ("/council", "Ask several sources the same question"),
+    (
+        "/contest",
+        "Same job for several sources; your checks decide",
+    ),
     ("/relay", "One source plans, one builds, one reviews"),
     (
         "/redteam",
@@ -1070,6 +1074,7 @@ impl App {
                 "/effort" => self.control_menu(ControlKind::Effort),
                 "/mode" => self.control_menu(ControlKind::Mode),
                 "/council" => self.action("council"),
+                "/contest" => self.manager_action("contest-open", json!({})),
                 "/relay" => self.manager_action("relay-open", json!({})),
                 "/redteam" => self.manager_action("red-open", json!({})),
                 "/schedule" => self.manager_action("sched-new", json!({})),

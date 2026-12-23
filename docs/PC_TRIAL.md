@@ -38,6 +38,8 @@ Use the practice project. The message to send is in its README.
 2. **Switch in the middle:** `Ctrl+O`, choose your API model, ask "what did we just change?" It
    knows, because the conversation went along.
 3. **Relay** (`/relay`): one plans, one builds, one reviews. Only the builder may change files.
+4. **Contest** (`/contest`): tick two sources and give them one job. Each works in its own copy,
+   your test runs on both, and **Keep** brings one result over. Undo takes it out again.
 
 While one works, type and send the next message. It waits, and goes out by itself. Press `Esc`:
 the work stops and your waiting message is back in the box.

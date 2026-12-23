@@ -126,6 +126,7 @@ pub async fn hunt(
         handoff: None,
         part: None,
         journal: true,
+        turn: None,
     });
     let mut seen = Seen::default();
     let result = tokio::select! {

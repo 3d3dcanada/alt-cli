@@ -84,6 +84,12 @@ enum Action {
         #[command(subcommand)]
         command: Option<ScheduleAction>,
     },
+    /// Give several sources the same job, each in its own copy of this folder, and let
+    /// the project's own checks say who did it right.
+    Contest {
+        #[command(subcommand)]
+        command: Option<ContestAction>,
+    },
     /// Look for secrets, risky code and holes in this project or its running app.
     Redteam {
         #[command(subcommand)]
@@ -456,6 +462,43 @@ enum RedteamAction {
     /// Run one check by its full name. Schedules use this.
     #[command(hide = true)]
     Run { check: String },
+}
+
+#[derive(Subcommand)]
+enum ContestAction {
+    /// Start one here and wait for its result. Your files stay as they are.
+    Run {
+        goal: String,
+        /// A saved source; name two to four.
+        #[arg(short, long = "source", required = true)]
+        sources: Vec<String>,
+        /// The longest one source may work.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=1440))]
+        minutes: u64,
+        /// Let every source run commands with your own permissions. A command that names
+        /// this folder itself instead of the copy stays refused.
+        #[arg(long)]
+        allow_terminal: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The open contest of this folder, or an earlier one by its id.
+    Show {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What a source changed in its copy.
+    Diff { source: String },
+    /// Put a source's result into this folder, as one step that can be undone.
+    Keep { source: String },
+    /// Take the kept result out again.
+    Undo,
+    /// Put it back.
+    Redo,
+    /// Delete the copies. The result stays on the list.
+    Close,
 }
 
 #[derive(Subcommand)]
@@ -1540,6 +1583,9 @@ async fn run() -> Result<()> {
             return redteam_hunt(&root, &args.engine, Some(&check[5..]), "").await;
         }
         Action::Redteam { command } => return redteam_action(&root, command).await,
+        Action::Contest { command } => {
+            return contest_action(&root, &args.engine, args.access, command).await;
+        }
         Action::Schedule { command } => {
             return schedule_action(&root, command, args.profile.as_deref()).await;
         }
@@ -2321,6 +2367,217 @@ async fn redteam_drill(root: &Path, engine: &Path, name: Option<&str>, last: boo
     )
     .await?;
     show(&done);
+    Ok(())
+}
+
+fn print_contest(record: &alt_cli::contest::Record) {
+    println!(
+        "{}",
+        display_text(&alt_cli::contest::table(record)).trim_end()
+    );
+}
+
+async fn contest_action(
+    root: &Path,
+    engine: &Path,
+    access: Option<alt_cli::project::Policy>,
+    command: Option<ContestAction>,
+) -> Result<()> {
+    use alt_cli::contest::{self, Contest, News, Order, Record, Start, State};
+    let project = std::env::current_dir()?.canonicalize()?;
+    let open = || {
+        contest::current(root, &project)?
+            .context("No open contest in this folder. Start one with: alt contest run \"what to do\" --source A --source B")
+    };
+    // A source by its name, or by the number that `alt contest show` prints.
+    let entry = |record: &Record, source: &str| {
+        let ranked = record.ranking();
+        let number = source.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        record
+            .entries
+            .iter()
+            .position(|e| e.source == source)
+            .or_else(|| ranked.get(number?).copied())
+            .with_context(|| format!("{source} is not in this contest"))
+    };
+    let json = |record: &Record| anyhow::Ok(serde_json::to_string_pretty(record)?);
+    match command {
+        None => {
+            let mut all = contest::all(root);
+            all.retain(|r| r.project == project);
+            if all.is_empty() {
+                println!(
+                    "No contest here yet. For example:\n  alt contest run \"Fix the failing test\" --source Claude --source Codex"
+                );
+            }
+            for r in &all {
+                let state = match (r.closed, r.finished) {
+                    (true, _) => "closed",
+                    (_, true) => "finished",
+                    _ => "running",
+                };
+                let when = alt_cli::schedule::soon(r.started as i64);
+                let goal = alt_cli::workflow::one_line(&r.goal);
+                println!(
+                    "{}",
+                    display_text(&format!("{}  {state:<9} {when:<16} {goal}", r.id))
+                );
+            }
+        }
+        Some(ContestAction::Run {
+            goal,
+            sources,
+            minutes,
+            allow_terminal,
+            json: as_json,
+        }) => {
+            let config = Config::read(root)?;
+            let sources = sources
+                .iter()
+                .map(|name| {
+                    let (name, profile) = config
+                        .profile(Some(name))
+                        .with_context(|| format!("No source is called {name}"))?;
+                    Ok((name.to_owned(), profile.clone()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut preferences = alt_cli::config::Preferences::load(root)?;
+            preferences.project = project.clone();
+            if let Some(access) = access {
+                preferences.access_policy = access;
+            }
+            let brief = alt_cli::store::Store::open(root)?.brief(&project)?;
+            let mut contest = Contest::start(Start {
+                data: root.into(),
+                engine: engine.into(),
+                preferences,
+                sources,
+                goal,
+                brief,
+                limit: std::time::Duration::from_secs(minutes * 60),
+            });
+            if allow_terminal {
+                contest.order(Order::AllowAll);
+            }
+            let mut last: Option<Box<Record>> = None;
+            let shutdown = alt_cli::process::shutdown_signal();
+            tokio::pin!(shutdown);
+            let mut stopping = false;
+            loop {
+                let news = tokio::select! {
+                    news = contest.news.recv() => news,
+                    _ = &mut shutdown, if !stopping => {
+                        eprintln!("Stopping every source.");
+                        contest.order(Order::Stop(None));
+                        stopping = true;
+                        continue;
+                    }
+                };
+                match news {
+                    Some(News::Record(record)) => {
+                        for (at, e) in record.entries.iter().enumerate() {
+                            let was = last.as_ref().map(|r| &r.entries[at].state);
+                            if was == Some(&e.state) {
+                                continue;
+                            }
+                            let state = match &e.state {
+                                State::Waiting => continue,
+                                State::Connecting => "connecting".into(),
+                                State::Working => "working".into(),
+                                State::Checking => "the checks run on its result".into(),
+                                State::Done => "done".into(),
+                                State::Stopped => "stopped".into(),
+                                State::Failed(why) => format!("dropped out: {why}"),
+                            };
+                            eprintln!("{}", display_text(&format!("{}: {state}", e.source)));
+                        }
+                        let finished = record.finished;
+                        last = Some(record);
+                        if finished {
+                            break;
+                        }
+                    }
+                    Some(News::Ask(ask)) => {
+                        let who = last.as_ref().map_or("", |r| &r.entries[ask.entry].source);
+                        let what = ask.params["toolCall"]["title"]
+                            .as_str()
+                            .unwrap_or("a request");
+                        let why = if ask.outside {
+                            "it names this folder itself, not the copy"
+                        } else {
+                            "--allow-terminal allows commands"
+                        };
+                        let what = alt_cli::workflow::one_line(what);
+                        eprintln!("{}", display_text(&format!("{who}: refused {what}; {why}")));
+                        contest.order(Order::Answer {
+                            entry: ask.entry,
+                            id: ask.id,
+                            allow: false,
+                        });
+                    }
+                    Some(News::Refused(error)) => return Err(error),
+                    Some(_) => {}
+                    None => bail!("The contest ended without a result"),
+                }
+            }
+            let record = last.context("The contest ended without a result")?;
+            if as_json {
+                println!("{}", json(&record)?);
+            } else {
+                print_contest(&record);
+            }
+            ensure!(!stopping, "Stopped");
+        }
+        Some(ContestAction::Show { id, json: as_json }) => {
+            let record = match id {
+                Some(id) => contest::load(root, &id)?,
+                None => open()?,
+            };
+            if as_json {
+                println!("{}", json(&record)?);
+            } else {
+                print_contest(&record);
+            }
+        }
+        Some(ContestAction::Diff { source }) => {
+            let record = open()?;
+            let diff = contest::diff(root, &record.id, entry(&record, &source)?)?;
+            println!("{}", display_text(&diff));
+        }
+        Some(ContestAction::Keep { source }) => {
+            let record = open()?;
+            let at = entry(&record, &source)?;
+            let (record, moved) = contest::keep(root, &record.id, at)?;
+            let kept = &record.entries[at];
+            println!(
+                "Kept the result of {}: {} file(s) changed. `alt contest undo` takes it out again.",
+                display_text(&kept.source),
+                kept.turn.files.len()
+            );
+            if moved {
+                println!("Other files changed since the contest began, so run your checks again.");
+            }
+        }
+        Some(back @ (ContestAction::Undo | ContestAction::Redo)) => {
+            let undo = matches!(back, ContestAction::Undo);
+            contest::undo(root, &open()?.id, undo)?;
+            println!(
+                "{}",
+                if undo {
+                    "Undone."
+                } else {
+                    "The result is back."
+                }
+            );
+        }
+        Some(ContestAction::Close) => {
+            let record = contest::close(root, &open()?.id)?;
+            match record.note().filter(|_| !record.left.is_empty()) {
+                Some(note) => println!("Closed. {}", display_text(&note)),
+                None => println!("Closed; its copies are deleted."),
+            }
+        }
+    }
     Ok(())
 }
 

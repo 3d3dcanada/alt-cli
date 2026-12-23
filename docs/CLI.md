@@ -158,6 +158,16 @@ The assertion runs against the disposable source copy and writes to
 JSON/JUnit/TAP formats, assertion pinning, coverage and evidence freshness.
 Guided isolation must be available, or explicitly choose your intended access mode.
 
+## Contest
+
+```bash
+alt contest run "Fix the failing test" --source Claude --source Codex
+alt contest show              # also: diff SOURCE, keep SOURCE, undo, redo, close
+```
+
+Each source works in its own copy, so `run` leaves your files alone. Requests to run commands
+are refused unless you add `--allow-terminal`. See [Contest](CONTEST.md).
+
 ## Schedules
 
 ```bash

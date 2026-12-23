@@ -75,6 +75,9 @@ impl App {
         if action.starts_with("council-") {
             return self.manage_council(action, state);
         }
+        if action.starts_with("contest-") {
+            return self.manage_contest(action, state);
+        }
         if matches!(
             action,
             "copy"

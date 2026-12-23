@@ -14,6 +14,7 @@ pub enum Page {
     Jobs,
     Context,
     Automations,
+    Contest,
     Relay,
     Council,
     Schedules,
@@ -48,6 +49,7 @@ pub const PLACES: [Place; 5] = [
         name: "Automations",
         pages: &[
             Page::Automations,
+            Page::Contest,
             Page::Relay,
             Page::Council,
             Page::Schedules,
@@ -65,7 +67,7 @@ pub const PLACES: [Place; 5] = [
 ];
 
 impl Page {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 17] = [
         Self::Home,
         Self::Chat,
         Self::Sessions,
@@ -74,6 +76,7 @@ impl Page {
         Self::Jobs,
         Self::Context,
         Self::Automations,
+        Self::Contest,
         Self::Relay,
         Self::Council,
         Self::Schedules,
@@ -98,6 +101,7 @@ impl Page {
             Self::Context => "Memory",
             Self::Automations => "Automations",
             Self::Council => "Council",
+            Self::Contest => "Contest",
             Self::Relay => "Relay",
             Self::Schedules => "Schedules",
             Self::RedTeam => "Red team",
@@ -175,7 +179,11 @@ pub fn rows(open: Page) -> Vec<Page> {
 }
 
 /// The Automations page: name, words, where it leads.
-pub const WAYS: [(Page, &str); 4] = [
+pub const WAYS: [(Page, &str); 5] = [
+    (
+        Page::Contest,
+        "The same job for several sources, each in its own copy. Checks decide.",
+    ),
     (
         Page::Relay,
         "One source plans, one builds, one reviews. You see every step.",
@@ -228,6 +236,19 @@ impl App {
                     State::Finished => ("finished".into(), false),
                     State::Paused(_) => (format!("paused at {step}"), true),
                     _ => (format!("{step} with {}", run.who()), true),
+                })
+            }
+            Page::Contest => {
+                let asks = !self.contest.asks.is_empty();
+                let record = self.contest.shown().filter(|r| !r.closed)?;
+                let done = record.entries.iter().filter(|e| e.state.over()).count();
+                Some(match &record.kept {
+                    _ if asks => ("asks you something".into(), true),
+                    _ if record.running() => {
+                        (format!("{done} of {} done", record.entries.len()), true)
+                    }
+                    Some(k) if !k.undone => ("result kept".into(), false),
+                    _ => ("choose a result".into(), true),
                 })
             }
             Page::Council if self.council.running() => Some(("answering".into(), true)),

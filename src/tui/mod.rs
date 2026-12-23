@@ -28,6 +28,7 @@ pub fn record(event: &Event) -> Value {
     }
 }
 
+mod contest;
 mod council;
 mod management;
 mod markdown;

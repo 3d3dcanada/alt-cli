@@ -214,13 +214,16 @@ impl Project {
             }
         }
     }
+    /// Where Alt keeps what it knows about a project.
+    pub(crate) fn state_dir(data: &Path, root: &Path) -> PathBuf {
+        data.join("projects")
+            .join(digest(root.to_string_lossy().as_bytes()))
+    }
     pub fn open(data: &Path, cwd: &Path) -> Result<Self> {
         let root = cwd
             .canonicalize()
             .context("Project folder is unavailable")?;
-        let state = data
-            .join("projects")
-            .join(digest(root.to_string_lossy().as_bytes()));
+        let state = Self::state_dir(data, &root);
         crate::config::private_dir(&state)?;
         let lock = std::fs::OpenOptions::new()
             .create(true)

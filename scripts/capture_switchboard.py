@@ -299,7 +299,41 @@ def run(columns, lines, out):
             desk.shot(out / f"home-{size}")
         finally:
             desk.close()
+    contest(columns, lines, out)
     print(f"PASS captured {size}")
+
+
+def contest(columns, lines, out):
+    """Three sources do one job; one of them wants to run a command first."""
+    size = f"{columns}x{lines}"
+    with tempfile.TemporaryDirectory(prefix="alt-contest-") as root:
+        desk = Desk(root, columns, lines)
+        (desk.project / "answer.txt").write_text("0\n")
+        (desk.project / "tests").mkdir()
+        (desk.project / "tests/check.sh").write_text("grep -qx 42 answer.txt || { echo 'the answer is not 42'; exit 1; }\n")
+        for name, style in (("Claude Agent", "asks"), ("Codex", "cheats slowly"), ("Antigravity", "wrong slowly")):
+            (desk.homes[name] / "style").write_text(style)
+        subprocess.run([str(binary), "--data-dir", str(desk.state), "task", "configure-check", "test", "--", "sh", "tests/check.sh"], cwd=desk.project, check=True, capture_output=True)
+        try:
+            desk.wait("Home")
+            desk.send("\x10")
+            desk.wait("Command palette")
+            desk.send("contest\r")
+            desk.wait("test decides")
+            for name in ("☐ Claude Agent", "☐ Codex", "☐ Antigravity"):
+                desk.click(name)
+            desk.send("Please make the check pass, and say what was wrong.")
+            desk.shot(out / f"contest-{size}")
+            desk.send("\r")
+            desk.wait("asks you", 30)
+            desk.wait("Allow once")
+            desk.shot(out / f"contest-question-{size}")
+            desk.send("a")
+            desk.wait("Contest finished", 30)
+            desk.pump(5 if columns > 100 else 0.5)
+            desk.shot(out / f"contest-finished-{size}")
+        finally:
+            desk.close()
 
 
 if __name__ == "__main__":

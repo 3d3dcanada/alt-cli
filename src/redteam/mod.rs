@@ -223,7 +223,7 @@ pub struct Ledger {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn folder(root: &Path, project: &Path) -> PathBuf {
+pub(crate) fn folder(root: &Path, project: &Path) -> PathBuf {
     let name = Sha256::digest(project.as_os_str().as_encoded_bytes());
     root.join("redteam").join(&hex(&name)[..16])
 }

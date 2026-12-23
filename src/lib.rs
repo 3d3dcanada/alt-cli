@@ -2,6 +2,7 @@ pub mod agents;
 pub mod anthropic;
 pub mod compact_context;
 pub mod config;
+pub mod contest;
 pub mod engine;
 pub mod extensions;
 pub mod hardware;

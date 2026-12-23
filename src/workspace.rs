@@ -110,7 +110,13 @@ pub struct Options {
     /// Journal what each turn changes. Off for council members, which only read
     /// and share one project.
     pub journal: bool,
+    /// How long one message may take, with the time the user needs to answer
+    /// questions. `None` is the usual 20 minutes. Agents have no limit here.
+    pub turn: Option<Duration>,
 }
+
+/// The usual limit for one message to an API or local source.
+const TURN: Duration = Duration::from_secs(1200);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Handoff {
@@ -383,6 +389,7 @@ async fn worker(
         mut handoff,
         part,
         journal,
+        turn,
         ..
     } = options;
     let mut profile = profile;
@@ -420,6 +427,9 @@ async fn worker(
     let mut engine =
         Engine::goose_with_policy(&binary, &root, &cwd, &profile, preferences.access_policy)
             .await?;
+    if let Some(turn) = turn {
+        engine.wait_for_answers(turn);
+    }
     let info = engine.initialize().await?;
     ensure!(!cancel.load(Ordering::Relaxed), "Connection cancelled");
     let session = if let Some(saved) = resume {
@@ -462,7 +472,7 @@ async fn worker(
         .send(Update::Ready(Box::new(session.clone())))
         .await?;
     let mut response: Option<Response> = None;
-    let mut deadline = tokio::time::Instant::now() + Duration::from_secs(1200);
+    let mut deadline = tokio::time::Instant::now() + TURN;
     let mut cancelling = false;
     let mut heartbeat = tokio::time::interval(Duration::from_millis(200));
     heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -555,7 +565,7 @@ async fn worker(
                     drop(prompt);
                     if let Some(flag)=&cancel_flag { flag.store(false,Ordering::Relaxed); }
                     match outcome {
-                        Ok(future)=>{response=Some(future);deadline=tokio::time::Instant::now()+Duration::from_secs(1200);cancelling=false;}
+                        Ok(future)=>{response=Some(future);deadline=tokio::time::Instant::now()+turn.unwrap_or(TURN);cancelling=false;}
                         Err(error)=>{
                             store.append(&session.id,&json!({"type":"error","text":error.to_string()}))?;
                             updates.send(Update::Error(error.to_string())).await?;

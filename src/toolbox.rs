@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -188,6 +188,7 @@ pub struct Bridge {
     pub tool_profile: ToolProfile,
     attached: Arc<AtomicUsize>,
     stops: Arc<AtomicUsize>,
+    pub(crate) patience: Arc<AtomicU64>,
 }
 #[derive(Clone)]
 struct Service {
@@ -203,6 +204,7 @@ struct Service {
     attached: Arc<AtomicUsize>,
     /// Counts stops, so a tool from before one never runs after it.
     stops: Arc<AtomicUsize>,
+    patience: Arc<AtomicU64>,
 }
 impl Service {
     async fn stopped_since(&self, stops: usize) {
@@ -214,6 +216,8 @@ impl Service {
 /// Sent by `alt tool-server` when an engine session completes the MCP handshake.
 /// Never a tool: it is counted before dispatch and never journaled.
 const ATTACHED: &str = "alt:attached";
+/// Seconds a question waits for the user, unless the engine was told otherwise.
+const ANSWER: u64 = 600;
 impl Bridge {
     pub fn start(data: &Path, cwd: &Path, policy: Policy) -> Result<Self> {
         let directory = tempfile::Builder::new().prefix("alt-ipc-").tempdir()?;
@@ -226,6 +230,7 @@ impl Bridge {
         let cancel = Arc::new(AtomicBool::new(false));
         let attached = Arc::new(AtomicUsize::new(0));
         let stops = Arc::new(AtomicUsize::new(0));
+        let patience = Arc::new(AtomicU64::new(ANSWER));
         let service = Service {
             data: data.into(),
             cwd: cwd.into(),
@@ -238,6 +243,7 @@ impl Bridge {
             extensions: Arc::default(),
             attached: attached.clone(),
             stops: stops.clone(),
+            patience: patience.clone(),
         };
         let listener = tokio::spawn(async move {
             // One tool at a time keeps ordering and checkpoint ownership
@@ -278,6 +284,7 @@ impl Bridge {
             tool_profile: crate::config::Preferences::load(data)?.tool_profile,
             attached,
             stops,
+            patience,
         })
     }
     /// How many engine sessions have attached Alt's tool server so far.
@@ -305,14 +312,16 @@ impl Bridge {
         self.decisions.lock().expect("tool decisions").clear();
     }
     pub fn extensions(&self) -> Result<Value> {
-        let mut values = json!([{"type":"mcp","server":{"name":"alt","command":crate::process::own_program().unwrap_or_else(|_|PathBuf::from("alt")),"args":["tool-server","--socket",self.path,"--tool-profile",self.tool_profile.label()],"env":[]},"timeout":900}]);
+        // The engine must not give up on a tool before the user has answered.
+        let more = self.patience.load(Ordering::Relaxed).saturating_sub(ANSWER);
+        let mut values = json!([{"type":"mcp","server":{"name":"alt","command":crate::process::own_program().unwrap_or_else(|_|PathBuf::from("alt")),"args":["tool-server","--socket",self.path,"--tool-profile",self.tool_profile.label()],"env":[]},"timeout":900 + more}]);
         if self.policy == Policy::Trusted {
             for c in crate::extensions::list(&self.data)?
                 .into_iter()
                 .filter(|c| c.enabled)
             {
                 crate::extensions::selected_inventory(&self.data, &c.name)?;
-                values.as_array_mut().expect("array").push(json!({"type":"mcp","server":{"name":c.name,"command":crate::process::own_program()?,"args":["--data-dir",self.data,"external-server","--name",c.name,"--socket",self.path],"env":[]},"timeout":180}));
+                values.as_array_mut().expect("array").push(json!({"type":"mcp","server":{"name":c.name,"command":crate::process::own_program()?,"args":["--data-dir",self.data,"external-server","--name",c.name,"--socket",self.path],"env":[]},"timeout":180 + more}));
             }
         }
         Ok(values)
@@ -554,6 +563,60 @@ mod evidence_tests {
         assert!(!tool_failed(&json!({"exit_code":0,"error":null})));
         assert!(!tool_failed(&json!({"checkpoint":"applied"})));
     }
+
+    #[tokio::test]
+    async fn a_request_to_run_a_check_says_so_and_can_wait_longer() {
+        use crate::project::{CheckSpec, Policy};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        async fn ask(socket: PathBuf, name: &str, arguments: Value) -> Value {
+            let mut stream = UnixStream::connect(socket).await.unwrap();
+            let line = format!("{}\n", json!({"name":name,"arguments":arguments}));
+            stream.write_all(line.as_bytes()).await.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).await.unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(cwd.path().join("app.py"), "x = 1\n").unwrap();
+        {
+            let p = Project::open(data.path(), cwd.path()).unwrap();
+            p.start_task("task", "Repair").unwrap();
+            p.note("task", "plan", "Read, edit, check", "user").unwrap();
+            p.set_check(&CheckSpec {
+                name: "test".into(),
+                argv: vec!["true".into()],
+                timeout_secs: 20,
+                contract: Default::default(),
+            })
+            .unwrap();
+        }
+        let mut bridge = Bridge::start(data.path(), cwd.path(), Policy::Trusted).unwrap();
+        bridge.context("task", "session");
+        let edit =
+            json!({"path":"new.py","operation":"create","new_text":"y = 2\n","reason":"New"});
+        // Nobody answers the last one: it ends when the wait does, and nothing runs.
+        for (name, input, runs, wait) in [
+            ("run_check", json!({"name":"test"}), true, 600),
+            ("edit", edit, false, 600),
+            ("run_check", json!({"name":"test"}), true, 1),
+        ] {
+            bridge.patience.store(wait, Ordering::Relaxed);
+            let call = tokio::spawn(ask(bridge.path.clone(), name, input));
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(10), bridge.events.recv());
+            let Some(crate::engine::Event::Permission { id, params }) = next.await.unwrap() else {
+                panic!("{name} did not ask")
+            };
+            assert_eq!(params["_meta"]["alt"]["scope"], "project", "{params}");
+            assert_eq!(params["_meta"]["alt"]["runs"] == true, runs, "{params}");
+            if wait > 1 {
+                bridge.decision(id.as_str().unwrap(), false);
+            }
+            let done = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+            assert_eq!(done.unwrap().unwrap()["isError"], true, "{name}");
+        }
+        assert!(!cwd.path().join("new.py").exists());
+    }
 }
 /// Who an approval request can reach. Project-scope requests act through Alt's
 /// checkpointed edits, configured checks or reviewed skill helpers. Host-scope
@@ -592,6 +655,19 @@ async fn approve(
 ) -> Result<()> {
     approve_scoped(s, c, id, title, input, detail, ApprovalScope::Project).await
 }
+/// The same for something that is executed. The request says so, because a check
+/// has no isolation in Full access.
+async fn approve_run(
+    s: &Service,
+    c: &ContextState,
+    id: &str,
+    title: &str,
+    input: &Value,
+    detail: &str,
+) -> Result<()> {
+    let meta = json!({"scope":ApprovalScope::Project.tag(),"runs":true});
+    approve_tagged(s, c, id, title, input, detail, meta).await
+}
 
 async fn approve_scoped(
     s: &Service,
@@ -602,20 +678,32 @@ async fn approve_scoped(
     detail: &str,
     scope: ApprovalScope,
 ) -> Result<()> {
+    let meta = json!({"scope":scope.tag()});
+    approve_tagged(s, c, id, title, input, detail, meta).await
+}
+async fn approve_tagged(
+    s: &Service,
+    c: &ContextState,
+    id: &str,
+    title: &str,
+    input: &Value,
+    detail: &str,
+    meta: Value,
+) -> Result<()> {
     ensure!(!s.cancel.load(Ordering::Relaxed), "Task was stopped");
     let (tx, rx) = oneshot::channel();
     s.decisions
         .lock()
         .expect("tool decisions")
         .insert(id.into(), tx);
-    let params = json!({"sessionId":c.session,"toolCall":{"toolCallId":id,"title":title,"kind":"other","rawInput":input,"content":[{"type":"content","content":{"type":"text","text":detail}}]},"options":[{"optionId":"reject","name":"Reject","kind":"reject_once"},{"optionId":"allow","name":"Allow once","kind":"allow_once"}],"_meta":{"alt":{"scope":scope.tag()}}});
+    let params = json!({"sessionId":c.session,"toolCall":{"toolCallId":id,"title":title,"kind":"other","rawInput":input,"content":[{"type":"content","content":{"type":"text","text":detail}}]},"options":[{"optionId":"reject","name":"Reject","kind":"reject_once"},{"optionId":"allow","name":"Allow once","kind":"allow_once"}],"_meta":{"alt":meta}});
     s.events
         .send(Event::Permission {
             id: json!(id),
             params,
         })
         .await?;
-    let allowed = tokio::time::timeout(Duration::from_secs(600), rx)
+    let allowed = tokio::time::timeout(Duration::from_secs(s.patience.load(Ordering::Relaxed)), rx)
         .await
         .ok()
         .and_then(Result::ok)
@@ -818,7 +906,7 @@ async fn execute(
                         .as_str()
                         .context("Helper is required")?;
                     let input = r.arguments.get("input").cloned().unwrap_or(json!({}));
-                    approve(
+                    approve_run(
                         s,
                         c,
                         id,
@@ -1031,7 +1119,7 @@ async fn execute(
                 s.policy != Policy::ReviewOnly,
                 "Review only does not execute code"
             );
-            approve(s,c,id,&format!("Run {}",a.name),&json!(check),&format!("{}\nRuns on a disposable copy of the project. The result records the exact source snapshot. Dependencies must already be available.",s.policy.label())).await?;
+            approve_run(s,c,id,&format!("Run {}",a.name),&json!(check),&format!("{}\nRuns on a disposable copy of the project. The result records the exact source snapshot. Dependencies must already be available.",s.policy.label())).await?;
             let result = sandbox::run(
                 s.data.clone(),
                 s.cwd.clone(),

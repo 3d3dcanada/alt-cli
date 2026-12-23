@@ -346,6 +346,7 @@ pub async fn run(
         handoff: None,
         part: None,
         journal: false,
+        turn: None,
     });
     progress(format!("Connecting {name}"));
     let mut seen = Seen::default();

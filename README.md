@@ -53,7 +53,9 @@ Home offers three ways in, and **Sources** (Alt+4) lists everything:
 
 The line at the top of every page shows project ━ source ━ model ━ effort ━ mode.
 Click any part to change it. **Ctrl+O** switches source and carries the
-conversation over. **Council** asks up to four sources the same question.
+conversation over. **Council** asks up to four sources the same question, and a
+**[contest](docs/CONTEST.md)** lets them do the same job in copies of your project, where
+your own checks show who passed.
 See [Sources](docs/SOURCES.md) for what each kind can and cannot do.
 
 For a local or custom server you can also press **Ctrl+P** and type *connect*:
@@ -106,6 +108,7 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 | Area | Included |
 |---|---|
 | Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council, relay (plan, build, review), an offer to continue elsewhere when a limit is reached, usage per source |
+| Contest | Two to four sources do one job, each in its own copy of the project; your checks run on every result; compare time, cost and changes, keep one with a click and undo it |
 | Schedules | Messages to any source and commands at set times, with Alt open or closed; what an unattended run may do is your choice, and undo covers its edits |
 | Red team | Sweep a project for secrets, risky code and hidden orders; check a running app you own; run installed scanners; findings, reports and repeats; let models hunt and challenge each other; drill a source with orders hidden in files; a question before a project's own files start programs |
 | Conversation | Markdown with highlighted code; click to copy, resend or open; `/` commands, `@` files and pictures; messages that wait their turn |
@@ -221,13 +224,13 @@ by your account), which backups and exports leave out.
 - [Small-model implementation plan](docs/SMALL_MODEL_IMPLEMENTATION_PLAN.md) · [Training handoff](training/README.md)
 - [Small-model usage](docs/SMALL_MODEL_USAGE.md) · [Delivered work orders and remaining gates](docs/SMALL_MODEL_DELIVERY.md)
 - [Installation and updates](docs/INSTALLATION.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
-- [Sources: subscriptions, API keys, local](docs/SOURCES.md) · [Workspace guide](docs/WORKSPACE_GUIDE.md) · [Schedules](docs/SCHEDULES.md) · [Red team](docs/RED_TEAM.md) · [Motion](docs/MOTION.md) · [CLI reference](docs/CLI.md)
+- [Sources: subscriptions, API keys, local](docs/SOURCES.md) · [Workspace guide](docs/WORKSPACE_GUIDE.md) · [Contest](docs/CONTEST.md) · [Schedules](docs/SCHEDULES.md) · [Red team](docs/RED_TEAM.md) · [Motion](docs/MOTION.md) · [CLI reference](docs/CLI.md)
 - [Verification contracts](docs/VERIFICATION_CONTRACTS.md) · [Runtime qualification](docs/QUALIFICATION.md)
 - [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md) · [Changelog](CHANGELOG.md)
 - [Implementation and evidence](docs/IMPLEMENTATION.md) · [0.7 work orders](docs/WORK_ORDERS_0.7.md) · [0.9 work orders](docs/WORK_ORDERS_0.9.md) · [PC test guide](docs/PC_TESTING.md)
 - [Research and project history](docs/research/README.md) · [Documentation index](docs/README.md)
 
-Current source validation includes **344 Rust tests**, strict Clippy, both adapter
+Current source validation includes **374 Rust tests**, strict Clippy, both adapter
 fixtures for both compact edit formats, and actual small-terminal permission,
 edit/check/undo and conversation-continuation journeys. Compact follow-ups retain
 the complete original request as context, with the latest user message taking

@@ -197,6 +197,15 @@ impl Store {
         Ok(session)
     }
 
+    /// The folder a conversation belongs to, when the one it was held in goes away.
+    pub fn move_to(&self, id: &str, cwd: &Path) -> Result<()> {
+        self.0.execute(
+            "UPDATE sessions SET cwd=?2 WHERE id=?1",
+            params![id, cwd.to_string_lossy()],
+        )?;
+        Ok(())
+    }
+
     /// The vendor's agent opened a new session for a saved conversation.
     pub fn rebind_engine(&self, id: &str, engine_id: &str) -> Result<()> {
         let changed = self.0.execute(

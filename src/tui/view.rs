@@ -10,6 +10,8 @@ mod board;
 mod nav;
 #[path = "ops.rs"]
 mod ops;
+#[path = "scoreboard.rs"]
+mod scoreboard;
 pub use board::LayoutCache;
 use ratatui::{
     Frame,
@@ -406,6 +408,7 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         Page::Relay => board::relay(frame, app, content),
         Page::Schedules => ops::schedules(frame, app, content),
         Page::RedTeam => ops::redteam(frame, app, content),
+        Page::Contest => scoreboard::contest(frame, app, content),
         Page::Sessions => sessions(frame, app, content),
         Page::Settings => settings(frame, app, content),
         Page::Help => help(frame, content, app.help_scroll),
@@ -995,6 +998,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             Page::Schedules => {
                 "↑↓ Select   Enter Open result   N New   R Run now   Space Pause   E Edit   Del Remove"
             }
+            Page::Contest => scoreboard::keys(app),
             Page::RedTeam => {
                 "↑↓ Select   Enter Details   S Sweep   F Fix it   N Not a problem   D Fixed"
             }
@@ -1546,7 +1550,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("FIND YOUR WAY", ACCENT()),
         line(
-            "Everything is in five places: Home, Chat, Automations, Sources and Settings. Click one, or press Alt+1 to Alt+5; Alt+Left and Alt+Right go through its pages. On Home, just type. In a message, / lists commands and @ picks a file; drop a picture on the window, or press Ctrl+V for one you copied, to show it. A message sent while a source works waits its turn. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
+            "Everything is in five places: Home, Chat, Automations, Sources and Settings. Click one, or press Alt+1 to Alt+5; Alt+Left and Alt+Right go through its pages. On Home, just type. In a message, / lists commands and @ picks a file; drop a picture on the window, or press Ctrl+V for one you copied, to show it. A message sent while a source works waits its turn. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Contest gives several sources the same job, each in its own copy of your project, and runs your checks on every result. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
             TEXT(),
         ),
         line("", TEXT()),

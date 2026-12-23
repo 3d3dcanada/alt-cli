@@ -91,7 +91,7 @@ pub fn packet(p: &Project, task: &str) -> Result<Value> {
     )
 }
 
-fn failed(c: &crate::project::CheckResult) -> bool {
+pub(crate) fn failed(c: &crate::project::CheckResult) -> bool {
     c.exit_code != Some(0) || c.error.is_some() || c.timed_out || c.cancelled
 }
 

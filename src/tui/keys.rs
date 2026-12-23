@@ -14,6 +14,7 @@ impl App {
             Page::Chat => self.busy || self.connecting,
             Page::Council => self.council.running(),
             Page::Relay => self.relay_working(),
+            Page::Contest => self.contest.running(),
             _ => false,
         };
         // While searching, it leaves the search; the list is only being read again.
@@ -353,6 +354,7 @@ impl App {
             Page::Relay => self.relay_key(key)?,
             Page::Schedules => self.schedules_key(key)?,
             Page::RedTeam => self.redteam_key(key)?,
+            Page::Contest => self.contest_key(key)?,
             Page::Task => match key.code {
                 KeyCode::Char('v') => self.workbench_action("verification-status")?,
                 KeyCode::Char('a') => self.workbench_action("verification-plan")?,
@@ -510,7 +512,9 @@ impl App {
                 ) {
                     return Ok(());
                 }
-                if self.busy
+                if self.contest.running() {
+                    self.interrupt(Dialog::Confirm{title:"Leave Alt?".into(),body:"A contest is running. It stops for every source; what each one changed so far stays in its copy, and you can read it here next time. Your conversation is saved.".into(),action:ConfirmAction::Quit,selected:0});
+                } else if self.busy
                     || self.connecting
                     || self.transfer.is_some()
                     || self.job.as_ref().is_some_and(|job| !job.replaceable)
@@ -839,6 +843,7 @@ impl App {
             30 => return self.manager_action("red-open", serde_json::json!({})),
             31 => return self.manager_action("red-trust", serde_json::json!({})),
             32 => return self.manager_action("desk-check", serde_json::json!({})),
+            33 => return self.manager_action("contest-open", serde_json::json!({})),
             23 => return self.manager_action("motion", serde_json::json!({})),
             12 => return self.manager_action("manage-tools", serde_json::json!({})),
             13 => return self.manager_action("manage-storage", serde_json::json!({})),
@@ -1208,6 +1213,10 @@ impl App {
                 self.composer.insert(text, true)
             }
             None if self.page == Page::Council => self.council_editor.insert(text, false),
+            None if self.page == Page::Contest && self.contest.shown().is_none() => {
+                self.contest.focus = 0;
+                self.contest_editor.insert(text, true)
+            }
             None if self.page == Page::Relay => {
                 self.relay.focus = 3;
                 self.relay_editor.insert(text, true)
@@ -1285,6 +1294,9 @@ impl App {
                 }
                 self.key(press(step))
             }
+            // Scrolling reads on; it does not choose another result.
+            Page::Contest if self.contest.shown().is_some() => self.key(press(page)),
+            Page::Contest => Ok(()),
             Page::Help | Page::Context | Page::Home => self.key(press(page)),
             Page::Jobs if self.workbench.attached => self.key(press(page)),
             _ => self.key(press(step)),

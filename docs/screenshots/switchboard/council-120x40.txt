@@ -1,4 +1,4 @@
-  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source baf1a09 modified  
+  ALT // ANY MODEL, ONE DESK                                                         0.9.0-dev source ced3dd5 modified  
   Automations › Council                                                                      Connected · saved locally  
   ◇ greeter ━━━ ◆ Codex ━━━ ◆ Fixture Large ━━━ ◆ High effort ━━━ ◆ Manual mode                                         
     1 Home          │ COUNCIL One question, several sources, side by side. Members only read.                           
@@ -6,15 +6,15 @@
     2 Chat          │ ╭ Ask the council · Enter sends ────────────────────────────────────────────────────────────────╮ 
                     │ │Which file holds the greeting?                                                                 │ 
     3 Automations   │ ╰───────────────────────────────────────────────────────────────────────────────────────────────╯ 
-      Relay         │ ╭ ◉ Antigravity · 0s ─────────╮ ╭ ◉ Claude Agent · 0s ────────╮ ╭ ◉ Codex · 0s ────────────────╮  
-  ▸   Council       │ │ Answer from default         │ │ Answer from default         │ │ Answer from default          │  
-      Schedules     │ │                             │ │                             │ │                              │  
-      Red team      │ │ Your message came alone. It │ │ Your message came alone. It │ │ Your message came alone. It  │  
-                    │ │ works in three steps:       │ │ works in three steps:       │ │ works in three steps:        │  
-    4 Sources       │ │                             │ │                             │ │                              │  
-                    │ │ 1. Read note.txt            │ │ 1. Read note.txt            │ │ 1. Read note.txt             │  
-    5 Settings      │ │ 2. Change it                │ │ 2. Change it                │ │ 2. Change it                 │  
-                    │ │ 3. Check it                 │ │ 3. Check it                 │ │ 3. Check it                  │  
+      Contest       │ ╭ ◉ Antigravity · 0s ─────────╮ ╭ ◉ Claude Agent · 0s ────────╮ ╭ ◉ Codex · 0s ────────────────╮  
+      Relay         │ │ Answer from default         │ │ Answer from default         │ │ Answer from default          │  
+  ▸   Council       │ │                             │ │                             │ │                              │  
+      Schedules     │ │ Your message came alone. It │ │ Your message came alone. It │ │ Your message came alone. It  │  
+      Red team      │ │ works in three steps:       │ │ works in three steps:       │ │ works in three steps:        │  
+                    │ │                             │ │                             │ │                              │  
+    4 Sources       │ │ 1. Read note.txt            │ │ 1. Read note.txt            │ │ 1. Read note.txt             │  
+                    │ │ 2. Change it                │ │ 2. Change it                │ │ 2. Change it                 │  
+    5 Settings      │ │ 3. Check it                 │ │ 3. Check it                 │ │ 3. Check it                  │  
                     │ │                             │ │                             │ │                              │  
                     │ │ ╭ python ────────── ▪ copy  │ │ ╭ python ────────── ▪ copy  │ │ ╭ python ─────────── ▪ copy  │  
                     │ │ │ print("hello")  # copy me │ │ │ print("hello")  # copy me │ │ │ print("hello")  # copy me  │  

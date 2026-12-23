@@ -7,6 +7,9 @@
   way to put several sources to work. Conversations moved to Alt+6.
 - **One job is one row.** Home and Conversations list a relay, a council or a conversation that
   changed source once, under your own words; **Show steps** lists the parts.
+- **Contest** (`/contest`, `alt contest`): two to four sources do the same job, each in its own
+  copy of your project. Your checks run on every result; you see who passed, the time, the cost
+  and the changed files, and keep one with a click that can be undone.
 - **Use a subscription.** Alt drives a vendor's own agent over the Agent Client
   Protocol: Claude, Codex (ChatGPT), Antigravity, Gemini CLI, Copilot and 40 more
   from the public registry, or any command. Sign-in belongs to the vendor.

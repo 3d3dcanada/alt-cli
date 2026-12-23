@@ -24,7 +24,7 @@ export PYTHONPATH="/workspace/.alt-tools/python${PYTHONPATH:+:$PYTHONPATH}"
 
 Run `bash scripts/setup-cloud.sh` for repeatable setup. After changes, run relevant
 Rust tests, formatting, and strict Clippy. For UI changes run `scripts/smoke_tui.py`
-and, for sources, conversation or council, `scripts/smoke_switchboard.py`; for schedules, `scripts/smoke_schedule.py`; for the red team, `scripts/smoke_redteam.py`.
+and, for sources, conversation or council, `scripts/smoke_switchboard.py`; for schedules, `scripts/smoke_schedule.py`; for the red team, `scripts/smoke_redteam.py`; for contests, `scripts/smoke_contest.py`.
 For engine changes run `scripts/smoke_goose.py` for both `openai` and `ollama`.
 For task/access/memory UI changes also run `scripts/smoke_task_tui.py`.
 Project policies/journals live in project.rs, the MCP boundary in toolbox.rs, and
@@ -35,6 +35,10 @@ The opt-in live scripts and their limits are documented in `docs/LIVE_EVALUATION
 Security checks and their findings live in `redteam/`: checks contact only addresses on the
 project's list, a scan that failed or looked at nothing is never reported as clean, and
 secrets are cut before they are shown or saved.
+
+Contests live in `contest/`, their page in `tui/contest.rs` and `tui/scoreboard.rs`: the project
+is written only by keeping a result, and only checks that ran rank one. A copy is a folder, not
+a sandbox; say so wherever it matters.
 
 Vendors' own agents (subscriptions) live in `agents.rs`; Alt never collects, stores or
 forwards their account credentials, and never runs a signed-in one in a test. Saved API

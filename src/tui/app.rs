@@ -376,6 +376,8 @@ pub struct App {
     pub pending_terminal: Option<TerminalVisit>,
     pub council: super::council::Council,
     pub council_editor: Editor,
+    pub contest: super::contest::Arena,
+    pub contest_editor: Editor,
     pub usage: UsageBySource,
     pub relay: super::relay::Relay,
     pub relay_editor: Editor,
@@ -552,6 +554,8 @@ impl App {
             pending_terminal: None,
             council: Default::default(),
             council_editor: Editor::default(),
+            contest: Default::default(),
+            contest_editor: Editor::default(),
             usage: Default::default(),
             relay: super::relay::Relay {
                 focus: 3,
@@ -659,7 +663,7 @@ impl App {
     pub fn settings_tab_indexes(tab: usize) -> &'static [usize] {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
-            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 26, 27, 28],
+            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 33, 26, 27, 28],
             &[8, 17, 12, 29, 30, 31, 32],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
@@ -859,6 +863,10 @@ impl App {
                 "Check everything".into(),
                 "Every source, the engine, this project, tools and schedules. Sends no message, downloads nothing.".into(),
             ),
+            (
+                "Contest".into(),
+                "Several sources do the same job in their own copies; your checks decide.".into(),
+            ),
         ]
     }
 
@@ -906,6 +914,14 @@ impl App {
                 "Give each step of a job to a different source".into(),
                 MenuAction::Manager {
                     action: "relay-open".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Contest: same job, several sources…".into(),
+                "Each in its own copy; your checks say who did it right".into(),
+                MenuAction::Manager {
+                    action: "contest-open".into(),
                     state: serde_json::json!({}),
                 },
             ),
@@ -1220,6 +1236,7 @@ impl App {
                 entry("Undo the last turn's changes", "turn-undo")
             });
         }
+        items.extend(self.contest_commands());
         items.extend(self.council_commands());
         items.extend(self.relay_commands());
         items
@@ -1377,6 +1394,9 @@ impl App {
         };
         if page == Page::RedTeam {
             self.redteam_load();
+        }
+        if page == Page::Contest {
+            self.contest_opened();
         }
         if page == Page::Connections {
             self.refresh_sources();
@@ -1586,6 +1606,7 @@ impl App {
             handoff: self.handoff.clone(),
             part: self.relay_part().or_else(|| self.part.clone()),
             journal: true,
+            turn: None,
         };
         if let Some(policy) = self.relay_access() {
             options.preferences.access_policy = policy;
@@ -2038,7 +2059,7 @@ impl App {
                 self.connecting = false;
                 self.connected = false;
                 self.permissions.clear();
-                self.ask_trust(asked);
+                self.ask_trust(asked, None);
             }
             workspace::Update::Progress(progress) => self.progress_status(progress.stage),
             workspace::Update::Inference(status) => {
@@ -3130,6 +3151,7 @@ impl App {
                 self.config.save(&self.root)?;
                 self.connection_selected = 0;
                 self.council.picked.retain(|n| *n != name);
+                self.contest.picked.retain(|n| *n != name);
                 self.refresh_sources();
                 let last = self.shown_sources().len().saturating_sub(1);
                 self.select_source(self.source_selected.min(last));
@@ -3572,9 +3594,10 @@ pub async fn run(
             update=async{app.workbench.terminal.as_mut().expect("guarded terminal").rx.recv().await},if app.workbench.terminal.is_some()=>{
                 match update {Some(Ok(value))=>{app.workbench.screen=value["screen"].as_str().unwrap_or("").into();if let Ok(record)=serde_json::from_value::<crate::jobs::Record>(value["record"].clone())&&let Some(r)=app.workbench.jobs.iter_mut().find(|r|r.id==record.id){*r=record;}},Some(Err(error))=>{app.workbench.attached=false;app.workbench.terminal=None;app.notify(error);let _=app.workbench_action("jobs-refresh");},None=>{app.workbench.terminal=None;app.workbench.attached=false;}}
             },
-            _=schedules.tick()=>{app.schedules_tick();if let Err(error)=app.save_draft(){app.notify(format!("Your unsent message could not be saved: {error:#}"));}},
+            _=schedules.tick()=>{app.schedules_tick();app.contest_look();if let Err(error)=app.save_draft(){app.notify(format!("Your unsent message could not be saved: {error:#}"));}},
             Some(checked)=app.schedules.rx.recv()=>app.schedules_checked(checked),
             (index,update)=app.council.next()=>app.council.update(index,update),
+            heard=app.contest.next()=>app.contest_heard(heard),
             event=app.job_rx.recv()=>{if let Some(event)=event && let Err(error)=app.job_event(event){app.error(error);}},
             event=events.next()=>{
                 let Some(event)=event else{break;};
@@ -3650,9 +3673,12 @@ pub async fn run(
             tokio::select! { _ = &mut handle => break, _ = app.job_rx.recv() => {} }
         }
     }
-    if let Some(mut workspace) = app.workspace.take() {
-        workspace.stop().await;
-    }
+    let workspace = app.workspace.take();
+    tokio::join!(app.contest.stop(), async {
+        if let Some(mut workspace) = workspace {
+            workspace.stop().await;
+        }
+    });
     workspace::settle_retired().await;
     app.workbench.terminal = None;
     crate::jobs::stop_owned(&app.root).await?;

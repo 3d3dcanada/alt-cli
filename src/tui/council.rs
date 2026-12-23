@@ -182,10 +182,11 @@ impl App {
                 let member = self.council.members.get(index).context("No such member")?;
                 let (name, answer) = (member.name.clone(), member.answer.clone());
                 let question = self.council.question.clone();
-                self.council_continue(
+                self.carry_on(
                     &name,
                     vec![("User".into(), question), ("Assistant".into(), answer)],
                     "the council",
+                    self.council.job.clone(),
                 )?;
             }
             "council-merge" => {
@@ -205,18 +206,22 @@ impl App {
                     .name
                     .clone();
                 self.offer("Compare these answers. Say where they agree, where they conflict and which is right after checking the project, then give one best answer.");
-                self.council_continue(&name, messages, "a council of several sources")?;
+                let job = self.council.job.clone();
+                self.carry_on(&name, messages, "a council of several sources", job)?;
             }
             _ => anyhow::bail!("Unknown council action {action}"),
         }
         Ok(())
     }
 
-    fn council_continue(
+    /// Open a conversation with a source that starts from what was said elsewhere,
+    /// as a part of the same job.
+    pub(super) fn carry_on(
         &mut self,
         name: &str,
         messages: Vec<(String, String)>,
         from: &str,
+        job: String,
     ) -> Result<()> {
         ensure!(
             !self.busy && !self.connecting,
@@ -236,7 +241,7 @@ impl App {
             messages,
         });
         self.part = Some(Part {
-            of: self.council.job.clone(),
+            of: job,
             ..Part::default()
         });
         self.start_workspace(None)
@@ -251,35 +256,49 @@ impl App {
             return;
         }
         self.set_page(Page::Council);
+        let picked = self.council.picked.clone();
+        self.tick_menu(
+            "Council members",
+            &format!(
+                "{} of {MAX_MEMBERS} chosen. Enter ticks or unticks a source; a council needs two.",
+                picked.len()
+            ),
+            &picked,
+            "council",
+            selected,
+        );
+    }
+    /// Every source with a tick box. `what` names the actions it leads to.
+    pub(super) fn tick_menu(
+        &mut self,
+        title: &str,
+        about: &str,
+        picked: &[String],
+        what: &str,
+        selected: usize,
+    ) {
         let mut items: Vec<_> = self
             .config
             .profiles
             .iter()
             .enumerate()
             .map(|(index, (name, profile))| {
-                let on = self.council.picked.contains(name);
+                let on = picked.contains(name);
                 (
                     format!("{} {name}", if on { "☑" } else { "☐" }),
                     super::sources::kind(profile).to_string(),
-                    "council-pick-toggle".to_owned(),
+                    format!("{what}-pick-toggle"),
                     json!({"name":name,"index":index}),
                 )
             })
             .collect();
         items.push((
             "Done".into(),
-            "Back to the question".into(),
-            "council-picked".into(),
+            String::new(),
+            format!("{what}-picked"),
             json!({}),
         ));
-        self.manager_menu(
-            "Council members",
-            &format!(
-                "{} of {MAX_MEMBERS} chosen. Enter ticks or unticks a source; a council needs two.",
-                self.council.picked.len()
-            ),
-            items,
-        );
+        self.manager_menu(title, about, items);
         if let Some(Dialog::Menu { selected: at, .. }) = &mut self.dialog {
             *at = selected;
         }
@@ -390,6 +409,7 @@ impl App {
                         name: "Council".into(),
                     }),
                     journal: false,
+                    turn: None,
                 })),
                 name,
                 answer: String::new(),

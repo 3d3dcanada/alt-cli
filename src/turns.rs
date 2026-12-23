@@ -234,8 +234,8 @@ impl Project {
         Ok(turn)
     }
 
-    /// The whole difference a turn made, one unified diff per file.
-    pub fn turn_diff(&self, turn: &str) -> Result<String> {
+    /// Every file a turn changed, from what it was before to what it was after.
+    pub(crate) fn turn_files(&self, turn: &str) -> Result<Vec<Change>> {
         let mut files: BTreeMap<String, Change> = BTreeMap::new();
         for change in self.turn_changes(turn)? {
             let mode = change.mode_after.unwrap_or(change.mode);
@@ -243,16 +243,107 @@ impl Project {
                 .entry(change.path.clone())
                 .and_modify(|whole| {
                     whole.after = change.after.clone();
+                    whole.after_hash = change.after_hash.clone();
                     whole.mode_after = (whole.mode != mode).then_some(mode);
                 })
                 .or_insert(change);
         }
+        files.retain(|_, c| c.before != c.after || c.mode_after.is_some());
+        Ok(files.into_values().collect())
+    }
+
+    /// The whole difference a turn made, one unified diff per file.
+    pub fn turn_diff(&self, turn: &str) -> Result<String> {
         let mut out = String::new();
-        for (path, whole) in files {
-            out.push_str(&format!("File: {path}\n{}\n", whole.diff()));
+        for whole in self.turn_files(turn)? {
+            out.push_str(&format!("File: {}\n{}\n", whole.path, whole.diff()));
         }
         ensure!(!out.is_empty(), "That turn is no longer in the journal");
         Ok(out)
+    }
+
+    /// Bring changes made in a copy of this project into it, as one turn that can be
+    /// undone. Nothing is written when one of the files is no longer what the copy
+    /// started from.
+    pub(crate) fn adopt(
+        &self,
+        turn: &str,
+        task: &str,
+        goal: &str,
+        source: &str,
+        changes: Vec<Change>,
+    ) -> Result<()> {
+        ensure!(!changes.is_empty(), "There is nothing to bring over");
+        let moved: Vec<&str> = changes
+            .iter()
+            .filter(|c| !self.current_hash(&c.path).is_ok_and(|h| h == c.before_hash))
+            .map(|c| c.path.as_str())
+            .collect();
+        ensure!(
+            moved.is_empty(),
+            "Nothing was touched, because your project has a different version of {} by now",
+            moved.join(", ")
+        );
+        self.journal_room()?;
+        self.start_task(task, &crate::project::bounded(goal, 4000))?;
+        let recording = rusqlite::Transaction::new_unchecked(
+            &self.db,
+            rusqlite::TransactionBehavior::Immediate,
+        )?;
+        for change in changes {
+            self.insert_change(&Change {
+                id: uuid::Uuid::new_v4().to_string(),
+                task: task.into(),
+                // Written below the way an undone turn is put back: every file is
+                // checked first, and a crash part way is settled later.
+                status: "undone".into(),
+                reason: format!("Kept from the contest: {source}"),
+                matched: None,
+                turn: Some(turn.into()),
+                ..change
+            })?;
+        }
+        recording.commit()?;
+        let Err(error) = self.redo_turn(turn) else {
+            return Ok(());
+        };
+        let failed = self.turn_changes(turn)?;
+        let failed = failed.iter().find(|c| c.status != "applied");
+        let what = format!(
+            "Alt could not write {} ({})",
+            failed.map_or("a file", |c| c.path.as_str()),
+            error.root_cause()
+        );
+        // Half a result helps nobody: take out what was written already.
+        if self.turn_state(turn)?.0 > 0 && self.undo_turn(turn).is_err() {
+            anyhow::bail!("{what}. Part of the result is in your project now; Undo takes it out");
+        }
+        self.db.execute(
+            "DELETE FROM changes WHERE json_extract(payload,'$.turn')=?1 AND status='undone'",
+            [turn],
+        )?;
+        anyhow::bail!("{what}, so nothing was kept. Your project is as it was")
+    }
+
+    /// How many of a turn's changes are in the project, and how many are undone.
+    pub(crate) fn turn_state(&self, turn: &str) -> Result<(usize, usize)> {
+        let changes = self.turn_changes(turn)?;
+        let count = |status: &str| changes.iter().filter(|c| c.status == status).count();
+        Ok((count("applied"), count("undone")))
+    }
+
+    /// One value for the files as they are, to notice later changes. A file Alt has
+    /// no text of counts by its size and time.
+    pub(crate) fn fingerprint(&self) -> Result<String> {
+        let mut all = String::new();
+        for (path, kept) in self.survey(None)? {
+            let what = match &kept.text {
+                Some(text) => digest(text.as_bytes()),
+                None => format!("{} {} {}", kept.stamp.0, kept.stamp.1, kept.stamp.2),
+            };
+            all.push_str(&format!("{path}\0{what}\0"));
+        }
+        Ok(digest(all.as_bytes()))
     }
 
     /// Restore every file a turn changed, or none if any was changed since.

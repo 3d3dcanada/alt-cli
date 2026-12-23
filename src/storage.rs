@@ -30,6 +30,7 @@ fn paths(root: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
                     | "engine-v3"
                     // Screenshots can show anything, and messages keep their names.
                     | "pictures"
+                    | crate::contest::COPIES
                     | "downloads"
                     | crate::keys::FILE
             )
