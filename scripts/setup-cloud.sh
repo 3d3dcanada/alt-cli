@@ -58,6 +58,10 @@ cargo fmt --all --check
 cargo clippy --locked --all-targets -- -D warnings
 python3 scripts/smoke_tui.py
 python3 scripts/smoke_task_tui.py
+python3 scripts/smoke_switchboard.py
+python3 scripts/smoke_schedule.py
+python3 scripts/smoke_redteam.py
+python3 scripts/smoke_contest.py --goose /workspace/.alt-tools/goose
 python3 scripts/smoke_workbench_tui.py
 python3 scripts/smoke_verification_tui.py
 python3 scripts/smoke_practice_tui.py
@@ -74,6 +78,7 @@ python3 scripts/test_process_state.py -v
 python3 scripts/test_release_verification.py -v
 python3 scripts/test_pc_matrix.py -v
 bash scripts/pc_matrix_0_7.sh --dry-run > /dev/null
+bash scripts/pc_matrix_0_9.sh --dry-run > /dev/null
 python3 -m unittest discover -s training/tests -v
 python3 scripts/smoke_skills.py
 python3 scripts/smoke_analysis.py

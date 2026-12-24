@@ -164,8 +164,15 @@ fn catalog_blurb(id: &str) -> Option<&'static str> {
         .map(|(_, blurb)| *blurb)
 }
 pub async fn inventory(profile: &Profile) -> Result<Vec<ServerModel>> {
+    anyhow::ensure!(
+        profile.provider != crate::config::Provider::Agent,
+        "This agent lists its models in the conversation: open it and choose Model"
+    );
     let mut request = client()?.get(profile.models_url());
-    if let Some(key) = profile.key()? {
+    let key = profile.key()?;
+    if profile.provider == crate::config::Provider::Anthropic {
+        request = crate::anthropic::authenticate(request, key.as_deref());
+    } else if let Some(key) = key {
         request = request.bearer_auth(key);
     }
     let value = json_response(request).await?;
@@ -746,7 +753,10 @@ pub fn remove(root: &Path, id: &str, delete_weights: bool) -> Result<()> {
 /// Verified copy then atomic record switches. Originals are retained so an
 /// interruption never destroys the only copy; the receipt lists cleanup candidates.
 pub async fn relocate(root: &Path, destination: &Path, cancel: Cancel) -> Result<Value> {
-    private_dir(destination)?;
+    // Someone else's folder keeps its permissions; Alt's own subfolders are private.
+    if !destination.is_dir() {
+        private_dir(destination)?;
+    }
     let destination = destination.canonicalize()?;
     let old = cache_root(root)?;
     ensure!(

@@ -77,6 +77,13 @@ async fn server_facts(client: &reqwest::Client, p: &Profile, key: Option<&str>) 
                 }
             }
         }
+        Provider::Anthropic => {
+            let url = format!("{}/models/{}", p.endpoint.trim_end_matches('/'), p.model);
+            let request = crate::anthropic::authenticate(client.get(url), key);
+            let model = get_json(client, request).await.unwrap_or(Value::Null);
+            json!({"source":"/v1/models","native_context":model["max_input_tokens"].as_u64(),"server":"Anthropic"})
+        }
+        Provider::Agent => json!({"source":"none","native_context":null}),
     }
 }
 
@@ -88,6 +95,10 @@ pub async fn probe(root: &Path, p: &Profile) -> Result<Value> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(90))
         .build()?;
+    ensure!(
+        p.provider != Provider::Agent,
+        "An agent chooses its own model settings; change them in the conversation"
+    );
     let key = p.key()?;
     let facts = server_facts(&client, p, key.as_deref()).await;
     let settings = p.effective_inference();
@@ -106,19 +117,37 @@ pub async fn probe(root: &Path, p: &Profile) -> Result<Value> {
         crate::inference::OutputParameter::MaxCompletionTokens => "max_completion_tokens",
     };
     body[field] = json!(allowance);
+    // The relay already translates this API, so probe through it.
+    let relay = if p.provider == Provider::Anthropic {
+        Some(crate::inference::Relay::start(root, &neutral).await?)
+    } else {
+        None
+    };
+    let endpoint = relay
+        .as_ref()
+        .map_or(p.endpoint.as_str(), |r| r.endpoint.as_str());
     let url = match p.provider {
-        Provider::Openai => format!("{}/chat/completions", p.endpoint.trim_end_matches('/')),
+        Provider::Openai | Provider::Anthropic | Provider::Agent => {
+            format!("{}/chat/completions", endpoint.trim_end_matches('/'))
+        }
         Provider::Ollama => format!("{}/v1/chat/completions", p.endpoint.trim_end_matches('/')),
     };
-    let mut request = client.post(url).json(&body);
-    if let Some(key) = &key {
-        request = request.bearer_auth(key);
-    }
     let started = std::time::Instant::now();
-    let response = request
-        .send()
-        .await
-        .context("The probe request could not reach the model")?;
+    // Same retries and backoff as the inference relay (429, 5xx, dropped connections).
+    let mut retry_log = Vec::new();
+    let mut unlimited_requests = u32::MAX;
+    let response = crate::inference::send_with_retries(
+        &client,
+        Provider::Openai,
+        &url,
+        &body,
+        key.as_deref(),
+        settings.retries,
+        &mut unlimited_requests,
+        &mut retry_log,
+    )
+    .await
+    .context("The probe request could not reach the model")?;
     let status = response.status().as_u16();
     let bytes = response.bytes().await?;
     ensure!(
@@ -149,7 +178,7 @@ pub async fn probe(root: &Path, p: &Profile) -> Result<Value> {
     let tool_called = message["tool_calls"]
         .as_array()
         .is_some_and(|calls| calls.iter().any(|c| c["function"]["name"] == "probe_echo"));
-    let observed = json!({"http_status":status,"finish_reason":finish,"tool_call":tool_called,"reasoning_seen":reasoning,"answer_text":!content.trim().is_empty(),"completion_tokens":reply["usage"]["completion_tokens"],"output_allowance":allowance,"seconds":started.elapsed().as_secs_f32()});
+    let observed = json!({"http_status":status,"finish_reason":finish,"tool_call":tool_called,"reasoning_seen":reasoning,"answer_text":!content.trim().is_empty(),"completion_tokens":reply["usage"]["completion_tokens"],"output_allowance":allowance,"seconds":started.elapsed().as_secs_f32(),"retries":retry_log.len(),"retry_log":retry_log});
     let suggestions = suggest(p, &facts, &observed);
     let report = json!({"schema":1,"model":p.model,"provider":p.provider,"endpoint":p.endpoint,"server":facts,"observed":observed,"suggestions":suggestions,"scope":"One bounded request with the model's default thinking; suggestions are not applied until you choose one"});
     let path = report_path(root, p);

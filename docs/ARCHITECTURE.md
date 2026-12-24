@@ -29,6 +29,7 @@ flowchart LR
 | `src/engine.rs` | Goose-specific ACP integration, event handling and prompt context |
 | `src/toolbox.rs`, `src/extensions.rs` | Native tools, access decisions and selected external MCP connections |
 | `src/project.rs`, `src/project_services.rs` | Source snapshots, edit journals, requirements, current evidence and memory |
+| `src/contest/` | Copies of a project, several sources at one job, checks on every result, keeping one |
 | `src/verification.rs` | Check contracts, bounded report parsers and independent assertion handling |
 | `src/jobs.rs`, `src/sandbox.rs`, `src/process.rs` | PTY jobs, command execution, optional isolation and process identity |
 | `src/models.rs`, `src/runtime.rs` | Model acquisition/library and owned inference processes/installers |

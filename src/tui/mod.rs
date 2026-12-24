@@ -1,10 +1,14 @@
 mod app;
+mod draft;
 mod fx;
 mod input;
 mod keys;
+mod limit;
 pub(crate) mod motion;
+mod sources;
 mod task;
 pub(crate) mod theme;
+mod turns;
 mod view;
 mod workbench;
 
@@ -24,6 +28,14 @@ pub fn record(event: &Event) -> Value {
     }
 }
 
+mod contest;
+mod council;
 mod management;
+mod markdown;
+mod places;
+mod preflight;
+mod redteam;
+mod relay;
+mod schedules;
 
 mod verification;

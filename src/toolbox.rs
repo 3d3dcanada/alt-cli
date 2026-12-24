@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -186,6 +186,9 @@ pub struct Bridge {
     pub cwd: PathBuf,
     pub policy: Policy,
     pub tool_profile: ToolProfile,
+    attached: Arc<AtomicUsize>,
+    stops: Arc<AtomicUsize>,
+    pub(crate) patience: Arc<AtomicU64>,
 }
 #[derive(Clone)]
 struct Service {
@@ -198,7 +201,23 @@ struct Service {
     context: Arc<Mutex<ContextState>>,
     cancel: Arc<AtomicBool>,
     extensions: Arc<crate::extensions::Manager>,
+    attached: Arc<AtomicUsize>,
+    /// Counts stops, so a tool from before one never runs after it.
+    stops: Arc<AtomicUsize>,
+    patience: Arc<AtomicU64>,
 }
+impl Service {
+    async fn stopped_since(&self, stops: usize) {
+        while self.stops.load(Ordering::SeqCst) == stops {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+}
+/// Sent by `alt tool-server` when an engine session completes the MCP handshake.
+/// Never a tool: it is counted before dispatch and never journaled.
+const ATTACHED: &str = "alt:attached";
+/// Seconds a question waits for the user, unless the engine was told otherwise.
+const ANSWER: u64 = 600;
 impl Bridge {
     pub fn start(data: &Path, cwd: &Path, policy: Policy) -> Result<Self> {
         let directory = tempfile::Builder::new().prefix("alt-ipc-").tempdir()?;
@@ -209,6 +228,9 @@ impl Bridge {
         let decisions: Decisions = Arc::default();
         let context = Arc::new(Mutex::new(ContextState::default()));
         let cancel = Arc::new(AtomicBool::new(false));
+        let attached = Arc::new(AtomicUsize::new(0));
+        let stops = Arc::new(AtomicUsize::new(0));
+        let patience = Arc::new(AtomicU64::new(ANSWER));
         let service = Service {
             data: data.into(),
             cwd: cwd.into(),
@@ -219,15 +241,32 @@ impl Bridge {
             context: context.clone(),
             cancel: cancel.clone(),
             extensions: Arc::default(),
+            attached: attached.clone(),
+            stops: stops.clone(),
+            patience: patience.clone(),
         };
         let listener = tokio::spawn(async move {
-            // One tool at a time keeps ordering and checkpoint ownership deterministic.
-            while let Ok((stream, _)) = socket.accept().await {
-                if let Err(e) = serve_connection(stream, &service).await {
-                    let _ = service
-                        .events
-                        .send(Event::Log(format!("Alt tool connection: {e:#}")))
-                        .await;
+            // One tool at a time keeps ordering and checkpoint ownership
+            // deterministic. Connections are read at once, though: a new session
+            // must be able to say it is there while an old tool winds down.
+            let service = Arc::new(service);
+            let turn = Arc::new(tokio::sync::Mutex::new(()));
+            let mut open = tokio::task::JoinSet::new();
+            loop {
+                tokio::select! {
+                    accepted = socket.accept() => {
+                        let Ok((stream, _)) = accepted else { break };
+                        let (service, turn) = (service.clone(), turn.clone());
+                        open.spawn(async move {
+                            if let Err(e) = serve_connection(stream, &service, &turn).await {
+                                let _ = service
+                                    .events
+                                    .send(Event::Log(format!("Alt tool connection: {e:#}")))
+                                    .await;
+                            }
+                        });
+                    }
+                    _ = open.join_next(), if !open.is_empty() => {}
                 }
             }
         });
@@ -243,7 +282,14 @@ impl Bridge {
             cwd: cwd.into(),
             policy,
             tool_profile: crate::config::Preferences::load(data)?.tool_profile,
+            attached,
+            stops,
+            patience,
         })
+    }
+    /// How many engine sessions have attached Alt's tool server so far.
+    pub fn attached(&self) -> usize {
+        self.attached.load(Ordering::SeqCst)
     }
     pub fn context(&self, task: &str, session: &str) {
         *self.context.lock().expect("tool context") = ContextState {
@@ -262,17 +308,20 @@ impl Bridge {
     }
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Relaxed);
+        self.stops.fetch_add(1, Ordering::SeqCst);
         self.decisions.lock().expect("tool decisions").clear();
     }
     pub fn extensions(&self) -> Result<Value> {
-        let mut values = json!([{"type":"mcp","server":{"name":"alt","command":std::env::current_exe().unwrap_or_else(|_|PathBuf::from("alt")),"args":["tool-server","--socket",self.path,"--tool-profile",self.tool_profile.label()],"env":[]},"timeout":900}]);
+        // The engine must not give up on a tool before the user has answered.
+        let more = self.patience.load(Ordering::Relaxed).saturating_sub(ANSWER);
+        let mut values = json!([{"type":"mcp","server":{"name":"alt","command":crate::process::own_program().unwrap_or_else(|_|PathBuf::from("alt")),"args":["tool-server","--socket",self.path,"--tool-profile",self.tool_profile.label()],"env":[]},"timeout":900 + more}]);
         if self.policy == Policy::Trusted {
             for c in crate::extensions::list(&self.data)?
                 .into_iter()
                 .filter(|c| c.enabled)
             {
                 crate::extensions::selected_inventory(&self.data, &c.name)?;
-                values.as_array_mut().expect("array").push(json!({"type":"mcp","server":{"name":c.name,"command":std::env::current_exe()?,"args":["--data-dir",self.data,"external-server","--name",c.name,"--socket",self.path],"env":[]},"timeout":180}));
+                values.as_array_mut().expect("array").push(json!({"type":"mcp","server":{"name":c.name,"command":crate::process::own_program()?,"args":["--data-dir",self.data,"external-server","--name",c.name,"--socket",self.path],"env":[]},"timeout":180 + more}));
             }
         }
         Ok(values)
@@ -290,7 +339,11 @@ struct Request {
     name: String,
     arguments: Value,
 }
-async fn serve_connection(stream: UnixStream, s: &Service) -> Result<()> {
+async fn serve_connection(
+    stream: UnixStream,
+    s: &Service,
+    turn: &tokio::sync::Mutex<()>,
+) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
     let mut buf = Vec::new();
@@ -300,12 +353,22 @@ async fn serve_connection(stream: UnixStream, s: &Service) -> Result<()> {
         .await?;
     ensure!(buf.len() <= 1024 * 1024, "Tool request exceeds 1 MiB");
     let request: Request = serde_json::from_slice(&buf)?;
+    if request.name == ATTACHED {
+        s.attached.fetch_add(1, Ordering::SeqCst);
+        return Ok(());
+    }
+    let stops = s.stops.load(Ordering::SeqCst);
     let context = s.context.lock().expect("context").clone();
+    let _turn = turn.lock().await;
     let signature = project::digest(&serde_json::to_vec(&request)?);
     let id = format!("alt:{}", uuid::Uuid::new_v4());
-    let result = execute(s, &context, &id, &request, &signature).await;
+    let result = if s.stops.load(Ordering::SeqCst) == stops {
+        execute(s, &context, &id, &request, &signature).await
+    } else {
+        Err(anyhow::anyhow!("Task was stopped"))
+    };
     let failed = result.as_ref().map(tool_failed).unwrap_or(true);
-    if let Ok(p) = Project::open(&s.data, &s.cwd) {
+    if let Ok(p) = Project::open_waiting(&s.data, &s.cwd) {
         let _ = p.attempt(&context.task, &signature, Some(failed));
     }
     let value = match result {
@@ -378,45 +441,7 @@ async fn serve_connection(stream: UnixStream, s: &Service) -> Result<()> {
                     v["symbols"],
                     v["text"].as_str().unwrap_or("")
                 ),
-                "run_check" | "terminal" => format!(
-                    "Evidence ID: {}\nExit code: {} · timeout: {} · cancelled: {}\n{}\n{}\n{}{}{}",
-                    v["id"].as_str().unwrap_or(""),
-                    v["exit_code"],
-                    v["timed_out"],
-                    v["cancelled"],
-                    v["error"].as_str().unwrap_or(""),
-                    if request.name == "run_check" {
-                        v["workflow"]["facts"]["diagnostic"]["output_preview"]
-                            .as_str()
-                            .unwrap_or("")
-                    } else {
-                        v["output"].as_str().unwrap_or("")
-                    },
-                    v["workflow"]["next_decision"]
-                        .as_str()
-                        .or_else(|| v["next_action"].as_str())
-                        .unwrap_or(""),
-                    if request.name == "run_check" {
-                        "\nChecks run on disposable project copies. Traceback paths under /tmp refer to that completed snapshot, not the working project. Use project-relative read/edit paths; preserve raw traceback evidence."
-                    } else {
-                        ""
-                    },
-                    if request.name == "run_check" {
-                        format!(
-                            "\nObserved failed cases: {}\n{}",
-                            v["workflow"]["facts"]["recovery"]["failed_cases"],
-                            v["current_reads"]
-                                .as_array()
-                                .into_iter()
-                                .flatten()
-                                .map(crate::compact_context::read_packet)
-                                .collect::<Vec<_>>()
-                                .join("\n")
-                        )
-                    } else {
-                        String::new()
-                    }
-                ),
+                "run_check" | "terminal" => check_text(&request.name, &v),
                 _ => serde_json::to_string(&v)?,
             };
             let preview = if text.chars().count() > 48_000 {
@@ -435,6 +460,52 @@ async fn serve_connection(stream: UnixStream, s: &Service) -> Result<()> {
     bytes.push(b'\n');
     writer.write_all(&bytes).await?;
     Ok(())
+}
+
+/// Plain text a model reads after run_check or terminal. A check that never started
+/// gets its reason and the not-run instruction only: no repair hint, no failed-case list.
+fn check_text(name: &str, v: &Value) -> String {
+    let check = name == "run_check";
+    let not_run = check && v["workflow"]["stage"] == "blocked";
+    format!(
+        "Evidence ID: {}\nExit code: {} · timeout: {} · cancelled: {}\n{}\n{}\n{}{}{}",
+        v["id"].as_str().unwrap_or(""),
+        v["exit_code"],
+        v["timed_out"],
+        v["cancelled"],
+        v["error"].as_str().unwrap_or(""),
+        if check {
+            v["workflow"]["facts"]["diagnostic"]["output_preview"]
+                .as_str()
+                .unwrap_or("")
+        } else {
+            v["output"].as_str().unwrap_or("")
+        },
+        v["workflow"]["next_decision"]
+            .as_str()
+            .or_else(|| v["next_action"].as_str())
+            .unwrap_or(""),
+        if check && !not_run {
+            "\nChecks run on disposable project copies. Traceback paths under /tmp refer to that completed snapshot, not the working project. Use project-relative read/edit paths; preserve raw traceback evidence."
+        } else {
+            ""
+        },
+        if check && !not_run {
+            format!(
+                "\nObserved failed cases: {}\n{}",
+                v["workflow"]["facts"]["recovery"]["failed_cases"],
+                v["current_reads"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(crate::compact_context::read_packet)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            )
+        } else {
+            String::new()
+        }
+    )
 }
 
 fn tool_failed(v: &Value) -> bool {
@@ -463,6 +534,25 @@ mod evidence_tests {
         }
     }
     #[test]
+    fn a_check_that_never_ran_reads_as_unverified_not_as_an_empty_failure_list() {
+        let refused = json!({"id":"e1","exit_code":null,"timed_out":false,"cancelled":false,
+            "error":"Isolation is unavailable: bwrap: loopback: Failed RTM_NEWADDR. No command ran.",
+            "workflow":{"stage":"blocked","next_decision":crate::workflow::NOT_RUN,
+                "facts":{"recovery":null,"diagnostic":{"output_preview":""}}}});
+        let text = check_text("run_check", &refused);
+        assert!(text.contains("Isolation is unavailable"), "{text}");
+        assert!(text.contains("nothing is verified"), "{text}");
+        assert!(!text.contains("Observed failed cases"), "{text}");
+        assert!(
+            !text.contains("failed cases and current implementation"),
+            "{text}"
+        );
+        let ran = json!({"id":"e2","exit_code":1,"timed_out":false,"cancelled":false,
+            "workflow":{"stage":"recover","next_decision":"Read the actual failed cases",
+                "facts":{"recovery":{"failed_cases":["t::a"]},"diagnostic":{"output_preview":"FAILED"}}}});
+        assert!(check_text("run_check", &ran).contains("Observed failed cases: [\"t::a\"]"));
+    }
+    #[test]
     fn invalid_evidence_is_a_tool_failure_even_when_command_exits_zero() {
         assert!(tool_failed(
             &json!({"exit_code":0,"error":"Missing structured report"})
@@ -472,6 +562,60 @@ mod evidence_tests {
         assert!(tool_failed(&json!({"exit_code":null})));
         assert!(!tool_failed(&json!({"exit_code":0,"error":null})));
         assert!(!tool_failed(&json!({"checkpoint":"applied"})));
+    }
+
+    #[tokio::test]
+    async fn a_request_to_run_a_check_says_so_and_can_wait_longer() {
+        use crate::project::{CheckSpec, Policy};
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        async fn ask(socket: PathBuf, name: &str, arguments: Value) -> Value {
+            let mut stream = UnixStream::connect(socket).await.unwrap();
+            let line = format!("{}\n", json!({"name":name,"arguments":arguments}));
+            stream.write_all(line.as_bytes()).await.unwrap();
+            let mut line = String::new();
+            BufReader::new(stream).read_line(&mut line).await.unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+        let (data, cwd) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(cwd.path().join("app.py"), "x = 1\n").unwrap();
+        {
+            let p = Project::open(data.path(), cwd.path()).unwrap();
+            p.start_task("task", "Repair").unwrap();
+            p.note("task", "plan", "Read, edit, check", "user").unwrap();
+            p.set_check(&CheckSpec {
+                name: "test".into(),
+                argv: vec!["true".into()],
+                timeout_secs: 20,
+                contract: Default::default(),
+            })
+            .unwrap();
+        }
+        let mut bridge = Bridge::start(data.path(), cwd.path(), Policy::Trusted).unwrap();
+        bridge.context("task", "session");
+        let edit =
+            json!({"path":"new.py","operation":"create","new_text":"y = 2\n","reason":"New"});
+        // Nobody answers the last one: it ends when the wait does, and nothing runs.
+        for (name, input, runs, wait) in [
+            ("run_check", json!({"name":"test"}), true, 600),
+            ("edit", edit, false, 600),
+            ("run_check", json!({"name":"test"}), true, 1),
+        ] {
+            bridge.patience.store(wait, Ordering::Relaxed);
+            let call = tokio::spawn(ask(bridge.path.clone(), name, input));
+            let next =
+                tokio::time::timeout(std::time::Duration::from_secs(10), bridge.events.recv());
+            let Some(crate::engine::Event::Permission { id, params }) = next.await.unwrap() else {
+                panic!("{name} did not ask")
+            };
+            assert_eq!(params["_meta"]["alt"]["scope"], "project", "{params}");
+            assert_eq!(params["_meta"]["alt"]["runs"] == true, runs, "{params}");
+            if wait > 1 {
+                bridge.decision(id.as_str().unwrap(), false);
+            }
+            let done = tokio::time::timeout(std::time::Duration::from_secs(10), call).await;
+            assert_eq!(done.unwrap().unwrap()["isError"], true, "{name}");
+        }
+        assert!(!cwd.path().join("new.py").exists());
     }
 }
 /// Who an approval request can reach. Project-scope requests act through Alt's
@@ -511,6 +655,19 @@ async fn approve(
 ) -> Result<()> {
     approve_scoped(s, c, id, title, input, detail, ApprovalScope::Project).await
 }
+/// The same for something that is executed. The request says so, because a check
+/// has no isolation in Full access.
+async fn approve_run(
+    s: &Service,
+    c: &ContextState,
+    id: &str,
+    title: &str,
+    input: &Value,
+    detail: &str,
+) -> Result<()> {
+    let meta = json!({"scope":ApprovalScope::Project.tag(),"runs":true});
+    approve_tagged(s, c, id, title, input, detail, meta).await
+}
 
 async fn approve_scoped(
     s: &Service,
@@ -521,20 +678,32 @@ async fn approve_scoped(
     detail: &str,
     scope: ApprovalScope,
 ) -> Result<()> {
+    let meta = json!({"scope":scope.tag()});
+    approve_tagged(s, c, id, title, input, detail, meta).await
+}
+async fn approve_tagged(
+    s: &Service,
+    c: &ContextState,
+    id: &str,
+    title: &str,
+    input: &Value,
+    detail: &str,
+    meta: Value,
+) -> Result<()> {
     ensure!(!s.cancel.load(Ordering::Relaxed), "Task was stopped");
     let (tx, rx) = oneshot::channel();
     s.decisions
         .lock()
         .expect("tool decisions")
         .insert(id.into(), tx);
-    let params = json!({"sessionId":c.session,"toolCall":{"toolCallId":id,"title":title,"kind":"other","rawInput":input,"content":[{"type":"content","content":{"type":"text","text":detail}}]},"options":[{"optionId":"reject","name":"Reject","kind":"reject_once"},{"optionId":"allow","name":"Allow once","kind":"allow_once"}],"_meta":{"alt":{"scope":scope.tag()}}});
+    let params = json!({"sessionId":c.session,"toolCall":{"toolCallId":id,"title":title,"kind":"other","rawInput":input,"content":[{"type":"content","content":{"type":"text","text":detail}}]},"options":[{"optionId":"reject","name":"Reject","kind":"reject_once"},{"optionId":"allow","name":"Allow once","kind":"allow_once"}],"_meta":{"alt":meta}});
     s.events
         .send(Event::Permission {
             id: json!(id),
             params,
         })
         .await?;
-    let allowed = tokio::time::timeout(Duration::from_secs(600), rx)
+    let allowed = tokio::time::timeout(Duration::from_secs(s.patience.load(Ordering::Relaxed)), rx)
         .await
         .ok()
         .and_then(Result::ok)
@@ -663,7 +832,7 @@ async fn execute(
         s.tool_profile.label()
     );
     if s.policy != Policy::Trusted {
-        Project::open(&s.data, &s.cwd)?.attempt(&c.task, signature, None)?;
+        Project::open_waiting(&s.data, &s.cwd)?.attempt(&c.task, signature, None)?;
     }
     match r.name.as_str() {
         "extension" => {
@@ -676,25 +845,29 @@ async fn execute(
                 .context("Missing connection")?;
             let tool = r.arguments["tool"].as_str().context("Missing tool name")?;
             approve_scoped(s,c,id,&format!("External tool · {name}/{tool}"),&r.arguments,"Runs the selected external server tool with its configured host/network access. External side effects cannot be undone.",ApprovalScope::Host).await?;
-            s.extensions
-                .call(&s.data, name, tool, r.arguments["arguments"].clone())
-                .await
+            let stops = s.stops.load(Ordering::SeqCst);
+            tokio::select! {
+                result = s.extensions.call(&s.data, name, tool, r.arguments["arguments"].clone()) => result,
+                _ = s.stopped_since(stops) => bail!("Stopped. The external tool may still finish on its own server; its result is not used"),
+            }
         }
         "list" => {
             ensure!(r.arguments == json!({}), "list takes no arguments");
-            let p = Project::open(&s.data, &s.cwd)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             let files = p.browse()?;
             Ok(
-                json!({"files":files.iter().take(256).collect::<Vec<_>>(),"total_files":files.len(),"files_omitted":files.len().saturating_sub(256),"checks":p.checks()?,"verification":p.verification()?,"access":s.policy.label(),"alt_cli":std::env::current_exe()?,"data_directory":s.data,"workflow_help":"Use search for files beyond this bounded listing. Full access: use alt_cli --data-dir data_directory packs --help or jobs --help for structured workflows and persistent terminals. Quote paths as shell arguments. Call --help for exact options before a new command."}),
+                json!({"files":files.iter().take(256).collect::<Vec<_>>(),"total_files":files.len(),"files_omitted":files.len().saturating_sub(256),"checks":p.checks()?,"verification":p.verification()?,"access":s.policy.label(),"alt_cli":crate::process::own_program()?,"data_directory":s.data,"workflow_help":"Use search for files beyond this bounded listing. Full access: use alt_cli --data-dir data_directory packs --help or jobs --help for structured workflows and persistent terminals. Quote paths as shell arguments. Call --help for exact options before a new command."}),
             )
         }
         "read" => {
             let a: ReadArgs = serde_json::from_value(r.arguments.clone())?;
-            Project::open(&s.data, &s.cwd)?.read(&c.task, &a.path, a.start_line, a.lines)
+            Project::open_waiting(&s.data, &s.cwd)?.read(&c.task, &a.path, a.start_line, a.lines)
         }
         "search" => {
             let a: SearchArgs = serde_json::from_value(r.arguments.clone())?;
-            Ok(json!(Project::open(&s.data, &s.cwd)?.search(&a.query)?))
+            Ok(json!(
+                Project::open_waiting(&s.data, &s.cwd)?.search(&a.query)?
+            ))
         }
         "skill" => {
             let action = r.arguments["action"].as_str().unwrap_or("list");
@@ -733,7 +906,7 @@ async fn execute(
                         .as_str()
                         .context("Helper is required")?;
                     let input = r.arguments.get("input").cloned().unwrap_or(json!({}));
-                    approve(
+                    approve_run(
                         s,
                         c,
                         id,
@@ -759,7 +932,7 @@ async fn execute(
             }
         }
         "evidence" => {
-            let p = Project::open(&s.data, &s.cwd)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             let id = r.arguments["id"]
                 .as_str()
                 .context("Evidence id is required")?;
@@ -781,7 +954,7 @@ async fn execute(
                 matches!(a.kind.as_str(), "plan" | "decision" | "next" | "hypothesis"),
                 "Model memory supports plan, decision, next; verification comes from actual tool results"
             );
-            Project::open(&s.data, &s.cwd)?.note(
+            Project::open_waiting(&s.data, &s.cwd)?.note(
                 &c.task,
                 &a.kind,
                 &a.text,
@@ -797,7 +970,7 @@ async fn execute(
             );
             let (change, path, operation, reason) = if r.name == "edit_text" {
                 let a: TextEditArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_text_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_text_edit(
                     &c.task,
                     &a.path,
                     &a.handle,
@@ -807,7 +980,7 @@ async fn execute(
                 (change, a.path, "handle".into(), a.reason)
             } else if r.name == "replace_file" {
                 let a: TextCreateArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_replace_file(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_replace_file(
                     &c.task,
                     &a.path,
                     &a.new_text,
@@ -816,7 +989,7 @@ async fn execute(
                 (change, a.path, "replace whole file".into(), a.reason)
             } else if r.name == "create_file" {
                 let a: TextCreateArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_edit(
                     &c.task,
                     &a.path,
                     None,
@@ -828,7 +1001,7 @@ async fn execute(
                 (change, a.path, "create".into(), a.reason)
             } else if r.name == "edit_lines" {
                 let a: LinesEditArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_lines_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_lines_edit(
                     &c.task,
                     &a.path,
                     Some(&a.handle),
@@ -839,12 +1012,12 @@ async fn execute(
                 (change, a.path, "handle".into(), a.reason)
             } else if r.name == "create_lines" {
                 let a: CreateFileArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?
+                let change = Project::open_waiting(&s.data, &s.cwd)?
                     .prepare_lines_edit(&c.task, &a.path, None, &a.lines, "create", &a.reason)?;
                 (change, a.path, "create".into(), a.reason)
             } else if r.name == "delete_file" {
                 let a: DeleteFileArgs = serde_json::from_value(r.arguments.clone())?;
-                let change = Project::open(&s.data, &s.cwd)?.prepare_lines_edit(
+                let change = Project::open_waiting(&s.data, &s.cwd)?.prepare_lines_edit(
                     &c.task,
                     &a.path,
                     Some(&a.handle),
@@ -860,7 +1033,7 @@ async fn execute(
                     "new_text is required for create/replace. Send old_text and new_text as separate native tool arguments, not a JSON example inside a string."
                 );
                 let change = {
-                    let project = Project::open(&s.data, &s.cwd)?;
+                    let project = Project::open_waiting(&s.data, &s.cwd)?;
                     if a.operation == "handle" {
                         project.prepare_handle_edit(
                             &c.task,
@@ -907,11 +1080,11 @@ async fn execute(
             )
             .await
             {
-                Project::open(&s.data, &s.cwd)?.reject(&change.id)?;
+                Project::open_waiting(&s.data, &s.cwd)?.reject(&change.id)?;
                 return Err(e);
             }
-            let applied = Project::open(&s.data, &s.cwd)?.apply(&change.id, s.policy)?;
-            let p = Project::open(&s.data, &s.cwd)?;
+            let applied = Project::open_waiting(&s.data, &s.cwd)?.apply(&change.id, s.policy)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             let syntax = p
                 .bytes(&applied.path)?
                 .and_then(|bytes| String::from_utf8(bytes).ok())
@@ -934,7 +1107,7 @@ async fn execute(
         }
         "run_check" => {
             let a: CheckArgs = serde_json::from_value(r.arguments.clone())?;
-            let checks = Project::open(&s.data, &s.cwd)?.checks()?;
+            let checks = Project::open_waiting(&s.data, &s.cwd)?.checks()?;
             let check = checks.iter().find(|v| v.name == a.name).with_context(|| {
                 format!(
                     "No configured check named {:?}. {}",
@@ -946,7 +1119,7 @@ async fn execute(
                 s.policy != Policy::ReviewOnly,
                 "Review only does not execute code"
             );
-            approve(s,c,id,&format!("Run {}",a.name),&json!(check),&format!("{}\nRuns on a disposable copy of the project. The result records the exact source snapshot. Dependencies must already be available.",s.policy.label())).await?;
+            approve_run(s,c,id,&format!("Run {}",a.name),&json!(check),&format!("{}\nRuns on a disposable copy of the project. The result records the exact source snapshot. Dependencies must already be available.",s.policy.label())).await?;
             let result = sandbox::run(
                 s.data.clone(),
                 s.cwd.clone(),
@@ -957,9 +1130,11 @@ async fn execute(
             )
             .await?;
             let mut value = serde_json::to_value(&result)?;
-            let p = Project::open(&s.data, &s.cwd)?;
+            let p = Project::open_waiting(&s.data, &s.cwd)?;
             value["workflow"] = crate::workflow::packet(&p, &c.task)?;
-            if result.exit_code != Some(0) || result.error.is_some() {
+            if crate::workflow::not_run(&result) {
+                value["next_action"] = json!(crate::workflow::NOT_RUN);
+            } else if result.exit_code != Some(0) || result.error.is_some() {
                 let changes = p.task(&c.task)?.changes;
                 value["next_action"] = json!(if changes == 0 && s.tool_profile.is_compact() {
                     "No tracked edit has been applied. Use the enabled editor as a native tool call with a current read handle and actual replacement source, then rerun this check."
@@ -1067,14 +1242,27 @@ pub async fn stdio(socket: &Path, profile: ToolProfile) -> Result<()> {
             continue;
         };
         let result: Result<Value> = match v["method"].as_str().unwrap_or("") {
-            "initialize" => Ok(
-                json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"Alt controlled tools","version":env!("CARGO_PKG_VERSION")}}),
-            ),
+            "initialize" => {
+                // Tell the workspace this session really carries Alt's tools. If the
+                // socket is gone the workspace is too, and it reports the missing tools.
+                if let Ok(mut stream) = UnixStream::connect(socket).await {
+                    let mut hello = serde_json::to_vec(&Request {
+                        name: ATTACHED.into(),
+                        arguments: json!({}),
+                    })?;
+                    hello.push(b'\n');
+                    let _ = stream.write_all(&hello).await;
+                }
+                Ok(
+                    json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":"Alt controlled tools","version":env!("CARGO_PKG_VERSION")}}),
+                )
+            }
             "ping" => Ok(json!({})),
             "tools/list" => Ok(focused_tools(profile)),
             "tools/call" => {
                 async {
                     let name = v["params"]["name"].as_str().context("Missing tool name")?;
+                    ensure!(name != ATTACHED, "Unknown tool");
                     let mut stream = UnixStream::connect(socket)
                         .await
                         .context("Alt workspace disconnected")?;

@@ -69,7 +69,7 @@ def run_turn(base, project, state, prompt, timeout, output, measure, width=80, h
                     stream.feed(data)
                 peak = max(peak, measure(proc.pid))
                 display = '\n'.join(screen.display)
-                if not sent_connect and 'Alt' in display:
+                if not sent_connect and 'ANY MODEL' in display:
                     os.write(master, b'\x0e')  # Ctrl+N: the labelled new-conversation action.
                     sent_connect = True
                 if sent_connect and not sent_prompt and ('New conversation' in display or 'Ready. Describe' in display):

@@ -1,10 +1,10 @@
 [package]
 name = "alt-cli"
-version = "0.6.0"
+version = "0.9.0-dev"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
-description = "A local-model terminal workspace with a replaceable ACP engine"
+description = "One terminal workspace for subscriptions, API keys and local models"
 repository = "https://github.com/3d3dcanada/alt-cli"
 homepage = "https://github.com/3d3dcanada/alt-cli"
 readme = "README.md"
@@ -14,6 +14,16 @@ categories = ["command-line-utilities", "development-tools"]
 # Integrity scans must stay usable for multi-gigabyte models in development builds.
 # This preserves SHA-256 verification; it does not cache or skip file integrity.
 [profile.dev.package.sha2]
+opt-level = 3
+
+# The project sweep matches many patterns against whole projects.
+[profile.dev.package.regex-automata]
+opt-level = 3
+
+[profile.dev.package.aho-corasick]
+opt-level = 3
+
+[profile.dev.package.memchr]
 opt-level = 3
 
 [[bin]]
@@ -37,7 +47,7 @@ crossterm = { version = "0.29", features = ["event-stream"] }
 futures-util = "0.3"
 ratatui = { version = "0.30.2", default-features = false, features = ["crossterm_0_29", "layout-cache", "underline-color", "unstable-rendered-line-info"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls-native-roots", "stream"] }
-rusqlite = { version = "0.37", features = ["bundled"] }
+rusqlite = { version = "0.41", features = ["bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tokio = { version = "1", features = ["full"] }

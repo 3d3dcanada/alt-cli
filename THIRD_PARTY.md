@@ -37,3 +37,9 @@ Bubblewrap is an optional system dependency (LGPL-2.0-or-later); its binary is n
 bundled in the Alt package. The isolation test used Debian's 0.8.0-2+deb12u1 package,
 SHA256 `3cc9134a3286ad01a323dcd924ba123eb634cefaeec82d774257e06308aeaadb`, verified against
 Debian's package index. Container images are build/test dependencies, not bundled.
+
+`assets/agents.json` is a reduced copy of the public Agent Client Protocol registry
+(https://github.com/agentclientprotocol/registry): names, versions, licences, download
+addresses and checksums, rebuilt by `scripts/refresh_agents.py`. It holds no agent code.
+Agents are separate programs under their own licences and terms, fetched from their
+publishers only when a user chooses one. Listing one implies no endorsement.

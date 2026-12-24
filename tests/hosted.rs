@@ -26,7 +26,7 @@ fn init_with_the_nvidia_preset_stores_only_the_variable_name() {
         "{}",
         String::from_utf8_lossy(&out.stderr)
     );
-    assert!(String::from_utf8_lossy(&out.stderr).contains("Set NVIDIA_API_KEY"));
+    assert!(String::from_utf8_lossy(&out.stderr).contains("No key for NVIDIA_API_KEY yet"));
     let config: toml::Value =
         toml::from_str(&std::fs::read_to_string(root.path().join("config.toml")).unwrap()).unwrap();
     let profile = &config["profiles"]["local"];

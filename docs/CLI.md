@@ -16,6 +16,7 @@ alt init --provider ollama --model YOUR_MODEL --uncensored
 # Alternative for a new configuration:
 # alt init --model YOUR_MODEL --endpoint http://127.0.0.1:1234/v1 --uncensored
 alt doctor
+alt doctor --all              # every source, tools, schedules and this project
 alt hardware
 alt build-info
 ```
@@ -25,10 +26,29 @@ or edit profiles. Ollama uses its server root; OpenAI-compatible endpoints norma
 include `/v1`. Mark `--uncensored` only when that is the artifact you selected.
 It records a user/publisher claim; it does not alter the model.
 
-`doctor` checks inventory and the engine protocol without inference. `hardware`
+`doctor` checks inventory and the engine protocol without inference. `doctor --all` starts
+each installed agent, contacts each saved address and looks at everything else Alt uses; it
+sends no message, and exits with an error only when something is broken. `hardware`
 reports detected resources and guidance; `build-info` prints embedded provenance
 without opening saved state. An external server's native context must be set in
 that application; changing Alt's budget does not configure the server.
+
+## Subscriptions and keys
+
+```bash
+alt agents                                  # what is available, and how it would run
+alt agents install antigravity-acp          # only builds with a published checksum
+alt agents use claude-acp                   # save it as a source
+alt agents add my-agent 'my-agent --acp'    # any Agent Client Protocol program
+alt usage                                   # messages and reported cost per source, 7 days
+alt agents refresh                          # fetch the public registry again
+alt keys                                    # saved names, never values
+alt keys set NVIDIA_API_KEY < key.txt       # or type it at the hidden prompt
+alt keys remove NVIDIA_API_KEY
+```
+
+`alt run` works with an agent source once you have signed in to it. See
+[Sources](SOURCES.md).
 
 ## Get models and runtime components
 
@@ -101,9 +121,12 @@ policy is separate: `--access trusted` selects Full access; other values are
 `guided` and `review-only`. The TUI uses its saved Settings choice. Full access
 can run arbitrary commands with normal host permissions. `--json` writes events
 to stdout, with session IDs and diagnostics on stderr. The default timeout is
-600 seconds; change it with `--timeout SECONDS`. Cancellation, failure and timeout
-exit nonzero. A successful process exit or natural model turn is not proof that
-the requested behavior passed checks.
+600 seconds; change it with `--timeout SECONDS`. Cancellation and failure exit 1;
+a timeout exits 124 and names the files the turn already changed (with change IDs
+for `alt task undo`), as a `timeout` event in `--json`. While a model request is in
+flight, a waiting line (model, seconds, provider retries) appears every 15 seconds:
+on stderr in text mode, as a `waiting` event in `--json`. A successful process exit
+or natural model turn is not proof that the requested behavior passed checks.
 
 `plain` offers a text conversation with per-action approval; `/quit` leaves it.
 Exports and logs can contain project data. Choose what to share when reporting a bug.
@@ -134,6 +157,43 @@ The assertion runs against the disposable source copy and writes to
 `ALT_CHECK_REPORT`. See [Verification contracts](VERIFICATION_CONTRACTS.md) for
 JSON/JUnit/TAP formats, assertion pinning, coverage and evidence freshness.
 Guided isolation must be available, or explicitly choose your intended access mode.
+
+## Contest
+
+```bash
+alt contest run "Fix the failing test" --source Claude --source Codex
+alt contest show              # also: diff SOURCE, keep SOURCE, undo, redo, close
+```
+
+Each source works in its own copy, so `run` leaves your files alone. Requests to run commands
+are refused unless you add `--allow-terminal`. See [Contest](CONTEST.md).
+
+## Schedules
+
+```bash
+alt schedule add "Morning" --when "weekdays at 8:30" --ask "What changed since yesterday?"
+alt schedule                  # list; also now, pause, resume, remove NAME
+alt schedule background on    # keep them running with Alt closed
+```
+
+See [Schedules](SCHEDULES.md) for times, reach and the background service.
+
+## Red team
+
+```bash
+alt redteam sweep --history               # secrets, risky code, hidden text; also in old versions
+alt redteam sweep --fail-on high          # an error when something this serious is open
+alt redteam app http://localhost:3000     # your running web app, from outside
+alt redteam app https://copy.example.com --allowed-by "Name, signed on paper" --days 7 --test-data
+alt redteam tool semgrep                  # an installed scanner; without a name, the list
+alt redteam report --format customer --out report.html   # for the owner of the app
+alt redteam report --format sarif --out findings.sarif
+```
+
+`--test-data` says that the app is a copy, or holds only records made for the test. Without it,
+Alt opens no address on another machine that may hold customers' records.
+
+See [Red team](RED_TEAM.md) for what each check covers and which addresses it may contact.
 
 ## Terminal jobs and selected tools
 
@@ -168,6 +228,8 @@ alt qualify --contexts 2048,4096,8192 --repeats 1
 alt state backup /path/outside-alt-state/backup.tar.gz
 alt state restore /path/to/backup.tar.gz /path/to/new-restored-state
 ```
+
+A backup leaves out saved keys, pasted pictures, model files and downloaded programs.
 
 Live evaluation commands require an explicitly selected uncensored/abliterated
 model. Only templates supporting `enable_thinking` honor the reasoning override;

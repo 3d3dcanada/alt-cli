@@ -172,6 +172,8 @@ pub struct Hardware {
     pub available_ram: u64,
     pub threads: usize,
     pub gpu: String,
+    /// Guided-check isolation; None until the probe answers.
+    pub isolation: Option<crate::sandbox::Isolation>,
 }
 
 // Container usage includes reclaimable disk cache. Match the conservative
@@ -223,6 +225,27 @@ mod selection_tests {
         );
         preferences.runtime_path = Some(managed.clone());
         assert_eq!(find_runtime(root.path(), &preferences), Some(managed));
+    }
+    #[test]
+    fn an_engine_on_path_is_never_used_unless_named() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let stray = root.path().join("bin/goose");
+        std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        std::fs::write(&stray, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&stray, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // The lookup never consults PATH for the default name, so this holds whatever
+        // PATH contains on the machine running the test.
+        if !Path::new("/workspace/.alt-tools/goose").exists() {
+            assert_eq!(
+                find_engine(root.path(), Path::new("goose"), &Preferences::default()),
+                None
+            );
+        }
+        assert_eq!(
+            find_engine(root.path(), &stray, &Preferences::default()),
+            Some(stray)
+        );
     }
 }
 
@@ -281,6 +304,7 @@ pub async fn hardware() -> Hardware {
             .map(usize::from)
             .unwrap_or(1),
         gpu: "No NVIDIA GPU detected; CPU mode is available".into(),
+        isolation: Some(crate::sandbox::probe().await),
     };
     if let Ok(limit) = std::fs::read_to_string("/sys/fs/cgroup/memory.max")
         && let Ok(limit) = limit.trim().parse::<u64>()
@@ -312,6 +336,12 @@ pub async fn hardware() -> Hardware {
     data
 }
 
+/// The engine version Alt pins, installs and tests (`Component::Engine`).
+pub const ENGINE_VERSION: &str = "1.53.0";
+
+/// The one message for every place that needs an engine and has none.
+pub const ENGINE_MISSING: &str = "The agent engine is not installed in this data folder. Run `alt install engine` (or choose Install the agent engine on Home), or name one with --engine PATH. A goose on PATH is never used unless named";
+
 pub fn find_engine(root: &Path, requested: &Path, preferences: &Preferences) -> Option<PathBuf> {
     if requested != Path::new("goose") {
         return find_executable(requested);
@@ -320,8 +350,10 @@ pub fn find_engine(root: &Path, requested: &Path, preferences: &Preferences) -> 
     if let Some(selected) = preferences.engine_path.as_deref() {
         return find_executable(selected);
     }
+    // Only the engine installed in the data folder runs by default. A `goose` that
+    // happens to be on PATH is another version with another tool set: it must be
+    // named with --engine or selected in Settings, never picked up silently.
     find_executable(&root.join("tools/goose"))
-        .or_else(|| find_executable(Path::new("goose")))
         .or_else(|| find_executable(Path::new("/workspace/.alt-tools/goose")))
 }
 

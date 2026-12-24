@@ -23,10 +23,20 @@ fn paths(root: &Path, base: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         if kind.is_symlink()
             || matches!(
                 text.as_ref(),
-                "jobs" | "blobs" | "tools" | "engine-v3" | "downloads"
+                "jobs"
+                    | "blobs"
+                    | "tools"
+                    | "agents"
+                    | "engine-v3"
+                    // Screenshots can show anything, and messages keep their names.
+                    | "pictures"
+                    | crate::contest::COPIES
+                    | "downloads"
+                    | crate::keys::FILE
             )
             || text.ends_with("-wal")
             || text.ends_with("-shm")
+            || text == "schedules.runner"
             || text.ends_with(".lock")
             || text.ends_with(".sock")
             || text.ends_with(".gguf")
@@ -124,6 +134,7 @@ pub fn restore(archive: &Path, destination: &Path) -> Result<serde_json::Value> 
         !destination.exists() || std::fs::read_dir(destination)?.next().is_none(),
         "Restore into a new or empty data directory; existing state is never overwritten"
     );
+    let destination = &std::path::absolute(destination)?;
     let parent = destination
         .parent()
         .context("Choose a destination folder")?;
@@ -224,7 +235,7 @@ pub fn retain(root: &Path, days: u64, apply: bool) -> Result<serde_json::Value> 
     let age = std::time::Duration::from_secs(days.saturating_mul(86400));
     ensure!(days >= 1, "Keep at least one day of history");
     let mut remove = Vec::new();
-    for category in ["exports", "evaluations"] {
+    for category in ["exports", "evaluations", "pictures"] {
         let dir = root.join(category);
         if !dir.exists() {
             continue;

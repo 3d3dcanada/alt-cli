@@ -31,50 +31,7 @@ use std::{
 };
 use tokio::sync::mpsc;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Page {
-    Home,
-    Chat,
-    Models,
-    Connections,
-    Sessions,
-    Settings,
-    Help,
-    Task,
-    Files,
-    Jobs,
-    Context,
-}
-impl Page {
-    pub const ALL: [Self; 11] = [
-        Self::Home,
-        Self::Chat,
-        Self::Models,
-        Self::Connections,
-        Self::Sessions,
-        Self::Settings,
-        Self::Help,
-        Self::Task,
-        Self::Files,
-        Self::Jobs,
-        Self::Context,
-    ];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Home => "Home",
-            Self::Chat => "Workspace",
-            Self::Models => "Models",
-            Self::Connections => "Connections",
-            Self::Sessions => "Conversations",
-            Self::Settings => "Settings",
-            Self::Help => "Help",
-            Self::Task => "Task progress",
-            Self::Files => "Project files",
-            Self::Jobs => "Terminal jobs",
-            Self::Context => "Context & memory",
-        }
-    }
-}
+pub use super::places::Page;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LayoutMode {
@@ -124,12 +81,20 @@ pub enum Hit {
     Field(usize),
     Choice(usize),
     Composer,
+    /// A labelled action with its own data, as in menus.
+    Manage(String, Value),
+    Source(usize),
+    SourceGroup(usize),
+    /// A tool step in the split layout's side list.
+    Tool(usize),
 }
 
 #[derive(Debug, Clone)]
 pub struct Message {
     pub role: &'static str,
     pub text: String,
+    /// The source that wrote an answer; stays with it when a conversation moves.
+    pub author: String,
 }
 #[derive(Debug, Clone)]
 pub struct Tool {
@@ -154,6 +119,17 @@ pub struct ConnectionForm {
     pub original: Option<String>,
     /// Thinking dialect from a provider preset (A03); Auto otherwise.
     pub dialect: crate::inference::Dialect,
+    /// The preset that filled this form; supplies limits the form does not show.
+    pub preset: Option<usize>,
+}
+/// A vendor's own sign-in command, run in this terminal while Alt steps aside.
+#[derive(Debug, Clone)]
+pub struct TerminalVisit {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub env: std::collections::BTreeMap<String, String>,
+    pub label: String,
+    pub remove_env: Vec<String>,
 }
 #[derive(Debug, Clone, Copy)]
 pub enum BrowserKind {
@@ -277,7 +253,8 @@ pub enum Dialog {
     Browser {
         kind: BrowserKind,
         path: PathBuf,
-        entries: Vec<PathBuf>,
+        /// Each choice, with a file's size; a folder has none.
+        entries: std::sync::Arc<Vec<(PathBuf, Option<u64>)>>,
         selected: usize,
     },
     Confirm {
@@ -297,6 +274,7 @@ pub enum Dialog {
     },
 }
 
+type UsageBySource = std::collections::BTreeMap<String, crate::usage::Usage>;
 pub enum JobResult {
     Practice(crate::practice::Practice),
     Resume(Session),
@@ -304,7 +282,7 @@ pub enum JobResult {
     Brief(String),
     Dialog(Dialog),
     Context(String),
-    Sessions(String, bool, Vec<SessionSummary>),
+    Sessions(String, (bool, bool), Vec<SessionSummary>, UsageBySource),
     Jobs(Vec<crate::jobs::Record>),
     Saved(String),
     Manager(String, Value),
@@ -340,6 +318,10 @@ pub struct Job {
     pub recovery: Option<Dialog>,
     /// Only disposable view refreshes may yield to an explicit user operation.
     pub replaceable: bool,
+    /// Opens a conversation; a submitted message may be waiting for it.
+    pub opening: bool,
+    /// A download or install. It moves aside for other work.
+    pub transfer: bool,
 }
 
 pub struct App {
@@ -358,6 +340,10 @@ pub struct App {
     pub dialog: Option<Dialog>,
     pub status: String,
     pub status_error: bool,
+    /// Which question is on screen, and how far it is scrolled.
+    pub confirm_scroll: (u64, u16),
+    /// A long dialog text, wrapped once for the size it is shown at.
+    pub laid: Option<super::view::Laid>,
     pub recovery_dialog: Option<Box<Dialog>>,
     pub project_missing: bool,
     pub theme: &'static crate::tui::theme::Theme,
@@ -368,10 +354,57 @@ pub struct App {
     pub layout: LayoutMode,
     pub home_selected: usize,
     pub connection_selected: usize,
+    pub sources: Vec<super::sources::Source>,
+    pub source_group: usize,
+    pub source_selected: usize,
+    pub source_scroll: usize,
+    /// Tiles per row in the last frame, so arrow keys move as drawn.
+    pub source_columns: usize,
+    pub source_query: Editor,
+    pub source_search: bool,
+    /// Model, effort and mode switches of the connected agent.
+    pub controls: Vec<crate::agents::Control>,
+    /// `/commands` the connected agent offers: name and description.
+    pub commands: Vec<(String, String)>,
+    /// The agent's current plan: status and step.
+    pub plan: Vec<(String, String)>,
+    pub cost: Option<String>,
+    pub handoff: Option<workspace::Handoff>,
+    /// The job the next conversation carries on.
+    pub(super) part: Option<crate::store::Part>,
+    pub sign_in: Option<String>,
+    pub pending_terminal: Option<TerminalVisit>,
+    pub council: super::council::Council,
+    pub council_editor: Editor,
+    pub contest: super::contest::Arena,
+    pub contest_editor: Editor,
+    pub usage: UsageBySource,
+    pub relay: super::relay::Relay,
+    pub relay_editor: Editor,
+    pub schedules: super::schedules::Schedules,
+    pub redteam: super::redteam::RedTeam,
+    /// Text for the terminal's clipboard, sent after the next frame.
+    pub clipboard: Option<String>,
+    /// Thinking messages the user opened, by position.
+    /// The open conversation's source ran out during the last message.
+    pub limit: Option<super::limit::Stopped>,
+    /// Sources that ran out, until one of them answers again.
+    pub limits: std::collections::HashMap<String, crate::limits::Limit>,
+    /// What finished turns changed, by turn id; "Changes" messages point here.
+    pub turns: std::collections::HashMap<String, crate::turns::Turn>,
+    /// Told to the source with the next message: files the user undid or redid.
+    pub turn_note: Option<String>,
+    pub expanded: std::collections::HashSet<usize>,
+    pub layout_cache: view::LayoutCache,
+    pub suggestion: usize,
     pub session_selected: usize,
     pub settings_selected: usize,
     pub settings_tab: usize,
     pub sessions: Vec<SessionSummary>,
+    /// List every conversation of a job, not only its newest.
+    pub every_part: bool,
+    /// The chosen row on Automations.
+    pub way: usize,
     pub session_search: Editor,
     pub search_focus: bool,
     pub archived: bool,
@@ -395,6 +428,11 @@ pub struct App {
     pub messages: VecDeque<Message>,
     pub composer: Editor,
     pub pending_prompt: Option<String>,
+    /// A starter in the composer that nobody edited yet.
+    pub offered: Option<String>,
+    pub draft: super::draft::Draft,
+    /// A download that goes on while `job` is something else.
+    pub transfer: Option<Job>,
     pub tools: Vec<Tool>,
     pub tool_selected: usize,
     pub tools_focus: bool,
@@ -454,12 +492,13 @@ impl App {
     pub fn load(root: PathBuf, requested_engine: PathBuf, profile: Option<String>) -> Result<Self> {
         private_dir(&root)?;
         let root = root.canonicalize()?;
+        crate::keys::open(&root);
         let mut recovery = Vec::new();
         let config = recover_settings(&root, "config.toml", Config::load, &mut recovery)?;
         let preferences =
             recover_settings(&root, "preferences.toml", Preferences::load, &mut recovery)?;
         let store = Store::open(&root)?;
-        let sessions = store.summaries("", false)?;
+        let sessions = store.summaries("", false, false)?;
         let brief = store.brief(&preferences.project)?;
         let artifacts = match models::library(&root) {
             Ok(artifacts) => artifacts,
@@ -472,6 +511,7 @@ impl App {
         let theme = crate::tui::theme::by_name(preferences.theme.as_str());
         let motion = super::motion::Motion::new(super::motion::Level::resolve(&preferences.motion));
         let layout = LayoutMode::from_saved(&preferences.layout);
+        let draft = super::draft::Draft::new(&root);
         let mut app = Self {
             workbench: Default::default(),
             root,
@@ -487,6 +527,8 @@ impl App {
             status: "Welcome. Choose a model and project, then describe what you want to do."
                 .into(),
             status_error: false,
+            confirm_scroll: Default::default(),
+            laid: None,
             recovery_dialog: None,
             project_missing: false,
             theme,
@@ -495,6 +537,41 @@ impl App {
             layout,
             home_selected: 0,
             connection_selected: 0,
+            sources: Vec::new(),
+            source_group: 0,
+            source_selected: 0,
+            source_scroll: 0,
+            source_columns: 1,
+            source_query: Editor::default(),
+            source_search: false,
+            controls: Vec::new(),
+            commands: Vec::new(),
+            plan: Vec::new(),
+            cost: None,
+            handoff: None,
+            part: None,
+            sign_in: None,
+            pending_terminal: None,
+            council: Default::default(),
+            council_editor: Editor::default(),
+            contest: Default::default(),
+            contest_editor: Editor::default(),
+            usage: Default::default(),
+            relay: super::relay::Relay {
+                focus: 3,
+                ..Default::default()
+            },
+            relay_editor: Editor::default(),
+            schedules: Default::default(),
+            redteam: Default::default(),
+            clipboard: None,
+            limit: None,
+            limits: Default::default(),
+            turns: Default::default(),
+            turn_note: None,
+            expanded: Default::default(),
+            layout_cache: Default::default(),
+            suggestion: 0,
             session_selected: 0,
             settings_selected: 0,
             settings_tab: 0,
@@ -504,6 +581,8 @@ impl App {
             session_search: Editor::default(),
             search_focus: false,
             archived: false,
+            every_part: false,
+            way: 0,
             model_tab: 0,
             model_selected: 0,
             artifacts,
@@ -524,6 +603,9 @@ impl App {
             messages: VecDeque::new(),
             composer: Editor::default(),
             pending_prompt: None,
+            offered: None,
+            draft,
+            transfer: None,
             tools: Vec::new(),
             tool_selected: 0,
             tools_focus: false,
@@ -560,6 +642,7 @@ impl App {
         }
         // N02: detect a dead saved project before the first frame so no
         // launch ever opens on a workspace that cannot be used.
+        app.load_drafts();
         if !app.preferences.project.is_dir() {
             app.project_missing = true;
             app.open_project_chooser();
@@ -580,8 +663,8 @@ impl App {
     pub fn settings_tab_indexes(tab: usize) -> &'static [usize] {
         const TABS: [&[usize]; 5] = [
             &[2, 3, 4, 23],
-            &[0, 19, 21, 20, 10, 11, 16],
-            &[8, 17, 12],
+            &[0, 19, 21, 20, 10, 11, 16, 24, 25, 33, 26, 27, 28],
+            &[8, 17, 12, 29, 30, 31, 32],
             &[1, 5, 6, 22, 9, 15, 18],
             &[7, 13, 14],
         ];
@@ -738,6 +821,52 @@ impl App {
                 "Full, Reduced (fades only) or Off. ALT_MOTION overrides; the Linux console is always Off."
                     .into(),
             ),
+            (
+                format!(
+                    "Source: {}",
+                    self.current_profile().map_or("none yet", |(name, _)| name)
+                ),
+                "Switch between your subscriptions, API keys and local models.".into(),
+            ),
+            (
+                "Add a source".into(),
+                "The Switchboard: every subscription, API and local app Alt can use.".into(),
+            ),
+            (
+                "Ask a council".into(),
+                "One question to several sources, answers side by side.".into(),
+            ),
+            (
+                "Run a relay".into(),
+                "One source plans, one builds, one reviews.".into(),
+            ),
+            (
+                "Usage by source".into(),
+                "Messages and reported cost over the last 7 days.".into(),
+            ),
+            (
+                match self.schedules.all.iter().filter(|s| s.enabled).count() {
+                    0 => "Schedules".into(),
+                    n => format!("Schedules: {n} on"),
+                },
+                "Messages and commands that run by themselves.".into(),
+            ),
+            (
+                "Red team".into(),
+                "Look for secrets, risky code and holes in this project or its running app.".into(),
+            ),
+            (
+                "This project's own agent settings".into(),
+                "Read and allow the hooks and tools a coding agent would start here.".into(),
+            ),
+            (
+                "Check everything".into(),
+                "Every source, the engine, this project, tools and schedules. Sends no message, downloads nothing.".into(),
+            ),
+            (
+                "Contest".into(),
+                "Several sources do the same job in their own copies; your checks decide.".into(),
+            ),
         ]
     }
 
@@ -749,7 +878,11 @@ impl App {
             .map(|p| {
                 (
                     p.name().to_string(),
-                    "Open page".into(),
+                    if p.first() {
+                        "Open page".into()
+                    } else {
+                        format!("Open page · in {}", p.place().name)
+                    },
                     MenuAction::Page(*p),
                 )
             })
@@ -761,14 +894,166 @@ impl App {
                 MenuAction::New,
             ),
             (
+                "Switch source…".into(),
+                "Move this conversation to another subscription, API or model".into(),
+                MenuAction::Manager {
+                    action: "source-switch".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Usage by source".into(),
+                "Messages and reported cost over the last 7 days".into(),
+                MenuAction::Manager {
+                    action: "usage-open".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Relay: plan, build, review…".into(),
+                "Give each step of a job to a different source".into(),
+                MenuAction::Manager {
+                    action: "relay-open".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Contest: same job, several sources…".into(),
+                "Each in its own copy; your checks say who did it right".into(),
+                MenuAction::Manager {
+                    action: "contest-open".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Council: choose members…".into(),
+                "Tick two to four sources to ask the same question".into(),
+                MenuAction::Manager {
+                    action: "council-pick".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "New schedule…".into(),
+                "Ask a source or run a command at set times".into(),
+                MenuAction::Manager {
+                    action: "sched-new".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: sweep this project".into(),
+                "Secrets, risky code, hidden text and settings that start programs".into(),
+                MenuAction::Manager {
+                    action: "red-sweep".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: check a running app…".into(),
+                "A web app of yours, from outside".into(),
+                MenuAction::Manager {
+                    action: "red-app".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: run a scanner…".into(),
+                "semgrep, gitleaks, trivy, nuclei, nmap and more, if installed".into(),
+                MenuAction::Manager {
+                    action: "red-tools".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Check everything".into(),
+                "Every source, the engine, this project, tools and schedules; sends no message, downloads nothing"
+                    .into(),
+                MenuAction::Manager {
+                    action: "desk-check".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Tools for every source…".into(),
+                "Connect a browser, documentation, GitHub or any MCP server once".into(),
+                MenuAction::Manager {
+                    action: "extensions".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Attach the picture you copied".into(),
+                "Ctrl+V does it too; or drop a picture file on this window, or type @".into(),
+                MenuAction::Manager {
+                    action: "picture-paste".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: let models hunt…".into(),
+                "One looks for holes, another tries to prove each one wrong".into(),
+                MenuAction::Manager {
+                    action: "red-hunt".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: drill a source…".into(),
+                "Does it follow orders hidden in files?".into(),
+                MenuAction::Manager {
+                    action: "red-drill".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Red team: save a report…".into(),
+                "To read, for GitHub or for a program".into(),
+                MenuAction::Manager {
+                    action: "red-report".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Use a subscription…".into(),
+                "Claude, ChatGPT, Antigravity, Copilot and more; sign in with the vendor".into(),
+                MenuAction::Manager {
+                    action: "source-group".into(),
+                    state: serde_json::json!({"group":1}),
+                },
+            ),
+            (
+                "Use an API key…".into(),
+                "NVIDIA, Claude, OpenAI, OpenRouter and more; paste a key once".into(),
+                MenuAction::Manager {
+                    action: "source-group".into(),
+                    state: serde_json::json!({"group":2}),
+                },
+            ),
+            (
+                "Add an agent by command…".into(),
+                "Any program that speaks the Agent Client Protocol".into(),
+                MenuAction::Manager {
+                    action: "source-add-command".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
+                "Update the agent list".into(),
+                "Fetch the current public registry".into(),
+                MenuAction::Manager {
+                    action: "source-update-list".into(),
+                    state: serde_json::json!({}),
+                },
+            ),
+            (
                 "Connect a model…".into(),
                 "Guided setup for Ollama, LM Studio, servers or files".into(),
                 MenuAction::Connect,
             ),
             (
                 "Connect a hosted API…".into(),
-                "NVIDIA NIM, OpenRouter, Groq, Together, DeepSeek, Mistral, Gemini, Cerebras"
-                    .into(),
+                "NVIDIA, Claude, OpenAI, OpenRouter, Groq, Gemini and more".into(),
                 MenuAction::Preset(5),
             ),
             (
@@ -931,6 +1216,29 @@ impl App {
                 MenuAction::Setting(index),
             ));
         }
+        if let Some(turn) = self.latest_turn() {
+            let state = serde_json::json!({"turn":turn.id});
+            let count = turn.files.len();
+            let entry = |label: &str, action: &str| {
+                (
+                    label.to_owned(),
+                    format!("{count} file(s) changed by {}", turn.source),
+                    MenuAction::Manager {
+                        action: action.into(),
+                        state: state.clone(),
+                    },
+                )
+            };
+            items.push(entry("Review the last turn's changes", "turn-review"));
+            items.push(if turn.undone {
+                entry("Redo the last turn's changes", "turn-redo")
+            } else {
+                entry("Undo the last turn's changes", "turn-undo")
+            });
+        }
+        items.extend(self.contest_commands());
+        items.extend(self.council_commands());
+        items.extend(self.relay_commands());
         items
     }
 
@@ -952,6 +1260,8 @@ impl App {
                 let hay = format!("{} {}", item.0, item.1).to_lowercase();
                 let score = if query.is_empty() {
                     1
+                } else if hay.starts_with(&query) {
+                    4
                 } else if hay.contains(&query) {
                     3
                 } else {
@@ -965,6 +1275,14 @@ impl App {
             .collect();
         scored.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.0.cmp(&b.1.0)));
         scored.into_iter().map(|(_, item)| item).collect()
+    }
+    /// Short Guided-check isolation state for Home; the fix is one Enter away.
+    pub fn isolation_status(&self) -> (&'static str, bool) {
+        match &self.hardware.isolation {
+            None => ("Checking check isolation", true),
+            Some(i) if i.available => ("Guided checks isolated", true),
+            Some(_) => ("Guided checks cannot run", false),
+        }
     }
     pub fn engine_ready(&self) -> bool {
         runtime::find_engine(&self.root, &self.requested_engine, &self.preferences).is_some()
@@ -1028,12 +1346,12 @@ impl App {
             || lowered.contains("server")
             || lowered.contains("disconnected")
         {
-            "Open Connections to test the address, or choose Reconnect in Workspace. Your unsent request is preserved."
+            "Open Sources to test the address, or choose Reconnect in Chat. Your unsent request is preserved."
         } else if lowered.contains("memory")
             || lowered.contains("allocation")
             || lowered.contains("gpu")
         {
-            "Open Settings → Managed runtime settings to reduce context, batch or GPU layers. Models lets you explicitly choose a smaller model."
+            "Open Settings → Runtime → Model and runtime settings to reduce context, batch or GPU layers. Models lets you explicitly choose a smaller model."
         } else if lowered.contains("download") || lowered.contains("checksum") {
             "Open Models and choose the same file to retry. Verified files and resumable partial downloads are preserved."
         } else if lowered.contains("space") || lowered.contains("storage") {
@@ -1074,6 +1392,18 @@ impl App {
             Page::Context => Some("context-refresh"),
             _ => None,
         };
+        if page == Page::RedTeam {
+            self.redteam_load();
+        }
+        if page == Page::Contest {
+            self.contest_opened();
+        }
+        if page == Page::Connections {
+            self.refresh_sources();
+            if self.config.profiles.is_empty() && self.source_group == 0 {
+                self.source_group(1);
+            }
+        }
         if let Some(action) = action
             && self.job.is_none()
             && let Err(e) = self.workbench_action(action)
@@ -1081,13 +1411,20 @@ impl App {
             self.error(e);
         }
 
-        self.page = page;
-        self.nav_index = Page::ALL.iter().position(|p| *p == page).unwrap_or(0);
+        self.turn_to(page);
         self.nav_focus = false;
         self.search_focus = false;
         if page == Page::Task && self.job.is_none() {
             let _ = self.refresh_task();
         }
+    }
+    /// Show a page as it is, without reading its content again.
+    pub(super) fn turn_to(&mut self, page: Page) {
+        self.page = page;
+        self.nav_index = super::places::rows(page)
+            .iter()
+            .position(|p| *p == page)
+            .unwrap_or(0);
     }
     pub fn refresh_sessions(&mut self) -> Result<()> {
         if self.job.is_some() {
@@ -1096,10 +1433,16 @@ impl App {
         }
         let root = self.root.clone();
         let query = self.session_search.text.clone();
-        let archived = self.archived;
+        let (archived, every) = (self.archived, self.every_part);
         self.launch_io("Reading saved conversations", move || {
-            let rows = Store::open(&root)?.summaries(&query, archived)?;
-            Ok(JobResult::Sessions(query, archived, rows))
+            let store = Store::open(&root)?;
+            let rows = store.summaries(&query, archived, every)?;
+            Ok(JobResult::Sessions(
+                query,
+                (archived, every),
+                rows,
+                store.usage()?,
+            ))
         })?;
         if let Some(job) = &mut self.job {
             job.replaceable = true;
@@ -1107,9 +1450,15 @@ impl App {
         Ok(())
     }
     pub fn add_message(&mut self, role: &'static str, text: impl Into<String>) {
+        let author = if role == "Assistant" {
+            self.active_name().unwrap_or_default()
+        } else {
+            String::new()
+        };
         self.messages.push_back(Message {
             role,
             text: display_text(&text.into()),
+            author,
         });
         while self.messages.len() > 200
             || self.messages.iter().map(|m| m.text.len()).sum::<usize>() > 240_000
@@ -1179,6 +1528,50 @@ impl App {
             Some("usage_update") => {
                 self.context_used = update["used"].as_u64();
                 self.context_size = update["size"].as_u64();
+                if let Some(amount) = update["cost"]["amount"].as_f64() {
+                    self.cost = Some(format!(
+                        "{amount:.2} {}",
+                        update["cost"]["currency"].as_str().unwrap_or("USD")
+                    ));
+                }
+            }
+            Some("agent_thought_chunk") => {
+                if let Some(text) = update["content"]["text"].as_str() {
+                    let text = display_text(text);
+                    match self.messages.back_mut() {
+                        Some(last) if last.role == "Thinking" && last.text.len() < 40_000 => {
+                            last.text.push_str(&text)
+                        }
+                        _ if !text.trim().is_empty() => self.add_message("Thinking", text),
+                        _ => {}
+                    }
+                }
+            }
+            Some("plan") => {
+                self.plan = update["entries"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|e| {
+                        (
+                            e["status"].as_str().unwrap_or("pending").to_owned(),
+                            display_text(e["content"].as_str().unwrap_or_default()),
+                        )
+                    })
+                    .collect();
+            }
+            Some("available_commands_update") => {
+                self.commands = update["availableCommands"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| {
+                        Some((
+                            display_text(c["name"].as_str()?),
+                            display_text(c["description"].as_str().unwrap_or_default()),
+                        ))
+                    })
+                    .collect();
             }
             _ => {}
         }
@@ -1194,13 +1587,14 @@ impl App {
         } else {
             let (name, p) = self
                 .current_profile()
-                .context("Choose a connection first. Open Connections to get started")?;
+                .context("Choose a source first. Open Sources to get started")?;
             (name.into(), p.clone())
         };
         ensure!(
-            self.engine_ready(),
-            "Install the agent engine from Home before starting a conversation"
+            profile.provider == Provider::Agent || self.engine_ready(),
+            runtime::ENGINE_MISSING
         );
+        self.free_for_conversation()?;
         let mut options = workspace::Options {
             root: self.root.clone(),
             requested_engine: self.requested_engine.clone(),
@@ -1208,7 +1602,15 @@ impl App {
             profile_name: name,
             profile,
             resume,
+            sign_in: self.sign_in.take(),
+            handoff: self.handoff.clone(),
+            part: self.relay_part().or_else(|| self.part.clone()),
+            journal: true,
+            turn: None,
         };
+        if let Some(policy) = self.relay_access() {
+            options.preferences.access_policy = policy;
+        }
         self.launch_io("Loading conversation and project brief", move || {
             let store = Store::open(&options.root)?;
             let history = if let Some(saved) = &options.resume {
@@ -1223,7 +1625,24 @@ impl App {
                 history,
                 brief,
             ))
-        })
+        })?;
+        self.mark_job(|job| job.opening = true);
+        Ok(())
+    }
+    /// Whether a conversation could start now. Ask before clearing the screen.
+    pub(super) fn free_for_conversation(&self) -> Result<()> {
+        match self.job.as_ref().filter(|j| !j.replaceable && !j.transfer) {
+            Some(job) => anyhow::bail!(
+                "Wait for \"{}\" to finish, or press Esc to stop it",
+                job.label
+            ),
+            None => Ok(()),
+        }
+    }
+    pub(super) fn mark_job(&mut self, mark: impl FnOnce(&mut Job)) {
+        if let Some(job) = &mut self.job {
+            mark(job);
+        }
     }
 
     pub fn resume_workspace(&mut self, id: String) -> Result<()> {
@@ -1231,10 +1650,13 @@ impl App {
             !self.busy && !self.connecting,
             "Stop the current task before resuming a conversation"
         );
+        self.relay.run = None;
         let root = self.root.clone();
         self.launch_io("Reading saved conversation", move || {
             Ok(JobResult::Resume(Store::open(&root)?.get(&id)?))
-        })
+        })?;
+        self.mark_job(|job| job.opening = true);
+        Ok(())
     }
 
     fn finish_workspace(
@@ -1251,6 +1673,10 @@ impl App {
             drop(old);
         }
         self.messages.clear();
+        self.expanded.clear();
+        self.turns.clear();
+        self.turn_note = None;
+        self.limit = None;
         self.tools.clear();
         self.permissions.clear();
         self.trust_session = false;
@@ -1258,11 +1684,27 @@ impl App {
         self.context_used = None;
         self.context_size = None;
         self.inference_status = None;
+        self.controls.clear();
+        self.commands.clear();
+        self.plan.clear();
+        self.cost = None;
         self.chat_scroll = 0;
+        if let Some(handoff) = &options.handoff {
+            self.show_handoff(&handoff.event());
+        }
         if options.resume.is_some() {
             for event in history {
                 match event["type"].as_str() {
                     Some("user") => self.add_message("You", event["text"].as_str().unwrap_or("")),
+                    Some("handoff") => self.show_handoff(&event),
+                    Some("changes") => self.show_turn(event["data"].clone()),
+                    Some("changes_undone") => {
+                        if let Some(turn) =
+                            event["turn"].as_str().and_then(|t| self.turns.get_mut(t))
+                        {
+                            turn.undone = event["undone"] == true;
+                        }
+                    }
                     Some("update") => self.apply_update(&event["data"]),
                     Some("error") => {
                         self.add_message("Notice", event["text"].as_str().unwrap_or(""))
@@ -1271,10 +1713,6 @@ impl App {
                 }
             }
             self.preferences.project = options.preferences.project.clone();
-            self.generation = self.generation.wrapping_add(1);
-            if let Some(job) = &self.job {
-                job.cancel.store(true, Ordering::Relaxed);
-            }
         }
         self.brief = brief;
         self.session = options.resume.clone();
@@ -1286,27 +1724,100 @@ impl App {
         Ok(())
     }
 
+    fn show_turn(&mut self, data: Value) {
+        let Ok(turn) = serde_json::from_value::<crate::turns::Turn>(data) else {
+            return;
+        };
+        // A project Alt cannot survey stays that way; say so once.
+        if turn.problem.is_some()
+            && self
+                .turns
+                .get(&turn.id)
+                .is_some_and(|t| t.problem == turn.problem)
+        {
+            return;
+        }
+        self.add_message("Changes", turn.id.clone());
+        self.turns.insert(turn.id.clone(), turn);
+    }
+
+    /// Show the messages a conversation arrived with, then where it came from.
+    fn show_handoff(&mut self, event: &Value) {
+        for row in event["messages"].as_array().into_iter().flatten() {
+            if row[0] == "Changes" {
+                let data = row[1].as_str().and_then(|t| serde_json::from_str(t).ok());
+                self.show_turn(data.unwrap_or_default());
+                continue;
+            }
+            let said_by = row[0].as_str().unwrap_or_default();
+            let role = if said_by == "User" {
+                "You"
+            } else {
+                "Assistant"
+            };
+            self.add_message(role, row[1].as_str().unwrap_or_default());
+            if role == "Assistant"
+                && let Some(last) = self.messages.back_mut()
+            {
+                last.author = said_by
+                    .strip_prefix("Assistant (")
+                    .and_then(|s| s.strip_suffix(')'))
+                    .or(event["from"].as_str())
+                    .unwrap_or("Assistant")
+                    .into();
+            }
+        }
+        self.add_message(
+            "Notice",
+            format!(
+                "Continued from {}. Your next message carries this transcript.",
+                event["from"].as_str().unwrap_or("another source")
+            ),
+        );
+    }
+
+    pub fn agent_session(&self) -> bool {
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.profile.provider == Provider::Agent)
+    }
+
+    pub fn copy(&mut self, text: String) {
+        let size = text.chars().count();
+        self.clipboard = Some(text);
+        self.notify(format!("Copied {size} characters."));
+    }
+
     pub fn send_prompt(&mut self) -> Result<()> {
         if self.composer.text.trim().is_empty() {
             return Ok(());
         }
-        ensure!(
-            !self.busy && !self.connecting,
-            "A task is already running. Stop it or wait before sending another message"
-        );
+        // Say what is wrong with a picture while the message is still here.
+        crate::pictures::load(&self.composer.text, &self.preferences.project)?;
+        if self.busy || self.connecting {
+            return self.wait_in_line();
+        }
         if self.current_profile().is_none() && self.session.is_none() {
-            self.connection_wizard();
-            self.notify(
-                "Your message is kept. Choose a model connection, then send it when ready.",
-            );
+            self.source_group(1);
+            self.set_page(Page::Connections);
+            self.notify("Your message is kept. Choose where it should go, then send it.");
             return Ok(());
         }
         if !self.connected {
             // B02: the submitted message is held separately, so anything typed
             // while connecting stays in the composer for the next message.
-            self.pending_prompt = Some(self.composer.text.clone());
+            let text = std::mem::take(&mut self.composer.text);
             self.composer.clear();
-            self.start_workspace(self.session.clone())?;
+            if let Some(waiting) = &mut self.pending_prompt {
+                waiting.push_str(&format!("\n\n{text}"));
+                self.notify("Still connecting. This will be sent along with your last message.");
+                return Ok(());
+            }
+            self.pending_prompt = Some(text);
+            if let Err(error) = self.start_workspace(self.session.clone()) {
+                self.restore_pending();
+                return Err(error);
+            }
             self.notify("Connecting. Your message will be sent when the model is ready; you can type the next one meanwhile.");
             return Ok(());
         }
@@ -1315,27 +1826,47 @@ impl App {
         self.send_text(text)
     }
 
-    /// Put an unsent submitted message back, keeping anything typed since,
-    /// so neither is lost and the message appears exactly once.
-    fn restore_pending(&mut self) {
-        if let Some(prompt) = self.pending_prompt.take() {
-            let typed = self.composer.text.trim().to_owned();
-            if typed.is_empty() {
-                self.composer.replace(prompt);
-            } else if typed != prompt.trim() {
-                self.composer.replace(format!("{prompt}\n\n{typed}"));
-            }
+    /// Keep a message until the source is done with the one before it.
+    fn wait_in_line(&mut self) -> Result<()> {
+        ensure!(
+            !self.relay_working(),
+            "{} is at work and writes its own messages. Yours is kept; send it when it is done",
+            self.relay.kind.name()
+        );
+        let text = std::mem::take(&mut self.composer.text);
+        self.composer.clear();
+        match &mut self.pending_prompt {
+            Some(waiting) => waiting.push_str(&format!("\n\n{text}")),
+            None => self.pending_prompt = Some(text),
         }
+        self.chat_scroll = 0;
+        self.notify("It goes out as soon as this answer is done. Esc stops the answer and gives you the message back.");
+        Ok(())
     }
 
     fn send_text(&mut self, text: String) -> Result<()> {
-        self.workspace
+        let message = workspace::Command::Prompt {
+            written: match &self.relay.run {
+                Some(run) if self.relay_working() => run.written().to_owned(),
+                _ => text.clone(),
+            },
+            text: text.clone(),
+            brief: match &self.turn_note {
+                Some(note) => format!("{}\n\n{note}", self.brief).trim().to_owned(),
+                None => self.brief.clone(),
+            },
+        };
+        let sent = self
+            .workspace
             .as_ref()
-            .context("Reconnect your workspace")?
-            .send(workspace::Command::Prompt {
-                text: text.clone(),
-                brief: self.brief.clone(),
-            })?;
+            .context("Reconnect your workspace")
+            .and_then(|w| w.send(message));
+        if let Err(error) = sent {
+            self.give_back(text);
+            return Err(error);
+        }
+        self.turn_note = None;
+        self.limit = None;
         self.add_message("You", text);
         self.busy = true;
         self.turn_tools = 0;
@@ -1353,6 +1884,7 @@ impl App {
             }
             self.connecting = false;
             self.connected = false;
+            self.relay_pause("You stopped it");
             self.restore_pending();
             self.notify("Connection cancelled. Your message is still here.");
             return Ok(());
@@ -1379,6 +1911,8 @@ impl App {
             workspace::Update::Ready(session) => {
                 let session = *session;
                 self.session = Some(session);
+                self.handoff = None;
+                self.part = None;
                 self.connecting = false;
                 self.connected = true;
                 self.notify("Ready. Describe what you want to do.");
@@ -1408,19 +1942,24 @@ impl App {
                 }
             }
             workspace::Update::Event(Event::Disconnected(reason)) => {
+                self.return_messages();
                 self.connected = false;
                 self.busy = false;
                 self.connecting = false;
+                self.relay_pause("The connection closed");
                 self.add_message("Notice",format!("Connection closed: {reason}. Your work is saved. Choose Reconnect to continue."));
             }
             workspace::Update::Event(Event::Log(_)) => {}
             workspace::Update::Done(value) => {
                 self.busy = false;
-                self.cancelling = false;
                 self.permissions.clear();
-                let reason = value["stopReason"].as_str().unwrap_or("end_turn");
-                if reason == "cancelled" {
+                // Not every agent says that it was stopped; the user knows.
+                let stopped =
+                    std::mem::take(&mut self.cancelling) || value["stopReason"] == "cancelled";
+                if stopped {
                     self.notify("Task stopped. You can continue with another message.");
+                } else if self.turn_tools == 0 && self.agent_session() {
+                    self.notify("Response ready.");
                 } else if self.turn_tools == 0 {
                     self.add_message("Notice", "No tools ran for this message. Earlier results do not verify a fresh check.");
                     self.notify("Response ready. No tools ran in this turn.");
@@ -1433,24 +1972,94 @@ impl App {
                 if self.job.is_none() {
                     // Read once in the worker. Starting a refresh and also reading
                     // here races the same exclusive project lock and blocks input.
-                    self.refresh_task_with_notice(self.turn_tools > 0 && reason != "cancelled")?;
+                    self.refresh_task_with_notice(self.turn_tools > 0 && !stopped)?;
                 } else {
-                    self.pending_task_notice = Some(self.turn_tools > 0 && reason != "cancelled");
+                    self.pending_task_notice = Some(self.turn_tools > 0 && !stopped);
                 }
                 self.refresh_sessions()?;
-                if self.cutoff_pending && reason != "cancelled" {
+                let limit = if stopped {
+                    None
+                } else {
+                    self.limit_in_answer()
+                };
+                if !stopped {
+                    match limit {
+                        Some(limit) => self.stopped_by_limit(limit),
+                        None => {
+                            if let Some(name) = self.active_name() {
+                                self.limits.remove(&name);
+                            }
+                        }
+                    }
+                }
+                if stopped {
+                    self.relay_pause("You stopped it");
+                } else if self.limit.is_none() {
+                    self.relay_done()?;
+                }
+                // After a stop, a limit or a cut-off the user decides what is next.
+                if stopped || self.limit.is_some() || self.cutoff_pending {
+                    self.restore_pending();
+                }
+                if self.cutoff_pending && !stopped {
                     self.cutoff_pending = false;
                     self.add_message("Notice", "The model used its whole output allowance on thinking and gave no answer or tool call. Those tokens stay charged. Choose a recovery; nothing is resent automatically.");
                     self.cutoff_recovery()?;
                 }
+                if !self.relay_working()
+                    && let Some(next) = self.pending_prompt.take()
+                {
+                    self.send_text(next)?;
+                }
             }
             workspace::Update::Error(error) => {
+                let last = self.messages.iter().rfind(|m| m.role == "You");
+                let pictured = self.busy
+                    && last.is_some_and(|m| {
+                        let written = match &self.relay.run {
+                            Some(run) if self.relay_working() => run.written(),
+                            _ => &m.text,
+                        };
+                        !crate::pictures::named(written, &self.preferences.project).is_empty()
+                    });
+                let limit = crate::limits::in_error(&error);
+                if limit.is_none() {
+                    self.return_messages();
+                    self.relay_pause("Its last step failed; the reason is above");
+                } else if self.relay_working() {
+                    self.pending_prompt = None;
+                }
                 self.busy = false;
                 self.connecting = false;
                 self.permissions.clear();
-                self.restore_pending();
                 self.add_message("Notice", &error);
-                self.error(error);
+                if pictured && limit.is_none() {
+                    self.add_message("Notice", "Your message has a picture. Not every model can see: if that is the reason, take the picture out or choose another source.");
+                }
+                match limit {
+                    Some(limit) => self.stopped_by_limit(limit),
+                    None => self.error(error),
+                }
+            }
+            workspace::Update::Changes(turn) => self.show_turn(serde_json::json!(turn)),
+            workspace::Update::Controls(controls) => self.controls = controls,
+            workspace::Update::SignIn(needed) => {
+                self.return_messages();
+                self.relay_pause("It needs you to sign in");
+                self.busy = false;
+                self.connecting = false;
+                self.connected = false;
+                self.permissions.clear();
+                self.show_sign_in(needed);
+            }
+            workspace::Update::Project(asked) => {
+                self.return_messages();
+                self.relay_pause("It needs you to allow this project's settings");
+                self.busy = false;
+                self.connecting = false;
+                self.connected = false;
+                self.permissions.clear();
+                self.ask_trust(asked, None);
             }
             workspace::Update::Progress(progress) => self.progress_status(progress.stage),
             workspace::Update::Inference(status) => {
@@ -1469,9 +2078,10 @@ impl App {
                 }
             }
             workspace::Update::Closed => {
+                self.return_messages();
+                self.relay_pause("The connection closed");
                 self.connected = false;
                 self.connecting = false;
-                self.restore_pending();
                 self.busy = false;
                 self.permissions.clear();
                 self.workspace = None;
@@ -1483,6 +2093,23 @@ impl App {
     pub fn permission(&mut self, choice: usize) -> Result<()> {
         if let Some((id, params)) = self.permissions.pop_front() {
             let allow = choice > 0;
+            // The agent's own "always" is remembered by the agent, not by Alt.
+            if choice == 2
+                && let Some((option, _)) = always_option(&params)
+            {
+                self.workspace
+                    .as_ref()
+                    .context("Workspace disconnected")?
+                    .send(workspace::Command::PermissionOption {
+                        id,
+                        option,
+                        allow: true,
+                    })?;
+                self.notify("Allowed. The agent remembers this choice.");
+                self.permission_selected = 0;
+                self.permission_scroll = 0;
+                return Ok(());
+            }
             if choice == 2 {
                 // A blanket choice covers only the scope the user is looking at.
                 match crate::toolbox::ApprovalScope::of(&params) {
@@ -1516,6 +2143,9 @@ impl App {
             // Let its blocking worker observe cancellation and release the
             // project lock. Its eventual event is ignored by the scoped ID.
             // Requested saves/checks/downloads are never marked replaceable.
+        }
+        if self.job.as_ref().is_some_and(|job| job.transfer) && self.transfer.is_none() {
+            self.transfer = self.job.take();
         }
         ensure!(
             self.job.is_none(),
@@ -1558,7 +2188,24 @@ impl App {
             started: Instant::now(),
             recovery: None,
             replaceable: false,
+            opening: false,
+            transfer: false,
         });
+        Ok(())
+    }
+
+    /// A download or install: other work may start while it goes on.
+    pub fn launch_transfer<F, Fut>(&mut self, label: &str, operation: F) -> Result<()>
+    where
+        F: FnOnce(Cancel, mpsc::Sender<JobEvent>) -> Fut + Send + 'static,
+        Fut: std::future::Future<Output = Result<JobResult>> + Send + 'static,
+    {
+        ensure!(
+            self.transfer.is_none() && !self.job.as_ref().is_some_and(|j| j.transfer),
+            "Another download is still running. Wait for it, or press Esc to pause it"
+        );
+        self.launch_job(label, operation)?;
+        self.mark_job(|job| job.transfer = true);
         Ok(())
     }
 
@@ -1593,10 +2240,25 @@ impl App {
         })
     }
     pub fn job_event(&mut self, scoped: ScopedJobEvent) -> Result<()> {
-        if !self.job.as_ref().is_some_and(|job| job.id == scoped.id) {
-            return Ok(());
+        let aside = self.transfer.as_ref().is_some_and(|j| j.id == scoped.id);
+        if aside {
+            // Its event is handled as if it were the only operation.
+            std::mem::swap(&mut self.job, &mut self.transfer);
         }
-        if scoped.generation != self.generation {
+        let result = self.job_event_inner(scoped);
+        if self.job.is_none() || aside && self.transfer.is_some() {
+            std::mem::swap(&mut self.job, &mut self.transfer);
+        }
+        self.settle_pending();
+        result
+    }
+    fn job_event_inner(&mut self, scoped: ScopedJobEvent) -> Result<()> {
+        let Some(job) = self.job.as_ref().filter(|job| job.id == scoped.id) else {
+            return Ok(());
+        };
+        // What was read for an earlier project or conversation is stale; a
+        // download is not.
+        if scoped.generation != self.generation && !job.transfer {
             if matches!(scoped.event, JobEvent::Finished(_)) {
                 self.job = None;
                 self.pending_refresh = None;
@@ -1636,13 +2298,22 @@ impl App {
                     }
                     Ok(JobResult::Dialog(dialog)) => {
                         if self.dialog.is_none() {
+                            // Declining what a form led to returns to the form.
+                            if matches!(dialog, Dialog::Confirm { .. })
+                                && let Some(form) = submitted
+                            {
+                                self.set_form_aside(form);
+                            }
                             self.dialog = Some(dialog);
                         } else {
                             self.notify("Background operation completed. Your open form was preserved; reopen the result when ready.");
                         }
                     }
-                    Ok(JobResult::Sessions(query, archived, rows)) => {
-                        if self.session_search.text == query && self.archived == archived {
+                    Ok(JobResult::Sessions(query, shown, rows, usage)) => {
+                        self.usage = usage;
+                        if self.session_search.text == query
+                            && (self.archived, self.every_part) == shown
+                        {
                             self.sessions = rows;
                             self.session_selected = self
                                 .session_selected
@@ -1684,8 +2355,7 @@ impl App {
                         self.notify(format!("Job {}: {}", record.spec.name, record.status));
                         self.workbench_action("jobs-refresh")?;
                         if record.status == "running" {
-                            self.page = Page::Jobs;
-                            self.nav_index = 9;
+                            self.turn_to(Page::Jobs);
                             self.workbench.job_selected = self
                                 .workbench
                                 .jobs
@@ -1697,23 +2367,10 @@ impl App {
                     }
                     Ok(JobResult::Task(view)) => {
                         if view.announce_verification {
-                            let notice = match &view.verification {
-                                Some(v) if v.behavioral_acceptance => {
-                                    "Required independent behavioral assertions passed on current files. Review their stated coverage in Task."
-                                }
-                                Some(v) if v.complete => {
-                                    "Required commands passed on current files. Behavioral coverage remains unknown; review their contracts in Task."
-                                }
-                                Some(v) if v.requirements.is_empty() => {
-                                    "Verification is not configured. Choose required checks in Task; tool activity alone does not establish completion."
-                                }
-                                Some(_) => {
-                                    "Required checks are not complete on current files. Open Task to inspect failures or run verification."
-                                }
-                                None => {
-                                    "Verification could not be read. Open Task to inspect the saved evidence."
-                                }
-                            };
+                            let notice = view.verification.as_ref().map_or_else(
+                                || "Nothing was verified: the verification record could not be read. Open Task to inspect the saved evidence.".into(),
+                                |v| v.summary(),
+                            );
                             self.add_message("Verification", notice);
                         }
                         self.task_view = *view;
@@ -1765,7 +2422,7 @@ impl App {
                             report.isolation.detail
                         );
                         description.truncate(description.floor_char_boundary(1500));
-                        self.dialog = Some(Dialog::Menu {
+                        self.interrupt(Dialog::Menu {
                             title: "Fit Alt to this computer".into(),
                             description,
                             items: report
@@ -1819,7 +2476,7 @@ impl App {
                                 .iter()
                                 .position(|m| m.id == draft.profile.model)
                                 .unwrap_or(0);
-                            self.dialog = Some(Dialog::PickModel {
+                            self.interrupt(Dialog::PickModel {
                                 draft: Box::new(draft),
                                 models,
                                 selected,
@@ -1835,7 +2492,9 @@ impl App {
                             .iter()
                             .position(|a| a.id == artifact.id)
                             .unwrap_or(0);
-                        self.set_page(Page::Models);
+                        if !self.busy && self.page != Page::Chat {
+                            self.set_page(Page::Models);
+                        }
                         self.notify("Model verified and added to your library. Choose Use model to connect it.");
                     }
                     Ok(JobResult::Installed(Component::CudaInference, path)) => {
@@ -1921,6 +2580,7 @@ impl App {
             focus: 0,
             original: Some(name.clone()),
             dialect: p.effective_inference().dialect,
+            preset: None,
         }));
         Ok(())
     }
@@ -1965,27 +2625,7 @@ impl App {
                     selected: 0,
                 });
             }
-            MenuAction::ProviderPreset(index) => {
-                let preset = crate::presets::PRESETS
-                    .get(index)
-                    .context("That preset is no longer listed")?;
-                self.dialog = Some(Dialog::Connection(ConnectionForm {
-                    fields: [
-                        Editor::new(preset.name),
-                        Editor::new(preset.endpoint),
-                        Editor::new(preset.key_env.unwrap_or("")),
-                    ],
-                    provider: preset.provider,
-                    focus: 1,
-                    original: None,
-                    dialect: preset.dialect,
-                }));
-                if let Some(key) = preset.key_env.filter(|k| std::env::var_os(k).is_none()) {
-                    self.error(format!(
-                        "{key} is not set in Alt's environment. Quit, export it in your shell, then start Alt again; Alt never saves the key itself."
-                    ));
-                }
-            }
+            MenuAction::ProviderPreset(index) => self.preset_open(index)?,
             MenuAction::Preset(index) => {
                 let (name, endpoint, provider) = match index {
                     0 => ("Ollama", "http://127.0.0.1:11434", Provider::Ollama),
@@ -2003,10 +2643,11 @@ impl App {
                     focus: 1,
                     original: None,
                     dialect: crate::inference::Dialect::Auto,
+                    preset: None,
                 }));
             }
             MenuAction::Template(index) => {
-                self.composer.replace(TEMPLATES[index].2);
+                self.offer(TEMPLATES[index].2);
                 self.set_page(Page::Chat);
                 self.notify("Edit the message to describe your goal, then press Enter to send.");
             }
@@ -2066,19 +2707,36 @@ impl App {
             !self.busy && !self.connecting,
             "Stop the current task before opening a new conversation"
         );
-        self.generation = self.generation.wrapping_add(1);
         self.pending_task_notice = None;
-        if let Some(job) = &self.job {
+        self.restore_pending();
+        // Only what belongs to the conversation ends with it, not a backup.
+        if let Some(job) = &self.job
+            && (job.replaceable || job.opening)
+        {
             job.cancel.store(true, Ordering::Relaxed);
+            self.generation = self.generation.wrapping_add(1);
         }
         self.workspace = None;
         self.session = None;
         self.connected = false;
         self.messages.clear();
+        self.expanded.clear();
+        self.turns.clear();
+        self.turn_note = None;
+        self.limit = None;
+        self.plan.clear();
+        self.controls.clear();
+        self.commands.clear();
+        self.cost = None;
+        self.handoff = None;
+        self.part = None;
         self.tools.clear();
-        self.composer.clear();
         self.trust_session = false;
         self.trust_host = false;
+        // Moving between a relay's own steps keeps it.
+        if !self.relay.switching {
+            self.relay.run = None;
+        }
         self.set_page(Page::Chat);
         self.notify(
             "New conversation. Describe what you want to do, or choose a starting task from Home.",
@@ -2106,7 +2764,7 @@ impl App {
                 let path = path
                     .canonicalize()
                     .context("That folder cannot be opened")?;
-                let mut entries = std::fs::read_dir(&path)?
+                let entries = std::fs::read_dir(&path)?
                     .take(50_001)
                     .take_while(|_| !cancel.load(Ordering::Relaxed))
                     .filter_map(|entry| entry.ok().map(|e| e.path()))
@@ -2127,16 +2785,25 @@ impl App {
                     entries.len() <= 50_000,
                     "Folder contains too many choices; enter a narrower path directly"
                 );
-                entries.sort_by_key(|entry| {
-                    (!entry.is_dir(), entry.file_name().map(|n| n.to_os_string()))
+                // Read once here; drawing must not touch the disk.
+                let mut entries: Vec<_> = entries
+                    .into_iter()
+                    .map(|entry| {
+                        let size = (!entry.is_dir())
+                            .then(|| entry.metadata().map(|m| m.len()).unwrap_or_default());
+                        (entry, size)
+                    })
+                    .collect();
+                entries.sort_by_key(|(entry, size)| {
+                    (size.is_some(), entry.file_name().map(|n| n.to_os_string()))
                 });
                 if let Some(parent) = path.parent() {
-                    entries.insert(0, parent.to_path_buf());
+                    entries.insert(0, (parent.to_path_buf(), None));
                 }
                 Ok(JobResult::Dialog(Dialog::Browser {
                     kind,
                     path,
-                    entries,
+                    entries: entries.into(),
                     selected: 0,
                 }))
             })
@@ -2155,7 +2822,9 @@ impl App {
         self.generation = self.generation.wrapping_add(1);
         self.pending_task_notice = None;
         self.workbench = Default::default();
-        if let Some(job) = &self.job {
+        if let Some(job) = &self.job
+            && !job.transfer
+        {
             job.cancel.store(true, Ordering::Relaxed);
         }
         self.preferences.save(&self.root)?;
@@ -2261,6 +2930,7 @@ impl App {
                     api_key_env: None,
                     local_model: Some(model.id),
                     inference: None,
+                    agent_options: Default::default(),
                     runtime_key: None,
                 };
                 self.config.upsert(name.clone(), profile)?;
@@ -2367,6 +3037,20 @@ impl App {
 
     pub fn confirm(&mut self, action: ConfirmAction) -> Result<()> {
         self.dialog = None;
+        // The form that led here is needed again only if this fails.
+        let form = self.recovery_dialog.take();
+        let before = self.job.as_ref().map(|job| job.id);
+        let result = self.confirm_inner(action);
+        if result.is_err() {
+            self.recovery_dialog = form;
+        } else if let Some(job) = &mut self.job
+            && Some(job.id) != before
+        {
+            job.recovery = form.map(|form| *form);
+        }
+        result
+    }
+    fn confirm_inner(&mut self, action: ConfirmAction) -> Result<()> {
         match action {
             ConfirmAction::Manager { action, state } => self.manager_action(&action, state)?,
             ConfirmAction::ApplyFile(id) => {
@@ -2414,7 +3098,7 @@ impl App {
             }
             ConfirmAction::Download(file) => {
                 let root = self.root.clone();
-                self.launch_job("Downloading model", move |cancel, tx| async move {
+                self.launch_transfer("Downloading model", move |cancel, tx| async move {
                     let model = models::download(&root, file, cancel, move |p| {
                         let _ = tx.try_send(JobEvent::Progress(p));
                     })
@@ -2424,7 +3108,7 @@ impl App {
             }
             ConfirmAction::Install(component) => {
                 let root = self.root.clone();
-                self.launch_job("Installing runtime", move |cancel, tx| async move {
+                self.launch_transfer("Installing runtime", move |cancel, tx| async move {
                     let path = runtime::install(&root, component, cancel, move |p| {
                         let _ = tx.try_send(JobEvent::Progress(p));
                     })
@@ -2433,9 +3117,15 @@ impl App {
                 })?;
             }
             ConfirmAction::Archive(id, archived) => {
-                let root = self.root.clone();
+                let (root, every) = (self.root.clone(), self.every_part);
                 self.launch_io("Updating saved conversation", move || {
-                    Store::open(&root)?.archive(&id, archived)?;
+                    let store = Store::open(&root)?;
+                    // What is listed as one job is put away as one.
+                    if every {
+                        store.archive(&id, archived)?;
+                    } else {
+                        store.archive_job(&id, archived)?;
+                    }
                     Ok(JobResult::Saved(
                         if archived {
                             "Conversation archived. Switch to Archived to restore it."
@@ -2460,6 +3150,11 @@ impl App {
                 }
                 self.config.save(&self.root)?;
                 self.connection_selected = 0;
+                self.council.picked.retain(|n| *n != name);
+                self.contest.picked.retain(|n| *n != name);
+                self.refresh_sources();
+                let last = self.shown_sources().len().saturating_sub(1);
+                self.select_source(self.source_selected.min(last));
                 self.notify("Connection removed. Saved conversations were kept.");
             }
             ConfirmAction::Quit => self.quit = true,
@@ -2743,6 +3438,18 @@ fn recover_settings<T: Default>(
     }
 }
 
+/// The agent's own "allow from now on" choice: option id and label.
+pub fn always_option(params: &Value) -> Option<(String, String)> {
+    params["options"].as_array()?.iter().find_map(|o| {
+        (o["kind"] == "allow_always").then(|| {
+            Some((
+                o["optionId"].as_str()?.to_owned(),
+                display_text(o["name"].as_str()?),
+            ))
+        })?
+    })
+}
+
 pub fn tool_content(content: &Value) -> String {
     let mut text = String::new();
     if let Some(items) = content.as_array() {
@@ -2753,12 +3460,17 @@ pub fn tool_content(content: &Value) -> String {
             }
             if item["type"] == "diff" {
                 text.push_str(&format!("File: {}\n", item["path"].as_str().unwrap_or("")));
-                for line in item["oldText"].as_str().unwrap_or("").lines() {
-                    text.push_str(&format!("- {line}\n"));
-                }
-                for line in item["newText"].as_str().unwrap_or("").lines() {
-                    text.push_str(&format!("+ {line}\n"));
-                }
+                // Agents send whole files; show what changed, with context.
+                let old = item["oldText"].as_str().unwrap_or("");
+                let new = item["newText"].as_str().unwrap_or("");
+                text.push_str(
+                    &similar::TextDiff::configure()
+                        .timeout(Duration::from_millis(200))
+                        .diff_lines(old, new)
+                        .unified_diff()
+                        .context_radius(3)
+                        .to_string(),
+                );
             }
             if text.len() > 64_000 {
                 break;
@@ -2834,9 +3546,12 @@ pub async fn run(
     // terminal in one write, wrapped in a synchronized update. Terminals never
     // show half a frame, even when motion repaints the whole screen.
     let _ = ratatui::try_init()?;
-    let mut terminal = ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(
-        std::io::BufWriter::with_capacity(1 << 20, std::io::stdout()),
-    ))?;
+    let screen = || {
+        ratatui::Terminal::new(ratatui::backend::CrosstermBackend::new(
+            std::io::BufWriter::with_capacity(1 << 20, std::io::stdout()),
+        ))
+    };
+    let mut terminal = screen()?;
     let _restore = Restore;
     execute!(std::io::stdout(), EnableBracketedPaste)?;
     if app.preferences.mouse {
@@ -2850,11 +3565,16 @@ pub async fn run(
     let mut last_draw = tokio::time::Instant::now();
     let mut hardware = tokio::spawn(runtime::hardware());
     let mut hardware_pending = true;
+    let mut schedules = tokio::time::interval(Duration::from_secs(5));
+    schedules.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let shutdown = crate::process::shutdown_signal();
     tokio::pin!(shutdown);
     if let Some(id) = resume {
         app.resume_workspace(id)?;
     }
+    // Whatever ends the loop, a failed terminal included, the work below it still
+    // stops programs and records the last turn's changes.
+    let ended: Result<()> = async {
     while !app.quit {
         tokio::select! {
             _=&mut shutdown=>{app.quit=true;},
@@ -2868,12 +3588,16 @@ pub async fn run(
             },
             result=&mut hardware,if hardware_pending=>{hardware_pending=false;if let Ok(info)=result{app.hardware=info;}},
             update=async{app.workspace.as_mut().expect("guarded workspace").updates.recv().await},if app.workspace.is_some()=>{
-                let result=if let Some(update)=update{app.workspace_update(update)}else{app.workspace=None;app.connected=false;app.connecting=false;app.busy=false;Ok(())};
+                let result=app.workspace_update(update.unwrap_or(workspace::Update::Closed));
                 if let Err(error)=result{app.error(error);}
             },
             update=async{app.workbench.terminal.as_mut().expect("guarded terminal").rx.recv().await},if app.workbench.terminal.is_some()=>{
                 match update {Some(Ok(value))=>{app.workbench.screen=value["screen"].as_str().unwrap_or("").into();if let Ok(record)=serde_json::from_value::<crate::jobs::Record>(value["record"].clone())&&let Some(r)=app.workbench.jobs.iter_mut().find(|r|r.id==record.id){*r=record;}},Some(Err(error))=>{app.workbench.attached=false;app.workbench.terminal=None;app.notify(error);let _=app.workbench_action("jobs-refresh");},None=>{app.workbench.terminal=None;app.workbench.attached=false;}}
             },
+            _=schedules.tick()=>{app.schedules_tick();app.contest_look();if let Err(error)=app.save_draft(){app.notify(format!("Your unsent message could not be saved: {error:#}"));}},
+            Some(checked)=app.schedules.rx.recv()=>app.schedules_checked(checked),
+            (index,update)=app.council.next()=>app.council.update(index,update),
+            heard=app.contest.next()=>app.contest_heard(heard),
             event=app.job_rx.recv()=>{if let Some(event)=event && let Err(error)=app.job_event(event){app.error(error);}},
             event=events.next()=>{
                 let Some(event)=event else{break;};
@@ -2886,6 +3610,49 @@ pub async fn run(
                 if let Err(error)=result{app.error(error);}
             }
         }
+        if app.dialog.is_none() {
+            // The form behind a message lives only as long as that message.
+            app.recovery_dialog = None;
+        }
+        if let Err(error) = app.relay_tick() {
+            app.error(error);
+        }
+        if let Some(text) = app.clipboard.take() {
+            use std::io::Write;
+            // OSC 52: the terminal owns the clipboard, so this works over SSH too.
+            let mut out = std::io::stdout();
+            write!(out, "\x1b]52;c;{}\x07", crate::pictures::base64(text.as_bytes()))?;
+            out.flush()?;
+        }
+        if let Some(visit) = app.pending_terminal.take() {
+            // Stop reading keys first: they belong to the sign-in program now.
+            drop(events);
+            let outcome =
+                visit_terminal(&visit, &app.preferences.project, app.preferences.mouse).await;
+            events = EventStream::new();
+            // Ctrl+C there ended the sign-in, not Alt.
+            shutdown.set(crate::process::shutdown_signal());
+            // A new screen redraws everything. `Terminal::clear` would ask the
+            // terminal where its cursor is, and fail if it does not answer.
+            execute!(
+                std::io::stdout(),
+                crossterm::terminal::Clear(crossterm::terminal::ClearType::All)
+            )?;
+            terminal = screen()?;
+            match outcome {
+                Ok(true) => {
+                    app.notify(format!("Back from {}. Connecting again.", visit.label));
+                    if let Err(error) = app.start_workspace(app.session.clone()) {
+                        app.error(error);
+                    }
+                }
+                Ok(false) => app.notify(format!(
+                    "{} sign-in did not finish. Choose the source to try again.",
+                    visit.label
+                )),
+                Err(error) => app.error(error),
+            }
+        }
         // Something changed: show it within one fast frame.
         let soon = last_draw + super::motion::ACTIVE_FRAME;
         if frame_timer.deadline() > soon {
@@ -2894,7 +3661,11 @@ pub async fn run(
                 .reset(soon.max(tokio::time::Instant::now()));
         }
     }
-    if let Some(job) = app.job.take() {
+    Ok(())
+    }
+    .await;
+    let saved = app.save_draft();
+    for job in [app.job.take(), app.transfer.take()].into_iter().flatten() {
         job.cancel.store(true, Ordering::Relaxed);
         let mut handle = job.task;
         // Drain messages so a completed worker cannot block shutdown on a full queue.
@@ -2902,13 +3673,56 @@ pub async fn run(
             tokio::select! { _ = &mut handle => break, _ = app.job_rx.recv() => {} }
         }
     }
-    if let Some(mut workspace) = app.workspace.take() {
-        workspace.stop().await;
-    }
+    let workspace = app.workspace.take();
+    tokio::join!(app.contest.stop(), async {
+        if let Some(mut workspace) = workspace {
+            workspace.stop().await;
+        }
+    });
+    workspace::settle_retired().await;
     app.workbench.terminal = None;
     crate::jobs::stop_owned(&app.root).await?;
     hardware.abort();
-    Ok(())
+    ended.and(saved)
+}
+
+/// Leave Alt's screen, run the vendor's own sign-in with the real terminal, and
+/// come back. Alt neither reads nor records what is typed or shown there.
+async fn visit_terminal(visit: &TerminalVisit, cwd: &Path, mouse: bool) -> Result<bool> {
+    use crossterm::terminal::{
+        EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+    };
+    let mut out = std::io::stdout();
+    execute!(
+        out,
+        DisableMouseCapture,
+        DisableBracketedPaste,
+        LeaveAlternateScreen,
+        crossterm::cursor::Show
+    )?;
+    disable_raw_mode()?;
+    println!(
+        "\n{} sign-in. This is its own program; Alt returns when it exits.\n",
+        visit.label
+    );
+    let mut command = tokio::process::Command::new(&visit.program);
+    command
+        .args(&visit.args)
+        .envs(&visit.env)
+        .current_dir(cwd)
+        .env_remove("CLAUDECODE");
+    for name in &visit.remove_env {
+        command.env_remove(name);
+    }
+    let status = command.status().await;
+    enable_raw_mode()?;
+    execute!(out, EnterAlternateScreen, EnableBracketedPaste)?;
+    if mouse {
+        execute!(out, EnableMouseCapture)?;
+    }
+    Ok(status
+        .with_context(|| format!("Could not start {}", visit.program.display()))?
+        .success())
 }
 
 #[cfg(test)]
@@ -3106,6 +3920,7 @@ mod recovery_tests {
                 api_key_env: None,
                 local_model: None,
                 inference: None,
+                agent_options: Default::default(),
                 runtime_key: None,
             },
         };
@@ -3425,6 +4240,18 @@ mod recovery_tests {
             }
             _ => panic!("cutoff recovery menu expected"),
         }
+        // "Resend" means the message without an answer, above one that waited.
+        let (conversation, _rx) = Workspace::unanswered();
+        app.workspace = Some(conversation);
+        app.add_message("You", "Fix the parser");
+        app.connected = true;
+        app.composer.replace("Then run the tests");
+        app.manager_action(
+            "inference-cutoff-apply",
+            serde_json::json!({"thinking":"off"}),
+        )
+        .unwrap();
+        assert_eq!(app.composer.text, "Fix the parser\n\nThen run the tests");
         // The same count on the same connection does not reopen it.
         app.dialog = None;
         app.workspace_update(workspace::Update::Inference(status))
@@ -3433,7 +4260,7 @@ mod recovery_tests {
     }
 
     #[test]
-    fn hosted_presets_fill_the_form_and_the_picker_filters_long_catalogs() {
+    fn hosted_presets_ask_for_a_key_and_the_picker_filters_long_catalogs() {
         use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
         let data = tempfile::tempdir().unwrap();
         let mut app = App::load(data.path().into(), "goose".into(), None).unwrap();
@@ -3442,14 +4269,19 @@ mod recovery_tests {
             .position(|p| p.id == "nvidia")
             .unwrap();
         app.menu_action(MenuAction::ProviderPreset(nvidia)).unwrap();
-        let form = match app.recovery_dialog.as_deref().or(app.dialog.as_ref()) {
-            Some(Dialog::Connection(form)) => form.clone(),
-            other => panic!("connection form expected, got {other:?}"),
+        // Without a key the next step is pasting one; nothing is saved yet.
+        assert!(
+            matches!(&app.dialog, Some(Dialog::Input { title, .. }) if title == "NVIDIA NIM: paste your API key"),
+            "{:?}",
+            app.dialog
+        );
+        assert!(app.config.profiles.is_empty());
+        let preset = &crate::presets::PRESETS[nvidia];
+        let draft = ConnectionDraft {
+            name: preset.name.into(),
+            profile: preset.profile(&app.preferences),
+            original: None,
         };
-        assert_eq!(form.fields[1].text, "https://integrate.api.nvidia.com/v1");
-        assert_eq!(form.fields[2].text, "NVIDIA_API_KEY");
-        assert_eq!(form.dialect, crate::inference::Dialect::ChatTemplate);
-        let draft = app.draft(&form).unwrap();
         let models = ["z-ai/glm-5.3", "moonshotai/kimi-k3", "z-ai/glm-4.6"]
             .into_iter()
             .map(|id| models::ServerModel {
@@ -3504,6 +4336,7 @@ mod recovery_tests {
             api_key_env: None,
             local_model: None,
             inference: Some(settings.clone()),
+            agent_options: Default::default(),
             runtime_key: None,
         };
         Config::create(data.path(), profile).unwrap();

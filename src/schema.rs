@@ -7,6 +7,7 @@ use std::path::Path;
 pub fn compatible(path: &Path, target: i64) -> Result<()> {
     if path.exists() {
         let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::from_secs(5))?;
         let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
             version <= target,
@@ -44,7 +45,12 @@ pub fn migrate(db: &mut Connection, path: &Path, target: i64, sql: &str) -> Resu
         ));
         db.execute("VACUUM INTO ?1", [backup.to_string_lossy().as_ref()])?;
     }
-    let transaction = db.transaction()?;
+    let transaction = db.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Another workspace may have finished this while we waited for the lock.
+    let now: i64 = transaction.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    if now == target {
+        return Ok(());
+    }
     transaction.execute_batch(sql)?;
     transaction.pragma_update(None, "user_version", target)?;
     transaction.commit()?;

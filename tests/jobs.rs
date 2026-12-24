@@ -86,7 +86,7 @@ async fn persistent_pty_accepts_input_resize_and_reconnect_then_stops() {
         }
     }
     assert!(full, "Unread PTY input should hit the bounded queue");
-    let result = tokio::time::timeout(Duration::from_secs(3), jobs::stop(root.path(), &r.id))
+    let result = tokio::time::timeout(Duration::from_secs(15), jobs::stop(root.path(), &r.id))
         .await
         .unwrap()
         .unwrap();
@@ -225,4 +225,41 @@ async fn exiting_owner_stops_only_owned_jobs_and_large_output_is_bounded() {
             .len(),
         8 * 1024 * 1024
     );
+}
+
+#[tokio::test]
+async fn a_stop_that_waits_for_a_slow_disk_is_not_reported_as_failed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let r = start(root.path(), "true", 0);
+    let _cleanup = Cleanup(root.path(), r.id.clone());
+    // This test stands in for the supervisor of a second job. It answers at once and
+    // has the record on the disk four seconds later.
+    let mut slow = jobs::record(root.path(), &r.id).unwrap();
+    slow.id = uuid::Uuid::new_v4().to_string();
+    slow.status = "running".into();
+    slow.supervisor = jobs::Identity::read(std::process::id());
+    let directory = root.path().join("jobs").join(&slow.id);
+    std::fs::create_dir(&directory).unwrap();
+    let save = |record: &jobs::Record| {
+        let next = directory.join("next");
+        std::fs::write(&next, serde_json::to_vec(record).unwrap()).unwrap();
+        std::fs::rename(next, directory.join("job.json")).unwrap();
+    };
+    save(&slow);
+    let listener = tokio::net::UnixListener::bind(directory.join("control.sock")).unwrap();
+    let supervisor = async {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut order = [0; 64];
+        let n = stream.read(&mut order).await.unwrap();
+        assert!(String::from_utf8_lossy(&order[..n]).contains("stop"));
+        stream.write_all(b"{\"stopping\":true}").await.unwrap();
+        drop(stream);
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        let mut done = slow.clone();
+        done.status = "stopped".into();
+        save(&done);
+    };
+    let (_, stopped) = tokio::join!(supervisor, jobs::stop(root.path(), &slow.id));
+    assert_eq!(stopped.unwrap().status, "stopped");
 }

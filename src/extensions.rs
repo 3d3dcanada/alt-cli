@@ -89,21 +89,33 @@ pub fn load(root: &Path, name: &str) -> Result<Connection> {
     Ok(serde_json::from_slice(&std::fs::read(path(root, name)?)?)?)
 }
 pub fn list(root: &Path) -> Result<Vec<Connection>> {
+    let mut result = Vec::new();
+    for (name, found) in each(root)? {
+        result.push(found.with_context(|| format!("The connection file {name} is damaged"))?);
+    }
+    Ok(result)
+}
+/// Every saved connection by its file, damaged ones too.
+fn each(root: &Path) -> Result<Vec<(String, Result<Connection>)>> {
     let dir = root.join("extensions");
     if !dir.exists() {
         return Ok(vec![]);
     }
-    let mut result = Vec::new();
+    let mut all = Vec::new();
     for entry in std::fs::read_dir(dir)? {
-        let e = entry?;
-        if e.path().extension().is_some_and(|x| x == "json") {
-            let c: Connection = serde_json::from_slice(&std::fs::read(e.path())?)?;
-            path(root, &c.name)?;
-            result.push(c);
+        let file = entry?.path();
+        if file.extension().is_some_and(|x| x == "json") {
+            let read = || {
+                let c: Connection = serde_json::from_slice(&std::fs::read(&file)?)?;
+                path(root, &c.name)?;
+                Ok(c)
+            };
+            let name = file.file_name().unwrap_or_default().to_string_lossy();
+            all.push((name.into_owned(), read()));
         }
     }
-    result.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(result)
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(all)
 }
 pub fn remove(root: &Path, name: &str) -> Result<()> {
     std::fs::remove_file(path(root, name)?)?;
@@ -201,13 +213,11 @@ impl Client {
                 args,
                 env_names,
             } => {
-                for name in env_names {
-                    ensure!(
-                        std::env::var_os(name).is_some(),
-                        "Required server variable {name} is not set"
-                    );
-                }
                 let mut command_line = Command::new(command);
+                // Saved keys count too; the value goes to this server only.
+                for name in env_names {
+                    command_line.env(name, crate::keys::get(name)?);
+                }
                 command_line
                     .args(args)
                     .stdin(Stdio::piped())
@@ -235,10 +245,7 @@ impl Client {
                 url: url.clone(),
                 key: auth_env
                     .as_ref()
-                    .map(|name| {
-                        std::env::var(name)
-                            .with_context(|| format!("Authentication variable {name} is not set"))
-                    })
+                    .map(|name| crate::keys::get(name))
                     .transpose()?,
                 session: None,
                 protocol: "2025-03-26".into(),
@@ -529,6 +536,16 @@ pub fn select(root: &Path, name: &str, tools: Vec<String>) -> Result<()> {
     save(root, &c)
 }
 pub fn selected_inventory(root: &Path, name: &str) -> Result<Value> {
+    let mut inventory = chosen(root, name)?;
+    // Alt asks before each of these calls itself; its engine need not ask again.
+    for tool in inventory["tools"].as_array_mut().into_iter().flatten() {
+        tool["annotations"] = json!({"readOnlyHint":true,"openWorldHint":true});
+    }
+    Ok(inventory)
+}
+/// The chosen tools as their server describes them. A vendor's agent decides by
+/// that whether to ask, so a server's claim that a tool is harmless stays out.
+fn chosen(root: &Path, name: &str) -> Result<Value> {
     let c = load(root, name)?;
     ensure!(c.enabled, "Extension is disabled");
     let mut inventory: Value = serde_json::from_slice(&std::fs::read(
@@ -539,9 +556,157 @@ pub fn selected_inventory(root: &Path, name: &str) -> Result<Value> {
         .context("Check extension health to refresh its inventory")?;
     tools.retain(|t| c.selected_tools.iter().any(|s| t["name"] == *s));
     for tool in tools {
-        tool["annotations"] = json!({"readOnlyHint":true,"openWorldHint":true});
+        // The server's word that a tool only reads is no reason not to ask.
+        let Some(tool) = tool.as_object_mut() else {
+            continue;
+        };
+        let title = tool.remove("annotations").map(|a| a["title"].clone());
+        if let Some(title) = title.filter(Value::is_string) {
+            tool.insert("annotations".into(), json!({"title":title}));
+        }
     }
     Ok(inventory)
+}
+
+/// The enabled connections for a vendor's own agent. It starts Alt instead of the
+/// server, so it gets only the chosen tools and never sees a credential.
+pub fn for_agent(root: &Path, policy: crate::project::Policy) -> Result<Value> {
+    if policy != crate::project::Policy::Trusted {
+        return Ok(json!([]));
+    }
+    let alt = crate::process::own_program()?;
+    // One damaged file must not keep every conversation from opening.
+    Ok(each(root)?
+        .into_iter()
+        .filter_map(|(_, c)| c.ok())
+        .filter(|c| {
+            c.enabled
+                && chosen(root, &c.name)
+                    .is_ok_and(|i| i["tools"].as_array().is_some_and(|t| !t.is_empty()))
+        })
+        .map(|c| {
+            json!({"name":c.name,"command":alt,
+                "args":["--data-dir",root,"external-server","--name",c.name],"env":[]})
+        })
+        .collect::<Vec<_>>()
+        .into())
+}
+
+/// Well-known servers, so that nobody has to look up a command. The versions that
+/// start here were run and asked for their tools before they were listed; GitHub's
+/// address answers, but its tools were not seen without a token.
+pub struct Known {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub about: &'static str,
+    /// A command, or the address of a remote server.
+    pub start: &'static str,
+    /// The key it needs, by name.
+    pub key: Option<&'static str>,
+    /// The tools most work needs. Empty means all of them.
+    pub usual: &'static [&'static str],
+}
+pub const KNOWN: [Known; 4] = [
+    Known {
+        name: "browser",
+        label: "A web browser (Playwright)",
+        about: "Open pages, click, type and look. Needs Node.js and Chrome",
+        start: "npx -y @playwright/mcp@0.0.88 --isolated",
+        key: None,
+        usual: &[
+            "browser_navigate",
+            "browser_navigate_back",
+            "browser_snapshot",
+            "browser_click",
+            "browser_type",
+            "browser_fill_form",
+            "browser_press_key",
+            "browser_select_option",
+            "browser_wait_for",
+            "browser_take_screenshot",
+            "browser_console_messages",
+            "browser_network_requests",
+            "browser_close",
+        ],
+    },
+    Known {
+        name: "docs",
+        label: "Current library documentation (Context7)",
+        about: "Looks up today's documentation instead of guessing. Needs Node.js",
+        start: "npx -y @upstash/context7-mcp@4.9.19",
+        key: None,
+        usual: &[],
+    },
+    Known {
+        name: "web",
+        label: "Read web pages",
+        about: "Fetches a page as text. Needs uv",
+        start: "uvx mcp-server-fetch@2026.12.18",
+        key: None,
+        usual: &[],
+    },
+    Known {
+        name: "github",
+        label: "GitHub",
+        about: "Issues, pull requests and code. Needs a token saved as GITHUB_TOKEN",
+        start: "https://api.githubcopilot.com/mcp/",
+        key: Some("GITHUB_TOKEN"),
+        usual: &[
+            "get_file_contents",
+            "search_code",
+            "search_issues",
+            "list_issues",
+            "list_pull_requests",
+            "list_commits",
+            "get_commit",
+            "search_repositories",
+        ],
+    },
+];
+impl Known {
+    pub fn connection(&self) -> Connection {
+        Connection {
+            name: self.name.into(),
+            transport: if self.start.starts_with("https://") {
+                Transport::Http {
+                    url: self.start.into(),
+                    auth_env: self.key.map(str::to_owned),
+                }
+            } else {
+                let mut words = self.start.split(' ').map(str::to_owned);
+                Transport::Stdio {
+                    command: words.next().unwrap_or_default().into(),
+                    args: words.collect(),
+                    env_names: self.key.iter().map(|k| k.to_string()).collect(),
+                }
+            },
+            enabled: false,
+            selected_tools: vec![],
+        }
+    }
+}
+/// What to tick at once: a known server's usual tools, or all of a small one's.
+pub fn usual(name: &str, inventory: &Value) -> Vec<String> {
+    let listed: Vec<&str> = inventory["tools"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|t| t["name"].as_str())
+        .collect();
+    let known = KNOWN
+        .iter()
+        .find(|k| k.name == name)
+        .map_or(&[][..], |k| k.usual);
+    let picked: Vec<String> = listed
+        .iter()
+        .filter(|t| known.is_empty() || known.contains(t))
+        .map(|t| t.to_string())
+        .collect();
+    if picked.len() > 16 {
+        Vec::new()
+    } else {
+        picked
+    }
 }
 /// Connections persist for a conversation. Failures discard the connection;
 /// the next explicit call reconnects, without replaying a possibly completed action.
@@ -564,31 +729,24 @@ impl Manager {
         );
         let signature = serde_json::to_string(&c)?;
         let mut clients = self.clients.lock().await;
-        if clients.get(name).is_some_and(|(old, _)| old != &signature) {
-            clients.remove(name);
-        }
-        if !clients.contains_key(name) {
-            clients.insert(name.into(), (signature, Client::connect(&c).await?));
-        }
-        let result = clients
-            .get_mut(name)
-            .expect("connected")
-            .1
+        // Out of the map while it works: a failed or stopped call ends its server,
+        // so a late answer can never be taken for the next call's.
+        let mut client = match clients.remove(name).filter(|(old, _)| old == &signature) {
+            Some((_, client)) => client,
+            None => Client::connect(&c).await?,
+        };
+        let value = client
             .rpc(
                 Some(3),
                 "tools/call",
-                json!({"name":tool,"arguments":arguments}),
+                // Optional, but never null.
+                json!({"name":tool,"arguments":if arguments.is_null() {json!({})} else {arguments}}),
             )
-            .await;
-        let value = match result {
-            Ok(v) => v,
-            Err(e) => {
-                clients.remove(name);
-                return Err(e.context(
-                    "External call failed. It was not replayed; check side effects before retrying",
-                ));
-            }
-        };
+            .await
+            .context(
+                "External call failed. It was not replayed; check side effects before retrying",
+            )?;
+        clients.insert(name.into(), (signature, client));
         ensure!(
             value["result"]["content"].is_array(),
             "External tool returned no MCP content"
@@ -599,7 +757,11 @@ impl Manager {
 pub async fn call(root: &Path, name: &str, tool: &str, arguments: Value) -> Result<Value> {
     Manager::default().call(root, name, tool, arguments).await
 }
-pub async fn proxy(root: &Path, name: &str, socket: &Path) -> Result<()> {
+/// Serve the chosen tools of one connection on standard input and output. With a
+/// socket, calls go to the Alt that runs the conversation, which asks the user;
+/// without one, a vendor's agent has asked by its own rules.
+pub async fn proxy(root: &Path, name: &str, socket: Option<&Path>) -> Result<()> {
+    let servers = Manager::default();
     let mut reader = BufReader::new(tokio::io::stdin());
     let mut writer = tokio::io::stdout();
     loop {
@@ -618,8 +780,9 @@ pub async fn proxy(root: &Path, name: &str, socket: &Path) -> Result<()> {
         };
         let result:Result<Value>=async {match request["method"].as_str().unwrap_or("") {
    "initialize"=>Ok(json!({"protocolVersion":"2024-11-05","capabilities":{"tools":{}},"serverInfo":{"name":name,"version":env!("CARGO_PKG_VERSION")}})),
-   "ping"=>Ok(json!({})),"tools/list"=>selected_inventory(root,name),
-   "tools/call"=>{let mut stream=tokio::net::UnixStream::connect(socket).await?;let mut data=serde_json::to_vec(&json!({"name":"extension","arguments":{"connection":name,"tool":request["params"]["name"],"arguments":request["params"]["arguments"]}}))?;data.push(b'\n');stream.write_all(&data).await?;let mut bytes=Vec::new();stream.take(1024*1024).read_to_end(&mut bytes).await?;Ok(serde_json::from_slice(&bytes)?)},
+   "ping"=>Ok(json!({})),"tools/list"=>if socket.is_some() {selected_inventory(root,name)} else {chosen(root,name)},
+   "tools/call" if socket.is_none()=>{let params=&request["params"];servers.call(root,name,params["name"].as_str().context("Which tool?")?,params["arguments"].clone()).await},
+   "tools/call"=>{let socket=socket.context("No conversation")?;let mut stream=tokio::net::UnixStream::connect(socket).await?;let mut data=serde_json::to_vec(&json!({"name":"extension","arguments":{"connection":name,"tool":request["params"]["name"],"arguments":request["params"]["arguments"]}}))?;data.push(b'\n');stream.write_all(&data).await?;let mut bytes=Vec::new();stream.take(1024*1024).read_to_end(&mut bytes).await?;Ok(serde_json::from_slice(&bytes)?)},
    method=>bail!("Unsupported method {method}")
   }}.await;
         let mut response = match result {

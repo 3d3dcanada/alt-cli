@@ -335,7 +335,7 @@ pub fn parse(format: Format, bytes: &[u8]) -> Result<Outcome> {
 pub fn read_report(scratch: &Path, spec: &ReportSpec) -> Result<(Outcome, Vec<u8>)> {
     let dir = cap_std::fs::Dir::open_ambient_dir(scratch, cap_std::ambient_authority())?;
     let mut bytes = Vec::new();
-    dir.open(&spec.path)?
+    crate::project::open_regular(&dir, &spec.path)?
         .take(REPORT_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)?;
     Ok((parse(spec.format, &bytes)?, bytes))

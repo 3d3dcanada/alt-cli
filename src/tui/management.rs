@@ -61,6 +61,100 @@ impl App {
             self.dialog = None;
             return Ok(());
         }
+        if action.starts_with("desk-") {
+            return self.manage_check(action, state);
+        }
+        if action == "engine-install" {
+            self.dialog = None;
+            self.install_dialog(crate::runtime::Component::Engine);
+            return Ok(());
+        }
+        if action == "project-pick" {
+            return self.action("project");
+        }
+        if action.starts_with("council-") {
+            return self.manage_council(action, state);
+        }
+        if action.starts_with("contest-") {
+            return self.manage_contest(action, state);
+        }
+        if matches!(
+            action,
+            "copy"
+                | "compose"
+                | "expand"
+                | "message-copy"
+                | "message-reuse"
+                | "chat-bottom"
+                | "suggest-pick"
+                | "unqueue"
+                | "picture-paste"
+                | "picture-add"
+        ) {
+            return self.manage_chat(action, state);
+        }
+        if action == "usage-open" {
+            let title = "Usage by source".to_owned();
+            if self.job.is_none() {
+                let root = self.root.clone();
+                return self.launch_io("Counting messages", move || {
+                    let usage = crate::store::Store::open(&root)?.usage()?;
+                    Ok(JobResult::Notice(title, crate::usage::table(&usage)))
+                });
+            }
+            // Something else is running; the last count is close enough.
+            self.dialog = Some(Dialog::Notice {
+                title,
+                body: crate::usage::table(&self.usage),
+                scroll: 0,
+            });
+            return Ok(());
+        }
+        if action.starts_with("sched-") {
+            return self.manage_schedule(action, state);
+        }
+        if action.starts_with("red-") {
+            if self.redteam.project_differs(&self.preferences.project) {
+                self.redteam_load();
+            }
+            return self.manage_redteam(action, state);
+        }
+        if action.starts_with("relay-") {
+            return self.manage_relay(action, state);
+        }
+        if action == "limit-open" {
+            self.limit_menu();
+            return Ok(());
+        }
+        if action.starts_with("turn-") {
+            return self.manage_turn(action, state);
+        }
+        if action == "home-resume" {
+            let id = state["id"].as_str().context("Missing conversation")?;
+            return self.resume_workspace(id.to_owned());
+        }
+        if action == "source-group" {
+            self.source_group(state["group"].as_u64().unwrap_or(1) as usize);
+            self.set_page(Page::Connections);
+            return Ok(());
+        }
+        if action.starts_with("source-") {
+            return self.manage_sources(action, state);
+        }
+        if action.starts_with("key-") {
+            return self.manage_keys(action, state);
+        }
+        if action == "control-set" {
+            return self.manage_control(state);
+        }
+        if action == "control-open" {
+            use crate::agents::ControlKind;
+            return self.control_menu(match state["kind"].as_str() {
+                Some("model") => ControlKind::Model,
+                Some("effort") => ControlKind::Effort,
+                _ => ControlKind::Mode,
+            });
+        }
         if action.starts_with("params-") {
             return self.manage_params(action, state);
         }
@@ -456,20 +550,8 @@ impl App {
             | "cache-run"
             | "model-remove-preview"
             | "model-remove" => self.manage_models(action, state),
-            "extensions"
-            | "extension-new"
-            | "extension-transport"
-            | "extension-command"
-            | "extension-url"
-            | "extension-auth"
-            | "extension-save-http"
-            | "extension-save-stdio"
-            | "extension-menu"
-            | "extension-probe"
-            | "extension-tools"
-            | "extension-toggle"
-            | "extension-disable"
-            | "extension-remove" => self.manage_extensions(action, state),
+            "extensions" => self.manage_extensions(action, state),
+            action if action.starts_with("extension-") => self.manage_extensions(action, state),
             "manage-tools" | "packs" | "pack-configure" | "pack-url" | "pack-selector"
             | "pack-contains" | "pack-requirements" | "git-configure" | "git-branch"
             | "git-paths" | "git-message" | "pack-preview" | "pack-run" | "findings"
@@ -588,7 +670,7 @@ impl App {
                 self.manage_candidates("candidates-run",next)?;
             },
             "candidates-run"=> {
-                ensure!(!self.busy&&!self.connecting,"Stop the current task first");let seconds=state["seconds"].as_u64().context("Time allowance")?;let tokens=u32::try_from(state["generated_tokens"].as_u64().context("Token allowance")?)?;let requests=u32::try_from(state["requests"].as_u64().context("Request allowance")?)?;let goal=state["goal"].as_str().context("Goal")?.to_owned();let effort=serde_json::from_value(state["effort"].clone())?;let profile=self.current_profile().context("Choose a model")?.1.clone();let prefs=self.preferences.clone();let data=self.root.clone();let cwd=prefs.project.clone(); let mut previous_workspace=self.workspace.take();self.connected=false;let engine=crate::runtime::find_engine(&data,std::path::Path::new("goose"),&prefs).context("Install the engine first")?;
+                ensure!(!self.busy&&!self.connecting,"Stop the current task first");let seconds=state["seconds"].as_u64().context("Time allowance")?;let tokens=u32::try_from(state["generated_tokens"].as_u64().context("Token allowance")?)?;let requests=u32::try_from(state["requests"].as_u64().context("Request allowance")?)?;let goal=state["goal"].as_str().context("Goal")?.to_owned();let effort=serde_json::from_value(state["effort"].clone())?;let profile=self.current_profile().context("Choose a model")?.1.clone();let prefs=self.preferences.clone();let data=self.root.clone();let cwd=prefs.project.clone(); let mut previous_workspace=self.workspace.take();self.connected=false;let engine=crate::runtime::find_engine(&data,std::path::Path::new("goose"),&prefs).context(crate::runtime::ENGINE_MISSING)?;
                 self.launch_job("Exploring verified candidates",move|cancel,_|async move {if let Some(workspace)=previous_workspace.as_mut(){workspace.stop().await;} let result=crate::candidates::run(&data,&cwd,&engine,&profile,&prefs,&goal,effort,seconds,tokens,requests,None,cancel).await?;Ok(JobResult::Manager("candidates-review".into(),serde_json::to_value(result)?))})?;
             },
             "candidates-review"=> {
@@ -1318,10 +1400,12 @@ impl App {
             .as_ref()
             .context("Connection closed")?
             .send(crate::workspace::Command::SetThinking(choice))?;
-        if self.composer.text.trim().is_empty()
-            && let Some(last) = self.messages.iter().rev().find(|m| m.role == "You")
+        // The one that got no answer comes first, above a message that waited.
+        if let Some(last) = self.messages.iter().rev().find(|m| m.role == "You")
+            && !self.composer.text.contains(last.text.trim())
         {
-            self.composer.replace(&last.text);
+            let last = last.text.clone();
+            self.give_back(last);
         }
         self.set_page(super::app::Page::Chat);
         self.notify(format!(
@@ -1489,7 +1573,7 @@ impl App {
     fn manage_storage(&mut self, action: &str, mut state: Value) -> Result<()> {
         let value = state["value"].as_str().unwrap_or("").to_owned();
         match action {
-"manage-storage"=>self.manager_menu("Storage and recovery","Backups include Alt state; project files and model weights stay where they are.",vec![("Storage usage".into(),"Inspect disk use by category".into(),"storage-usage".into(),json!({})),("Create state backup".into(),"Consistent conversation and checkpoint archive".into(),"backup".into(),json!({})),("Restore state backup".into(),"Choose a new data folder; existing state stays intact".into(),"restore".into(),json!({})),("Review diagnostics".into(),"Credentials, prompts, logs and project paths omitted".into(),"diagnostics".into(),json!({})),("Archive old conversations".into(),"Only user-archived conversations; compressed recovery copy before removal".into(),"history-days".into(),json!({})),("Restore a retained conversation".into(),"Choose a .jsonl.gz recovery archive".into(),"history-restore".into(),json!({})),("Clean old reports and finished jobs".into(),"Preview first; conversations and checkpoints are preserved".into(),"retention".into(),json!({}))]),
+"manage-storage"=>self.manager_menu("Storage and recovery","Backups include Alt state, without keys and pasted pictures; project files and model weights stay where they are.",vec![("Storage usage".into(),"Inspect disk use by category".into(),"storage-usage".into(),json!({})),("Create state backup".into(),"Consistent conversation and checkpoint archive".into(),"backup".into(),json!({})),("Restore state backup".into(),"Choose a new data folder; existing state stays intact".into(),"restore".into(),json!({})),("Review diagnostics".into(),"Credentials, prompts, logs and project paths omitted".into(),"diagnostics".into(),json!({})),("Archive old conversations".into(),"Only user-archived conversations; compressed recovery copy before removal".into(),"history-days".into(),json!({})),("Restore a retained conversation".into(),"Choose a .jsonl.gz recovery archive".into(),"history-restore".into(),json!({})),("Clean old reports and finished jobs".into(),"Preview first; conversations and checkpoints are preserved".into(),"retention".into(),json!({}))]),
 "storage-usage"|"diagnostics"=>{let root=self.root.clone();let diagnostics=action=="diagnostics";self.launch_job("Preparing storage report",move|_,_|async move {let result=tokio::task::spawn_blocking(move||if diagnostics{storage::diagnostics(&root)}else{storage::usage(&root)}).await??;Ok(JobResult::Manager("storage-report".into(),json!({"report":result,"diagnostics":diagnostics})))})?;},
 "storage-report"=>{if state["diagnostics"]==true {self.manager_confirm("Save this redacted diagnostics report?",serde_json::to_string_pretty(&state["report"])?,"save-diagnostics",state);}else{self.dialog=Some(Dialog::Notice{title:"Storage usage in bytes".into(),body:serde_json::to_string_pretty(&state["report"])?,scroll:0});}},
 "save-diagnostics"=>{let path=self.root.join("exports").join(format!("diagnostics-{}.json",uuid::Uuid::new_v4()));crate::config::atomic_write(&path,&serde_json::to_vec_pretty(&state["report"])?)?;self.notify(format!("Saved {}",path.display()));},
@@ -1505,7 +1589,7 @@ impl App {
 "history-run"=>{ensure!(!self.busy&&!self.connecting,"Stop the active task before retaining conversation history");let root=self.root.clone();let days=state["days"].as_u64().context("Days")?;self.launch_job("Archiving old conversations",move|_,_|async move {let result=tokio::task::spawn_blocking(move||crate::store::Store::open(&root)?.retain_archived(&root,days,true)).await??;Ok(JobResult::Notice("Conversations retained in recovery archives".into(),serde_json::to_string_pretty(&result)?))})?;},
 "history-restore"=>self.manager_input("Conversation archive path","A .jsonl.gz file from history-archives; existing conversations are never overwritten.","history-restore-run",json!({}),""),
 "history-restore-run"=>{let root=self.root.clone();self.launch_io("Restoring archived conversation",move || {let id=crate::store::Store::open(&root)?.restore_history(std::path::Path::new(&value))?;Ok(JobResult::Saved(format!("Conversation {id} restored under archived conversations.")))})?;self.pending_sessions=true;},
-"retention"=>self.manager_input("Keep how many days of reports?","Preview removes only old exports, evaluation reports and finished jobs; never checkpoints or conversations.","retention-preview",json!({}),"30"),
+"retention"=>self.manager_input("Keep how many days of reports?","Preview removes only old exports, evaluation reports, pasted pictures and finished jobs; never checkpoints or conversations.","retention-preview",json!({}),"30"),
 "retention-preview"=>{let days:u64=value.parse().context("Enter a whole number of days")?;let root=self.root.clone();self.launch_io("Previewing report retention",move || Ok(JobResult::Manager("retention-preview-result".into(),json!({"days":days,"report":storage::retain(&root,days,false)?}))))?;},
 "retention-preview-result"=>self.manager_confirm("Delete the listed old reports?",serde_json::to_string_pretty(&state["report"])?,"retention-run",state),
 "retention-run"=>{let root=self.root.clone();self.launch_io("Removing selected old reports",move || {storage::retain(&root,state["days"].as_u64().context("Days")?,true)?;Ok(JobResult::Saved("Old reports removed. Conversation databases, checkpoints and model files preserved.".into()))})?;},
@@ -1529,7 +1613,9 @@ impl App {
     fn manage_extensions(&mut self, action: &str, mut state: Value) -> Result<()> {
         let value = state["value"].as_str().unwrap_or("").to_owned();
         match action {
-"extensions"=>{let mut items=vec![("Add a connection".into(),"stdio command or Streamable HTTP URL".into(),"extension-new".into(),json!({}))];for c in extensions::list(&self.root)?{items.push((c.name.clone(),format!("{} · {} selected tools",if c.enabled{"enabled"}else{"disabled"},c.selected_tools.len()),"extension-menu".into(),json!({"name":c.name})));}self.manager_menu("External MCP connections","Tool discovery starts your configured server. Calls use Alt's normal approval controls.",items);},
+"extensions"=>{let mut items=vec![("Add a tool…".into(),"A browser, documentation, web pages, GitHub or any MCP server".into(),"extension-pick".into(),json!({}))];for c in extensions::list(&self.root)?{items.push((c.name.clone(),format!("{} · {} selected tools",if c.enabled{"enabled"}else{"disabled"},c.selected_tools.len()),"extension-menu".into(),json!({"name":c.name})));}self.manager_menu("Tools for every source","Connect a tool once; subscriptions, API models and local models all get what you tick. Only with Full access: these programs run with your permissions.",items);},
+"extension-pick"=>{let have:Vec<String>=extensions::list(&self.root)?.into_iter().map(|c|c.name).collect();let mut items:Vec<_>=extensions::KNOWN.iter().filter(|k|!have.iter().any(|n|n==k.name)).map(|k|(k.label.to_owned(),k.about.to_owned(),"extension-known".to_owned(),json!({"name":k.name}))).collect();items.push(("Something else".into(),"Any MCP server: a command or an address from its publisher".into(),"extension-new".into(),json!({})));self.manager_menu("Which tool?","Nothing starts until you check it.",items);},
+"extension-known"=>{let name=state["name"].as_str().context("Tool")?;let known=extensions::KNOWN.iter().find(|k|k.name==name).context("Tool")?;extensions::save(&self.root,&known.connection())?;self.manager_action("extension-menu",json!({"name":name}))?;},
 "extension-new"=>self.manager_input("Name this tool connection","Use letters, digits, underscores or hyphens.","extension-transport",json!({}),""),
 "extension-transport"=>{state=json!({"name":value});self.manager_menu("How does this server connect?","Use the command or URL documented by the server publisher.",vec![("Local command (stdio)".into(),"Starts an installed server process".into(),"extension-command".into(),state.clone()),("Remote Streamable HTTP".into(),"Connects to an HTTP(S) MCP endpoint".into(),"extension-url".into(),state)]);},
 "extension-command"=>self.manager_input("Server launch command","The command runs with your normal environment and host permissions. Use environment references for credentials.","extension-save-stdio",state,""),
@@ -1538,8 +1624,9 @@ impl App {
 "extension-save-http"|"extension-save-stdio"=>{let name=state["name"].as_str().context("Name")?.to_owned();let transport=if action=="extension-save-http"{extensions::Transport::Http{url:state["url"].as_str().context("URL")?.into(),auth_env:(!value.trim().is_empty()).then(||value.trim().into())}}else{ensure!(!value.trim().is_empty(),"Enter a server command");extensions::Transport::Stdio{command:"/bin/bash".into(),args:vec!["-c".into(),value],env_names:vec![]}};extensions::save(&self.root,&extensions::Connection{name:name.clone(),transport,enabled:false,selected_tools:vec![]})?;self.manager_action("extension-menu",json!({"name":name}))?;},
 "extension-menu"=>{let name=state["name"].as_str().context("Connection")?.to_owned();self.manager_menu(&name,"Check the server, then choose a small set of tools.",vec![("Check connection and choose tools".into(),"Starts the server; discovers its capabilities".into(),"extension-probe".into(),state.clone()),("Disable tools".into(),"Preserve configuration for later".into(),"extension-disable".into(),state.clone()),("Remove connection".into(),"Remove saved configuration".into(),"extension-remove".into(),state)]);},
 "extension-probe"=>{extensions::require_full_access(self.preferences.access_policy)?;let root=self.root.clone();let name=state["name"].as_str().context("Connection")?.to_owned();self.launch_job("Checking external server",move|cancel,_|async move{tokio::select!{r=extensions::probe(&root,&name)=>{r?;},_=models::cancelled(&cancel)=>anyhow::bail!("Connection check cancelled")};Ok(JobResult::Manager("extension-tools".into(),json!({"name":name})))})?;},
-"extension-tools"=>{let name=state["name"].as_str().context("Connection")?;let c=extensions::load(&self.root,name)?;let inventory:Value=serde_json::from_slice(&std::fs::read(self.root.join("extensions/cache").join(format!("{name}.json")))?)?;let items=inventory["tools"].as_array().context("Tool inventory")?.iter().map(|t|{let tool=t["name"].as_str().unwrap_or("");(format!("{} {tool}",if c.selected_tools.iter().any(|s|s==tool){"[selected]"}else{"[ ]"}),t["description"].as_str().unwrap_or("").into(),"extension-toggle".into(),json!({"name":name,"tool":tool}))}).collect();self.manager_menu("Choose tools to expose","Select to toggle. Esc finishes. Changes apply to the next conversation connection.",items);},
+"extension-tools"=>{let name=state["name"].as_str().context("Connection")?;let c=extensions::load(&self.root,name)?;let inventory:Value=serde_json::from_slice(&std::fs::read(self.root.join("extensions/cache").join(format!("{name}.json")))?)?;let mut items:Vec<_>=inventory["tools"].as_array().context("Tool inventory")?.iter().map(|t|{let tool=t["name"].as_str().unwrap_or("");(format!("{} {tool}",if c.selected_tools.iter().any(|s|s==tool){"[selected]"}else{"[ ]"}),t["description"].as_str().unwrap_or("").into(),"extension-toggle".into(),json!({"name":name,"tool":tool}))}).collect();let usual=extensions::usual(name,&inventory);if c.selected_tools.is_empty()&&!usual.is_empty(){items.insert(0,(format!("Tick the usual ones ({})",usual.len()),"You can change each one afterwards".into(),"extension-usual".into(),json!({"name":name,"tools":usual})));}self.manager_menu("Choose tools to expose","Select to toggle. Esc finishes. Changes apply to the next conversation connection.",items);},
 "extension-toggle"=>{ensure!(!self.busy&&!self.connecting,"Stop the active model before changing external tools");let name=state["name"].as_str().context("Name")?;let tool=state["tool"].as_str().context("Tool")?;let mut c=extensions::load(&self.root,name)?;if c.selected_tools.iter().any(|s|s==tool){c.selected_tools.retain(|s|s!=tool);}else{c.selected_tools.push(tool.into());}extensions::select(&self.root,name,c.selected_tools)?;self.workspace=None;self.connected=false;self.manager_action("extension-tools",state)?;},
+"extension-usual"=>{ensure!(!self.busy&&!self.connecting,"Stop the active model before changing external tools");let name=state["name"].as_str().context("Name")?;extensions::select(&self.root,name,serde_json::from_value(state["tools"].clone())?)?;self.workspace=None;self.connected=false;self.manager_action("extension-tools",json!({"name":name}))?;},
 "extension-disable"|"extension-remove"=>{ensure!(!self.busy&&!self.connecting,"Stop the active model before changing external tools");let name=state["name"].as_str().context("Name")?;if action=="extension-remove"{extensions::remove(&self.root,name)?;}else{let mut c=extensions::load(&self.root,name)?;c.enabled=false;extensions::save(&self.root,&c)?;}self.workspace=None;self.connected=false;self.manager_action("extensions",json!({}))?;},
             _=>anyhow::bail!("Unknown management action {action}"),
         }
@@ -1548,7 +1635,7 @@ impl App {
     fn manage_workflows(&mut self, action: &str, mut state: Value) -> Result<()> {
         let value = state["value"].as_str().unwrap_or("").to_owned();
         match action {
-"manage-tools"=>self.manager_menu("Tools and workflows","Choose only the tools you need. External tools execute with Full access.",vec![("Bundled skills on/off".into(),"Switch whole skills off; the model is never offered a disabled one".into(),"skills-manager".into(),json!({})),("Project workflows".into(),"Build, Git, HTTP, browser and security checks".into(),"packs".into(),json!({})),("External MCP connections".into(),"Connect a server and select its exposed tools".into(),"extensions".into(),json!({})),("Findings and evidence".into(),"Review and export actual workflow results".into(),"findings".into(),json!({})),("Language-server references or rename".into(),"Optional installed language server; preview checkpoints before applying".into(),"language-start".into(),json!({}))]),
+"manage-tools"=>self.manager_menu("Tools and workflows","Choose only the tools you need. External tools execute with Full access.",vec![("Bundled skills on/off".into(),"Switch whole skills off; the model is never offered a disabled one".into(),"skills-manager".into(),json!({})),("Project workflows".into(),"Build, Git, HTTP, browser and security checks".into(),"packs".into(),json!({})),("Tools for every source (MCP)".into(),"A browser, documentation, GitHub or any MCP server, for whichever source you use".into(),"extensions".into(),json!({})),("Findings and evidence".into(),"Review and export actual workflow results".into(),"findings".into(),json!({})),("Language-server references or rename".into(),"Optional installed language server; preview checkpoints before applying".into(),"language-start".into(),json!({}))]),
 "packs"=>self.manager_menu("Project workflows","Optional scanners and browsers must be installed. Every attempt saves evidence.",packs::catalog().into_iter().map(|p|(p.id.clone(),format!("{} · needs {}",p.description,p.prerequisite),"pack-configure".into(),json!({"pack":p.id,"input":{}}))).collect()),
 "pack-configure"=>{match state["pack"].as_str().context("Pack")? {
     "build"=>self.manager_menu("Choose your project's language","Runs its existing test runner. A zero-test result is incomplete when the runner exposes a count.",["rust","python","javascript"].into_iter().map(|language|(language.into(),"Use installed project dependencies".into(),"pack-preview".into(),json!({"pack":"build","input":{"language":language}}))).collect()),

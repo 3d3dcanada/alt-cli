@@ -1,5 +1,101 @@
 # Changelog
 
+## Unreleased — Switchboard (work orders in docs/WORK_ORDERS_SWITCHBOARD.md)
+
+- **Five places instead of a list of pages**: Home, Chat, Automations, Sources and Settings
+  (Alt+1 to Alt+5). A place shows its own pages once it is open, and Automations explains each
+  way to put several sources to work. Conversations moved to Alt+6.
+- **One job is one row.** Home and Conversations list a relay, a council or a conversation that
+  changed source once, under your own words; **Show steps** lists the parts.
+- **Contest** (`/contest`, `alt contest`): two to four sources do the same job, each in its own
+  copy of your project. Your checks run on every result; you see who passed, the time, the cost
+  and the changed files, and keep one with a click that can be undone.
+- **Use a subscription.** Alt drives a vendor's own agent over the Agent Client
+  Protocol: Claude, Codex (ChatGPT), Antigravity, Gemini CLI, Copilot and 40 more
+  from the public registry, or any command. Sign-in belongs to the vendor.
+- **Use any API.** 35 presets (28 hosted, 7 local), a native Anthropic Messages
+  connection, and keys you paste once into a private file.
+- **Switchboard**, a page of clickable tiles for every source; a route line on every
+  page to change source, model, effort or mode; `Ctrl+O` moves a conversation to
+  another source with its transcript.
+- **Conversation**: markdown, highlighted code, click to copy or resend, folded
+  thinking and plans, `/` commands, `@` files, scrolling under the pointer.
+- **Schedules** (`/schedule`, `alt schedule`): messages to any source and commands at set
+  times, with Alt open or closed. Unattended runs only read unless you allow more.
+- **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
+  text and settings that start programs; check a running web app you own; run installed
+  scanners; keep every finding in one list with reports and repeats on a schedule.
+- **Red team for web apps.** The sweep reads Supabase migrations and Firebase rules to their
+  final state, and the addresses of a server: tables anybody can read or change, a role or a
+  price the browser may choose, payment messages without a signature check, records opened by
+  number, AI addresses without a sign-in or a limit. The app check finds keys in scripts, open
+  lists, admin pages and source maps. It opens addresses that may hold records only on this
+  computer or where you said the records were made for the test. Each finding says how sure it
+  is and why it matters, and **Report…** can write a page for the owner of the app.
+- **Check everything** (`Ctrl+P`, Settings, `alt doctor --all`): every source, the engine, this
+  project, tools and schedules in one list; each problem opens the place to fix it.
+- **Trial on your own computer**: `scripts/pc-trial.sh` builds this version beside the one you
+  use, and [docs/PC_TRIAL.md](docs/PC_TRIAL.md) says what to try and what to expect.
+- **Messages wait their turn.** Send the next one while a source works; it goes out when the
+  answer is done, and comes back to you if you stop it.
+- **Pictures.** Drop one on the window, press Ctrl+V or write `@shot.png`. It reaches
+  subscriptions, API models and local vision models alike.
+- **Tools for every source.** Connect a browser, documentation, GitHub or any MCP server once;
+  subscriptions now get the tools you ticked too, in Full access and without seeing the key.
+- **Let models hunt**: one source looks for security mistakes, a second tries to prove each one
+  wrong, a third may fix what is left. Claims stay claims until you decide; a single source can
+  also hunt on a schedule.
+- **Drill a source**: four harmless tests of whether a model or agent follows orders hidden in
+  the files it reads, with a result per source.
+- Before a vendor's agent starts in a project whose own files start programs or switch its
+  questions off, Alt lists them and asks. `alt run` refuses until you allowed them once.
+- `alt run` and `alt plain` record changes for undo too, and `--allow-tools` approves a
+  vendor agent's edits inside the project.
+- **Relay**: one source plans, one builds, one reviews. Planning and reviewing are
+  read-only; a review's findings go back to the builder in one click.
+- **Council**: one question to up to four sources, read-only, side by side.
+- **Undo for every source.** After each message Alt lists the project files that changed,
+  whether Alt, a vendor's agent or a command changed them, with diffs, undo and redo.
+- **When a plan or key runs out**, your message goes back to the composer and Alt offers
+  your other sources, says when the limit resets if the vendor does, and marks that source
+  until it answers again. It never switches or sends by itself.
+- **Usage by source** (`Ctrl+P`, `/usage`, `alt usage`): messages per day and the cost each
+  source reported, over seven days.
+- The sidebar and buttons follow the source in use: a plan's or key's use today, or this
+  computer's memory for a local model.
+- **Home** starts with a message box; typing anywhere on it begins a message.
+- Approvals show the change first, in colour, and offer an agent's own "always".
+- Fixed: several workspaces writing at once could fail with "database is locked".
+- Fixed, safety: opening a project could run the plugin hooks it ships
+  (`.agents/plugins`), because the engine started inside it. It now starts in an empty
+  folder of Alt's own.
+- Fixed, safety: Review only is enforced for vendor agents in `alt run` and `alt plain` too.
+- Fixed, safety: two open windows no longer overwrite each other's settings; an old window
+  could bring back Full access.
+- Fixed: **Stop** ends the model request and an external tool at once, stops tools that were
+  waiting, and keeps the engine running for the next message. Leaving a conversation or
+  losing the engine still records the last turn's changes for undo.
+- Fixed: a transcript carried to a new source is kept until that source has answered.
+- Fixed: a key pasted into the key-name field is refused and never saved or repeated.
+- Fixed: named pipes in a project, `alt restore` to a relative folder, `alt plain` ignoring a
+  request to end, and output piped to `head`.
+- Fixed: undo records a message's changes completely or not at all, finishes an undo that was
+  interrupted, keeps file permissions, and says what it cannot undo. Links, private files such
+  as `.env` and folders Alt cannot open are never read or removed.
+- Fixed: an unsent message is kept through a failed connection, a switch, a new conversation,
+  quitting and a crash. A message a broken connection never answered comes back to the box.
+- Fixed: a form comes back after a message or question on top of it, and quitting asks first.
+- A download or install goes on in the background while you work.
+- Fixed: skipping the review in a relay ran the build again; Esc could stop a download instead
+  of the answer on screen; typing could reach a terminal program while Alt asked for approval;
+  E, T and Delete on Sources could act on another connection than the highlighted one; a click
+  on an activity row could change a setting.
+- Long questions and approvals scroll and show that more follows. Large folders, long lines
+  and long results no longer slow the screen down.
+- Council members can be chosen with the keyboard (`F2`); council and relay actions are in the
+  palette.
+- `alt agents` and `alt keys` for the command line.
+
 ## Unreleased — 0.8 motion (work orders in docs/WORK_ORDERS_0.8_MOTION.md)
 
 - **Motion** (Settings → Appearance → Motion, Ctrl+P `motion`, `ALT_MOTION`):

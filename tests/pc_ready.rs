@@ -23,6 +23,7 @@ fn profile() -> Profile {
         api_key_env: None,
         local_model: None,
         inference: None,
+        agent_options: Default::default(),
         runtime_key: None,
     }
 }
@@ -39,6 +40,7 @@ fn isolated_pc_state_preserves_selection_without_copying_or_touching_user_work()
             ("chosen".into(), original.clone()),
             ("another".into(), profile()),
         ]),
+        loaded: Default::default(),
     }
     .save(source.path())
     .unwrap();

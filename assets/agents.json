@@ -1,0 +1,1181 @@
+{
+ "source": "https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json",
+ "agents": [
+  {
+   "id": "amp-acp",
+   "name": "Amp",
+   "version": "0.13.0",
+   "description": "ACP wrapper for Amp - the frontier coding agent",
+   "repository": "https://github.com/tao12345666333/amp-acp",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-linux-aarch64.tar.gz",
+      "cmd": "./amp-acp",
+      "sha256": "ad7e1c23ec29bf47f757d656fc4c9a957dd60533da034213a6bc7d33d1813d32"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/tao12345666333/amp-acp/releases/download/v0.13.0/amp-acp-linux-x86_64.tar.gz",
+      "cmd": "./amp-acp",
+      "sha256": "205c819383b6fd389b408120ebea9cdde5c2957530b5ce4ebc912998d4118f8b"
+     }
+    }
+   }
+  },
+  {
+   "id": "antigravity-acp",
+   "name": "Google Antigravity",
+   "version": "1.5.32",
+   "description": "Google’s AI coding agent",
+   "website": "https://antigravity.google/docs/ide/extensions",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-x86_64": {
+      "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-x64/cli_linux_x64.tar.gz",
+      "cmd": "./antigravity",
+      "args": [
+       "acp",
+       "--process-per-session"
+      ],
+      "sha256": "e27ebe5049e0dd31d5d7340ac02375e15cacc892e879050343ad2446ffb35a5b"
+     },
+     "linux-aarch64": {
+      "archive": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.32-6473668667244544/linux-arm/cli_linux_arm64.tar.gz",
+      "cmd": "./antigravity",
+      "args": [
+       "acp",
+       "--process-per-session"
+      ],
+      "sha256": "81645d3773b58e47a172b714110cc86ac98ff3533d60bd6169b736234817fa32"
+     }
+    }
+   }
+  },
+  {
+   "id": "auggie",
+   "name": "Auggie CLI",
+   "version": "1.3.1",
+   "description": "Augment Code's powerful software agent, backed by industry-leading context engine",
+   "website": "https://www.augmentcode.com/",
+   "repository": "https://github.com/augmentcode/auggie",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@augmentcode/auggie@1.3.1",
+     "args": [
+      "--acp"
+     ],
+     "env": {
+      "AUGMENT_DISABLE_AUTO_UPDATE": "1"
+     }
+    }
+   }
+  },
+  {
+   "id": "autohand",
+   "name": "Autohand Code",
+   "version": "0.9.15",
+   "description": "Autohand Code CLI with native ACP support",
+   "website": "https://github.com/autohandai/code-cli/blob/main/docs/guides/ACP.md",
+   "repository": "https://github.com/autohandai/code-cli",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/autohandai/code-cli/releases/download/v0.9.15/autohand-linux-arm64.tar.gz",
+      "sha256": "23d2153d7ce12a042eef7b3edd0fe5642f165842d6ebf91c1c02db06747aaffe",
+      "cmd": "./autohand",
+      "args": [
+       "--acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/autohandai/code-cli/releases/download/v0.9.15/autohand-linux-x64.tar.gz",
+      "sha256": "f65e584db8caf5ef1701d9e95779a6c424f6a5218bf5d822e208723d060cfc6b",
+      "cmd": "./autohand",
+      "args": [
+       "--acp"
+      ]
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/autohandai/code-cli/releases/download/v0.9.15/autohand-linux-arm64-musl.tar.gz",
+      "sha256": "45bde9191c4e1f1da8acf8ca8dbc7907b5973e2cf67622322aea17e256daf385",
+      "cmd": "./autohand",
+      "args": [
+       "--acp"
+      ]
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/autohandai/code-cli/releases/download/v0.9.15/autohand-linux-x64-musl.tar.gz",
+      "sha256": "dd72af992140e21df8d0a0748ff3db4ccff3e0038a31d2a727d6a115da3793de",
+      "cmd": "./autohand",
+      "args": [
+       "--acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "bob",
+   "name": "Bob",
+   "version": "2.2.0",
+   "description": "IBM Bob is your AI-Powered Development Partner",
+   "website": "https://bob.ibm.com",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@ibm/bob@2.2.0",
+     "args": [
+      "acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "claude-acp",
+   "name": "Claude Agent",
+   "version": "0.119.1",
+   "description": "ACP wrapper for Anthropic's Claude",
+   "repository": "https://github.com/agentclientprotocol/claude-agent-acp",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@agentclientprotocol/claude-agent-acp@0.119.1"
+    },
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.1/claude-agent-acp-linux-arm64.tar.gz",
+      "cmd": "./claude-agent-acp",
+      "sha256": "d7c828bdb10a18a4d2ddbfa75f3e884b9e202d3456bd9322e4fc25f12f532520"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.1/claude-agent-acp-linux-x64.tar.gz",
+      "cmd": "./claude-agent-acp",
+      "sha256": "48a3a14e2e62c6fb5f6eaa031bfa7bb9c0280cc7be8fd309f9adbe7b8d3b05cc"
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.1/claude-agent-acp-linux-arm64-musl.tar.gz",
+      "cmd": "./claude-agent-acp",
+      "sha256": "4468859ba9028d29256e16f65be7873a2c477992cc08192ea5d6258dee0dff29"
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/agentclientprotocol/claude-agent-acp/releases/download/v0.119.1/claude-agent-acp-linux-x64-musl.tar.gz",
+      "cmd": "./claude-agent-acp",
+      "sha256": "bf767b44145fe44a28e44e6e5afdb57f445af619ce58da8984ba083c4889455b"
+     }
+    }
+   }
+  },
+  {
+   "id": "cline",
+   "name": "Cline",
+   "version": "3.0.77",
+   "description": "Autonomous coding agent CLI - capable of creating/editing files, running commands, using the browser, and more",
+   "website": "https://cline.bot/cli",
+   "repository": "https://github.com/cline/cline",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "cline@3.0.77",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "codebuddy-code",
+   "name": "Codebuddy Code",
+   "version": "2.191.3",
+   "description": "Tencent Cloud's official intelligent coding tool",
+   "website": "https://www.codebuddy.cn/cli/",
+   "license": "Proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@tencent-ai/codebuddy-code@2.191.3",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "codex-acp",
+   "name": "Codex",
+   "version": "2.16.1",
+   "description": "ACP adapter for OpenAI's coding assistant",
+   "repository": "https://github.com/agentclientprotocol/codex-acp",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "@agentclientprotocol/codex-acp@2.16.1"
+    }
+   }
+  },
+  {
+   "id": "cortex-code",
+   "name": "Cortex Code",
+   "version": "1.0.73",
+   "description": "Snowflake's Cortex Code coding agent",
+   "repository": "https://docs.snowflake.com/en/user-guide/cortex-code/cortex-code",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-x86_64": {
+      "archive": "https://sfc-repo.snowflakecomputing.com/cortex-code-cli/a4643c4278/1.0.73%2B180523.e6179a031de9/coco-1.0.73%2B180523.e6179a031de9-linux-amd64.tar.gz",
+      "cmd": "./coco-1.0.73+180523.e6179a031de9-linux-amd64/cortex",
+      "args": [
+       "acp",
+       "serve"
+      ]
+     },
+     "linux-aarch64": {
+      "archive": "https://sfc-repo.snowflakecomputing.com/cortex-code-cli/a4643c4278/1.0.73%2B180523.e6179a031de9/coco-1.0.73%2B180523.e6179a031de9-linux-arm64.tar.gz",
+      "cmd": "./coco-1.0.73+180523.e6179a031de9-linux-arm64/cortex",
+      "args": [
+       "acp",
+       "serve"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "corust-agent",
+   "name": "Corust Agent",
+   "version": "0.6.0",
+   "description": "Co-building with a seasoned Rust partner.",
+   "website": "https://corust.ai/",
+   "repository": "https://github.com/Corust-ai/corust-agent-release",
+   "license": "GPL-3.0-or-later",
+   "distribution": {
+    "binary": {
+     "linux-x86_64": {
+      "archive": "https://github.com/Corust-ai/corust-agent-release/releases/download/v0.6.0/agent-linux-x64.tar.gz",
+      "cmd": "./corust-agent-acp"
+     }
+    }
+   }
+  },
+  {
+   "id": "crow-cli",
+   "name": "crow-cli",
+   "version": "0.1.53",
+   "description": "Minimal ACP Native Coding Agent",
+   "website": "https://crow-ai.dev",
+   "repository": "https://github.com/crow-cli/crow-cli",
+   "license": "MIT",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-linux-aarch64.tar.gz",
+      "sha256": "5dadaf315b6173613cc6018801c8a68c991259028060449fb745a63e6be123e9",
+      "cmd": "./crow-cli",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/crow-cli/crow-cli/releases/download/v0.1.53/crow-cli-linux-x86_64.tar.gz",
+      "sha256": "918011f61140b59a5ec0a12f4c79af8b6be108a2e7c94f842ebb0fda311d17d7",
+      "cmd": "./crow-cli",
+      "args": [
+       "acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "cursor",
+   "name": "Cursor",
+   "version": "2026.12.15",
+   "description": "Cursor's coding agent",
+   "website": "https://cursor.com/docs/cli/acp",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/arm64/agent-cli-package.tar.gz",
+      "cmd": "./dist-package/cursor-agent",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://downloads.cursor.com/lab/2026.12.15-99da7c2/linux/x64/agent-cli-package.tar.gz",
+      "cmd": "./dist-package/cursor-agent",
+      "args": [
+       "acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "deepagents",
+   "name": "DeepAgents",
+   "version": "0.1.7",
+   "description": "Batteries-included AI coding and general purpose agent powered by LangChain.",
+   "website": "https://docs.langchain.com/oss/javascript/deepagents/overview",
+   "repository": "https://github.com/langchain-ai/deepagentsjs",
+   "license": "MIT",
+   "distribution": {
+    "npx": {
+     "package": "deepagents-acp@0.1.7",
+     "args": []
+    }
+   }
+  },
+  {
+   "id": "devin",
+   "name": "Devin",
+   "version": "3000.17.27",
+   "description": "Devin CLI coding agent by Cognition",
+   "website": "https://docs.devin.ai/cli",
+   "repository": "https://github.com/CognitionAI/devin-cli",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://static.devin.ai/cli/3000.17.27/devin-3000.17.27-aarch64-unknown-linux.tar.gz",
+      "cmd": "./bin/devin",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://static.devin.ai/cli/3000.17.27/devin-3000.17.27-x86_64-unknown-linux.tar.gz",
+      "cmd": "./bin/devin",
+      "args": [
+       "acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "dimcode",
+   "name": "DimCode",
+   "version": "0.5.38",
+   "description": "A coding agent that puts leading models at your command.",
+   "website": "https://dimagent.cn/",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "dimcode@0.5.38",
+     "args": [
+      "acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "dirac",
+   "name": "Dirac",
+   "version": "0.6.7",
+   "description": "Reduces API costs by more than 50%, produces better and faster work. Uses Hash anchored parallel edits, AST manipulation and a whole lot of neat optimizations. Fully Open Source.",
+   "website": "https://dirac.run",
+   "repository": "https://github.com/dirac-run/dirac",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "dirac-cli@0.6.7",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "factory-droid",
+   "name": "Factory Droid",
+   "version": "1.38.1",
+   "description": "Factory Droid - AI coding agent powered by Factory AI",
+   "website": "https://factory.ai/product/cli",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "droid@1.38.1",
+     "args": [
+      "exec",
+      "--output-format",
+      "acp-daemon"
+     ],
+     "env": {
+      "DROID_DISABLE_AUTO_UPDATE": "true",
+      "FACTORY_DROID_AUTO_UPDATE_ENABLED": "false"
+     }
+    }
+   }
+  },
+  {
+   "id": "fast-agent",
+   "name": "fast-agent",
+   "version": "0.10.66",
+   "description": "Code and build agents with comprehensive multi-provider support",
+   "website": "https://fast-agent.ai",
+   "repository": "https://github.com/evalstate/fast-agent",
+   "license": "Apache 2.0",
+   "distribution": {
+    "uvx": {
+     "package": "fast-agent-acp==0.10.66",
+     "args": [
+      "-x"
+     ],
+     "env": {
+      "FAST_AGENT_MODEL": "codexplan"
+     }
+    }
+   }
+  },
+  {
+   "id": "gemini",
+   "name": "Gemini CLI",
+   "version": "0.74.1",
+   "description": "Google's official CLI for Gemini",
+   "website": "https://geminicli.com",
+   "repository": "https://github.com/google-gemini/gemini-cli",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "@google/gemini-cli@0.74.1",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "github-copilot-cli",
+   "name": "GitHub Copilot",
+   "version": "1.0.129",
+   "description": "GitHub's AI pair programmer",
+   "website": "https://github.com/features/copilot/cli/",
+   "repository": "https://github.com/github/copilot-cli",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@github/copilot@1.0.129",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "gitlab-duo",
+   "name": "GitLab Duo",
+   "version": "10.11.0",
+   "description": "Use the GitLab Duo CLI as a coding agent in your editor (experimental)",
+   "website": "https://docs.gitlab.com/user/gitlab_duo_cli/use/#use-the-gitlab-duo-cli-in-an-acp-client",
+   "repository": "https://gitlab.com/gitlab-org/editor-extensions/gitlab-lsp",
+   "license": "MIT",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-linux-arm64",
+      "cmd": "./duo-linux-arm64",
+      "args": [
+       "acp"
+      ],
+      "sha256": "861179b322affb8e5211ed83971838a47892fe8b5b740af12b96bb1e07766372"
+     },
+     "linux-x86_64": {
+      "archive": "https://gitlab.com/api/v4/projects/46519181/packages/generic/duo-cli/10.11.0/duo-linux-x64",
+      "cmd": "./duo-linux-x64",
+      "args": [
+       "acp"
+      ],
+      "sha256": "070e5e56713cff55011402f08cb1b7b8fe6aa1503c245a0eda6880385a0a3913"
+     }
+    }
+   }
+  },
+  {
+   "id": "glm-acp-agent",
+   "name": "GLM Agent",
+   "version": "1.21.1",
+   "description": "ACP agent powered by Zhipu AI's GLM Coding Plan models (glm-5.1, glm-5-turbo, glm-4.7, glm-4.5-air). Supports streaming, tool calls, mid-session model switching, image input via Z.AI Coding Plan Vision MCP, and session load/fork/resume with on-disk persistence.",
+   "repository": "https://github.com/stefandevo/glm-acp-agent",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "glm-acp-agent@1.21.1"
+    }
+   }
+  },
+  {
+   "id": "goose",
+   "name": "goose",
+   "version": "1.64.0",
+   "description": "A local, extensible, open source AI agent that automates engineering tasks",
+   "website": "https://block.github.io/goose/",
+   "repository": "https://github.com/block/goose",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/block/goose/releases/download/v1.64.0/goose-aarch64-unknown-linux-gnu.tar.bz2",
+      "cmd": "./goose",
+      "args": [
+       "acp"
+      ],
+      "sha256": "0249f932e4018d6989e6ab5333c4fbfc6c886e1e2fffe9f250610008737da0f2"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/block/goose/releases/download/v1.64.0/goose-x86_64-unknown-linux-gnu.tar.bz2",
+      "cmd": "./goose",
+      "args": [
+       "acp"
+      ],
+      "sha256": "60d18abe7a93a38b4986192e317e11346761c4d25a5bd6faf831a1fc3246f4ad"
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/block/goose/releases/download/v1.64.0/goose-aarch64-unknown-linux-musl.tar.bz2",
+      "cmd": "./goose",
+      "args": [
+       "acp"
+      ],
+      "sha256": "e5a8c242f3e6ebbdab3a9fc9e486d421995f737bff41b4f37fcf216a8276fd53"
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/block/goose/releases/download/v1.64.0/goose-x86_64-unknown-linux-musl.tar.bz2",
+      "cmd": "./goose",
+      "args": [
+       "acp"
+      ],
+      "sha256": "59eb00c1606c4cae2e2451c90d31c86dbbae871280b7534266180d60e986842c"
+     }
+    }
+   }
+  },
+  {
+   "id": "grok-build",
+   "name": "Grok Build",
+   "version": "1.0.118",
+   "description": "xAI's coding agent and CLI",
+   "website": "https://x.ai/cli",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@xai-official/grok@1.0.118",
+     "args": [
+      "agent",
+      "stdio"
+     ]
+    }
+   }
+  },
+  {
+   "id": "harn",
+   "name": "Harn",
+   "version": "0.10.204",
+   "description": "Harn runs .harn agent pipelines as a native ACP coding agent over stdio.",
+   "website": "https://harnlang.com",
+   "repository": "https://github.com/burin-labs/harn",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-aarch64-unknown-linux-gnu.tar.gz",
+      "cmd": "./harn",
+      "args": [
+       "serve",
+       "acp"
+      ],
+      "sha256": "41eb5312d14cdbca374207fc7e30a526457bd51cd1562d76bc10b02cdd91f028"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/burin-labs/harn/releases/download/v0.10.204/harn-x86_64-unknown-linux-gnu.tar.gz",
+      "cmd": "./harn",
+      "args": [
+       "serve",
+       "acp"
+      ],
+      "sha256": "95e4a129e2b2582795b7c15d20742cd78226a9dda79a39308c9f947eb8da6173"
+     }
+    }
+   }
+  },
+  {
+   "id": "junie",
+   "name": "Junie",
+   "version": "4327.11.0",
+   "description": "AI Coding Agent by JetBrains",
+   "website": "https://junie.jetbrains.com",
+   "repository": "https://github.com/JetBrains/junie-acp-release",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-linux-aarch64.zip",
+      "cmd": "./junie-app/bin/junie",
+      "args": [
+       "--acp=true"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/JetBrains/junie-acp-release/releases/download/4327.11/junie-release-4327.11-linux-amd64.zip",
+      "cmd": "./junie-app/bin/junie",
+      "args": [
+       "--acp=true"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "kilo",
+   "name": "Kilo",
+   "version": "7.8.32",
+   "description": "The open source coding agent",
+   "website": "https://kilo.ai/",
+   "repository": "https://github.com/Kilo-Org/kilocode",
+   "license": "MIT",
+   "distribution": {
+    "npx": {
+     "package": "@kilocode/cli@7.8.32",
+     "args": [
+      "acp"
+     ]
+    },
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.32/kilo-linux-arm64.tar.gz",
+      "cmd": "./kilo",
+      "args": [
+       "acp"
+      ],
+      "sha256": "f24e3be855255aefd5c691100de6af35c7c5fae3fb16dfdb661ea1ff501c2cd9"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.32/kilo-linux-x64.tar.gz",
+      "cmd": "./kilo",
+      "args": [
+       "acp"
+      ],
+      "sha256": "88bd622110ec61ae92661b208d495e2d53f72b43c4c6bc9b6fa5380c8d3447a4"
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.32/kilo-linux-arm64-musl.tar.gz",
+      "cmd": "./kilo",
+      "args": [
+       "acp"
+      ],
+      "sha256": "0c4afe8c23f603938d9863be7cc5b41924dec3862243fd74b9be1e6328ed855d"
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/Kilo-Org/kilocode/releases/download/v7.8.32/kilo-linux-x64-musl.tar.gz",
+      "cmd": "./kilo",
+      "args": [
+       "acp"
+      ],
+      "sha256": "c956d6a3fabc4ff1e6511855aa8f2e55a3288cb127842eace3266c8b411f21eb"
+     }
+    }
+   }
+  },
+  {
+   "id": "kimchi",
+   "name": "Kimchi",
+   "version": "1.69.0",
+   "description": "Coding agent powered by multi-model orchestration",
+   "website": "https://kimchi.dev",
+   "repository": "https://github.com/getkimchi/kimchi",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_linux_arm64.tar.gz",
+      "sha256": "c9d54cba053e7eae44183eaba34511c863f0267bc7ae9751c8b7b81189887c11",
+      "cmd": "./bin/kimchi",
+      "args": [
+       "--mode",
+       "acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/getkimchi/kimchi/releases/download/v1.69.0/kimchi_linux_amd64.tar.gz",
+      "sha256": "7121f4b227769e9403bdfc342011960638850f4ae8a85ed9aa5bc8c0569c70cc",
+      "cmd": "./bin/kimchi",
+      "args": [
+       "--mode",
+       "acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "kimi",
+   "name": "Kimi CLI (Legacy)",
+   "version": "1.52.0",
+   "description": "Archived by Moonshot AI. Use Kimi Code instead",
+   "website": "https://moonshotai.github.io/kimi-cli/",
+   "repository": "https://github.com/MoonshotAI/kimi-cli",
+   "license": "MIT",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/MoonshotAI/kimi-cli/releases/download/1.52.0/kimi-1.52.0-aarch64-unknown-linux-gnu.tar.gz",
+      "cmd": "./kimi",
+      "args": [
+       "acp"
+      ],
+      "sha256": "9e06eea96273600aed485b1f0bedda95b7084db4f22cf28614fe20138933507a"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/MoonshotAI/kimi-cli/releases/download/1.52.0/kimi-1.52.0-x86_64-unknown-linux-gnu.tar.gz",
+      "cmd": "./kimi",
+      "args": [
+       "acp"
+      ],
+      "sha256": "a676204f7804ed5dae87652a9d66f578e0718d5026c9cb1bfa32b9a5eace4208"
+     }
+    }
+   }
+  },
+  {
+   "id": "kimi-code",
+   "name": "Kimi Code",
+   "version": "2.10.2",
+   "description": "Moonshot AI's next-gen coding agent",
+   "website": "https://moonshotai.github.io/kimi-code/",
+   "repository": "https://github.com/MoonshotAI/kimi-code",
+   "license": "MIT",
+   "distribution": {
+    "npx": {
+     "package": "@moonshot-ai/kimi-code@2.10.2",
+     "args": [
+      "acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "kiro",
+   "name": "Kiro CLI",
+   "version": "3.13.0",
+   "description": "The Kiro coding agent",
+   "website": "https://kiro.dev/docs/cli/acp/",
+   "repository": "https://github.com/kirodotdev/Kiro",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-aarch64-linux.tar.gz",
+      "sha256": "8884b2a6ce99021deb5572ffcb9308e20684977f50fa78dd81fb191cbdf5c738",
+      "cmd": "./kirocli/bin/kiro-cli",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-x86_64-linux.tar.gz",
+      "sha256": "d7a4507e621ed295be888c23b51107d1d2f1ec8e5e1b221a59fad7c3e987ac15",
+      "cmd": "./kirocli/bin/kiro-cli",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-aarch64-linux-musl.zip",
+      "sha256": "cdb6f2963c436e84bac844c43d84d350d918620f1caf14a31cc3abf5a268ec6e",
+      "cmd": "./kirocli/bin/kiro-cli",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://prod.download.cli.kiro.dev/stable/3.13.0/kirocli-x86_64-linux-musl.zip",
+      "sha256": "fa9a23ee6acdbf47c3dfd8b5dc52f4bea3ea0c5ad64a9518baf019ce3847f8f7",
+      "cmd": "./kirocli/bin/kiro-cli",
+      "args": [
+       "acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "minimax-code",
+   "name": "MiniMax Code",
+   "version": "0.9.1",
+   "description": "MiniMax Code is an AI coding agent with Agent Client Protocol support.",
+   "website": "https://agent.minimax.io",
+   "license": "MIT",
+   "distribution": {
+    "npx": {
+     "package": "@minimax-ai/code-acp@0.9.1",
+     "args": [
+      "acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "minion-code",
+   "name": "Minion Code",
+   "version": "0.1.44",
+   "description": "An enhanced AI code assistant built on the Minion framework with rich development tools",
+   "repository": "https://github.com/femto/minion-code",
+   "license": "AGPL-3.0",
+   "distribution": {
+    "uvx": {
+     "package": "minion-code@0.1.44",
+     "args": [
+      "acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "mistral-vibe",
+   "name": "Mistral Vibe",
+   "version": "3.2.7",
+   "description": "Mistral's open-source coding assistant",
+   "website": "https://mistral.ai/products/vibe",
+   "repository": "https://github.com/mistralai/mistral-vibe",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.7/vibe-acp-linux-aarch64-3.2.7.tar.gz",
+      "cmd": "./vibe-acp",
+      "sha256": "102841b9a1849007af6ab5ea94e40ecd75d3cbcf9e3b50806e8c8aa5f195da43"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/mistralai/mistral-vibe/releases/download/v3.2.7/vibe-acp-linux-x86_64-3.2.7.tar.gz",
+      "cmd": "./vibe-acp",
+      "sha256": "514422c17fd7422e9fd1dc18d174dff5ddd7a01f1b798e786afb1f84aec0ab5a"
+     }
+    }
+   }
+  },
+  {
+   "id": "muse-code",
+   "name": "Muse Code",
+   "version": "1.5.1",
+   "description": "Meta's coding agent, built for Muse Spark",
+   "website": "https://dev.meta.ai/docs/muse-code",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.1-R11278.1&file=muse-aarch64-linux",
+      "sha256": "132420aa4fc4fc53adfea24443274bc62fe5648a44987854096803fc47e9f0de",
+      "cmd": "./muse",
+      "args": [
+       "acp"
+      ],
+      "env": {
+       "MUSE_EXPERIMENTAL_ACP": "on"
+      }
+     },
+     "linux-x86_64": {
+      "archive": "https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.5.1-R11278.1&file=muse-x86-linux",
+      "sha256": "2b1058e2aff3ed9e5d80c07a9e293ba90f27409efae0b1d9dff728c32197fbec",
+      "cmd": "./muse",
+      "args": [
+       "acp"
+      ],
+      "env": {
+       "MUSE_EXPERIMENTAL_ACP": "on"
+      }
+     }
+    }
+   }
+  },
+  {
+   "id": "nova",
+   "name": "Nova",
+   "version": "1.1.71",
+   "description": "Nova by Compass AI - a fully-fledged software engineer at your command",
+   "website": "https://www.compassap.ai/portfolio/nova.html",
+   "repository": "https://github.com/Compass-Agentic-Platform/nova",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@compass-ai/nova@1.1.71",
+     "args": [
+      "acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "opencode",
+   "name": "OpenCode",
+   "version": "2.6.6",
+   "description": "The open source coding agent",
+   "website": "https://opencode.ai",
+   "repository": "https://github.com/anomalyco/opencode",
+   "license": "MIT",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "503b9673ef2d38ff0ac9253388b9eb51a239d7d11af2fc8388d9872e0a67bba2"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-x64.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e"
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64-musl.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "adeb76353e16f91794f16ee5c3c7caf547d3af40d598fe6e85a7b4256a9f9ee4"
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-x64-musl.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "117d1541f8474e1d0f3d1eac39e021d2797edd445f57a27ced0489a1dcab5ac3"
+     }
+    }
+   }
+  },
+  {
+   "id": "opencode-v2",
+   "name": "OpenCode (legacy ID)",
+   "version": "2.6.6",
+   "description": "Compatibility entry for existing opencode-v2 installations. Select OpenCode (opencode) for new installations.",
+   "website": "https://opencode.ai",
+   "repository": "https://github.com/anomalyco/opencode",
+   "license": "MIT",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "503b9673ef2d38ff0ac9253388b9eb51a239d7d11af2fc8388d9872e0a67bba2"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-x64.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "66c939505a2f03124afbe472501be419ab12c41458563ae09932c8bc6aa5072e"
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-arm64-musl.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "adeb76353e16f91794f16ee5c3c7caf547d3af40d598fe6e85a7b4256a9f9ee4"
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/anomalyco/opencode/releases/download/v2.6.6/opencode-linux-x64-musl.tar.gz",
+      "cmd": "./opencode",
+      "args": [
+       "acp"
+      ],
+      "sha256": "117d1541f8474e1d0f3d1eac39e021d2797edd445f57a27ced0489a1dcab5ac3"
+     }
+    }
+   }
+  },
+  {
+   "id": "pi-acp",
+   "name": "pi ACP",
+   "version": "0.0.36",
+   "description": "ACP adapter for pi coding agent",
+   "repository": "https://github.com/svkozak/pi-acp",
+   "license": "MIT",
+   "distribution": {
+    "npx": {
+     "package": "pi-acp@0.0.36"
+    }
+   }
+  },
+  {
+   "id": "poolside",
+   "name": "Poolside",
+   "version": "1.0.16",
+   "description": "Poolside's coding agent",
+   "website": "https://poolside.ai",
+   "repository": "https://github.com/poolsideai/pool",
+   "license": "proprietary",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://downloads.poolside.ai/pool/v1.0.16/pool-linux-arm64.tar.gz",
+      "cmd": "./pool-linux-arm64",
+      "args": [
+       "acp"
+      ],
+      "sha256": "466343b66b03ee4e66476fcc69be1eb5bf8e9155a4ab73e0e72a232d1f8d2a12"
+     },
+     "linux-x86_64": {
+      "archive": "https://downloads.poolside.ai/pool/v1.0.16/pool-linux-amd64.tar.gz",
+      "cmd": "./pool-linux-amd64",
+      "args": [
+       "acp"
+      ],
+      "sha256": "e86aa8c9feef003540673ab494e91bfadc273218d531c43d662cafb69e464146"
+     }
+    }
+   }
+  },
+  {
+   "id": "qoder",
+   "name": "Qoder CLI",
+   "version": "1.2.2",
+   "description": "AI coding assistant with agentic capabilities",
+   "website": "https://qoder.com",
+   "license": "proprietary",
+   "distribution": {
+    "npx": {
+     "package": "@qoder-ai/qodercli@1.2.2",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "qwen-code",
+   "name": "Qwen Code",
+   "version": "0.30.9",
+   "description": "Alibaba's Qwen coding assistant",
+   "website": "https://qwenlm.github.io/qwen-code-docs/en/users/overview",
+   "repository": "https://github.com/QwenLM/qwen-code",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "@qwen-code/qwen-code@0.30.9",
+     "args": [
+      "--acp"
+     ]
+    }
+   }
+  },
+  {
+   "id": "sigit",
+   "name": "siGit Code",
+   "version": "1.7.12",
+   "description": "Local-first coding agent. Runs entirely on your machine with optional on-device LLM inference via Onde.",
+   "website": "https://github.com/getsigit/sigit",
+   "repository": "https://github.com/getsigit/sigit",
+   "license": "Apache-2.0",
+   "distribution": {
+    "npx": {
+     "package": "@smbcloud/sigit@1.7.12"
+    },
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-linux-arm64",
+      "cmd": "./sigit-linux-arm64",
+      "sha256": "9e213063353ec9d5f28a53c6cd9ce05e1713d5bab6515addfe5632fc51d94c09"
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/getsigit/sigit/releases/download/v1.7.12/sigit-linux-amd64",
+      "cmd": "./sigit-linux-amd64",
+      "sha256": "193a67aea7b32ba641c865a180ad49ed30d407d7ce05af25ea6aba8b785d1e58"
+     }
+    }
+   }
+  },
+  {
+   "id": "stakpak",
+   "name": "Stakpak",
+   "version": "0.3.88",
+   "description": "Open-source DevOps agent in Rust with enterprise-grade security",
+   "website": "https://stakpak.dev",
+   "repository": "https://github.com/stakpak/agent",
+   "license": "Apache-2.0",
+   "distribution": {
+    "binary": {
+     "linux-aarch64": {
+      "archive": "https://github.com/stakpak/agent/releases/download/v0.3.88/stakpak-linux-aarch64.tar.gz",
+      "cmd": "./stakpak",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64": {
+      "archive": "https://github.com/stakpak/agent/releases/download/v0.3.88/stakpak-linux-x86_64.tar.gz",
+      "cmd": "./stakpak",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-aarch64-musl": {
+      "archive": "https://github.com/stakpak/agent/releases/download/v0.3.88/stakpak-linux-aarch64.tar.gz",
+      "sha256": "8312b611b5a635ea7411555f082b0fb3b6d644f99007d2c6a1f30fc6c13e725d",
+      "cmd": "./stakpak",
+      "args": [
+       "acp"
+      ]
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/stakpak/agent/releases/download/v0.3.88/stakpak-linux-x86_64.tar.gz",
+      "sha256": "1e923d6b632e6bda743b3f48c40914f657853478647c26d0a47729a7728490c6",
+      "cmd": "./stakpak",
+      "args": [
+       "acp"
+      ]
+     }
+    }
+   }
+  },
+  {
+   "id": "vtcode",
+   "name": "VT Code",
+   "version": "0.96.14",
+   "description": "An open-source coding agent with LLM-native code understanding and robust shell safety. Supports multiple LLM providers with automatic failover and efficient context management.",
+   "website": "https://github.com/vinhnx/VTCode/blob/main/docs/guides/zed-acp.md",
+   "repository": "https://github.com/vinhnx/VTCode",
+   "license": "MIT",
+   "distribution": {
+    "binary": {
+     "linux-x86_64": {
+      "archive": "https://github.com/vinhnx/VTCode/releases/download/0.96.14/vtcode-0.96.14-x86_64-unknown-linux-gnu.tar.gz",
+      "cmd": "./vtcode",
+      "args": [
+       "acp"
+      ],
+      "env": {
+       "VT_ACP_ENABLED": "1",
+       "VT_ACP_ZED_ENABLED": "1"
+      }
+     },
+     "linux-x86_64-musl": {
+      "archive": "https://github.com/vinhnx/VTCode/releases/download/0.96.14/vtcode-0.96.14-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "78aad82cfb46e22595c77619afb0b1e82908798a7f4e4609eb25cb796f53c9b8",
+      "cmd": "./vtcode",
+      "args": [
+       "acp"
+      ],
+      "env": {
+       "VT_ACP_ENABLED": "1",
+       "VT_ACP_ZED_ENABLED": "1"
+      }
+     }
+    }
+   }
+  }
+ ]
+}

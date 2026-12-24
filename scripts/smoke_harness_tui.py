@@ -25,7 +25,7 @@ def main():
             return preferences().get(key)==value
         def allocation():return next(iter(tomllib.loads((state/'config.toml').read_text())['profiles'].values()))['inference']
         try:
-            term.wait('Alt');settings();choose(5);term.wait('Model output and sampling');choose(0);term.wait('Set Total output tokens');term.send(b'\x15');term.paste('600');term.send(b'\r');term.wait('Model allocation saved');assert allocated(lambda a:a['output_tokens']==600)
+            term.wait('Type to start');settings();choose(5);term.wait('Model output and sampling');choose(0);term.wait('Set Total output tokens');term.send(b'\x15');term.paste('600');term.send(b'\r');term.wait('Model allocation saved');assert allocated(lambda a:a['output_tokens']==600)
             settings();choose(5);term.wait('Model output and sampling');choose(3);term.wait('Set Temperature');term.send(b'\x15');term.paste('0.25');term.send(b'\r');term.wait('Model allocation saved');assert allocated(lambda a:a.get('temperature')==0.25)
             settings();choose(5);term.wait('Model output and sampling');choose(3);term.wait('Set Temperature');term.send(b'\x15\r');term.wait('Model allocation saved');assert allocated(lambda a:'temperature' not in a)
             settings();choose(4);term.wait('Task workflow');choose(1);term.wait('Task workflow saved');assert preferences()['workflow']=='host'
@@ -36,7 +36,7 @@ def main():
             settings();choose(1);term.wait('Explore independently checked candidates');term.paste('Repair the behavior');term.send(b'\r');term.wait('Choose effort');term.wait('Thorough');choose(2);term.wait('Shared candidate allowance');term.wait('Standard');term.wait('Extended');choose(3);term.wait('Shared time in seconds');term.send(b'\x15');term.paste('120');term.send(b'\r');term.wait('Shared generated tokens');term.send(b'\x1b');assert not (state/'candidates').exists()
             term.close()
             restarted=Terminal(binary,state,project,width=a.width,height=a.height)
-            try:restarted.wait('Alt');assert allocation()['output_tokens']==600 and preferences()['workflow']=='host';restarted.close()
+            try:restarted.wait('Type to start');assert allocation()['output_tokens']==600 and preferences()['workflow']=='host';restarted.close()
             finally:
                 if restarted.proc.poll() is None:restarted.proc.terminate();restarted.proc.wait(timeout=10)
             print('PASS: labelled output/sampling/default controls, host workflow, active skill, reviewed-instruction gate, effort/shared/custom budgets, cancel without starting work, saved settings after restart and terminal restoration.')

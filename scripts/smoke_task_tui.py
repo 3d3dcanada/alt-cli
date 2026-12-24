@@ -91,7 +91,7 @@ with tempfile.TemporaryDirectory(prefix="alt-task-tui-") as t:
         if first["error"]:
             assert "No command ran" in first["error"]
         # Full access is an explicit, explained selection in Settings.
-        send(b"\x1b6")
+        send(b"\x1b5")
         wait("Preferences")
         send(b"\x1b[C" * 2 + b"\r")
         wait("Choose the access you want")

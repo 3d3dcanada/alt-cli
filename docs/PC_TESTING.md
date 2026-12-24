@@ -1,5 +1,8 @@
 # Test Alt on your computer
 
+For a first look at everything this version does, start with
+[Try this version on your computer](PC_TRIAL.md). This page measures.
+
 These checks supply the physical measurements unavailable in the cloud. Keep
 the exact model you choose; Alt does not need to switch providers to run them.
 

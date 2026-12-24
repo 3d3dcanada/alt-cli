@@ -152,6 +152,7 @@ mod provider {
             api_key_env: None,
             local_model: None,
             inference: Some(settings),
+            agent_options: Default::default(),
             runtime_key: None,
         };
         let root = tempfile::tempdir().unwrap();
@@ -315,6 +316,7 @@ mod provider {
             api_key_env: None,
             local_model: None,
             inference: None,
+            agent_options: Default::default(),
             runtime_key: None,
         };
         assert!(!settings.guard_active(&profile("http://127.0.0.1:8080/v1")));

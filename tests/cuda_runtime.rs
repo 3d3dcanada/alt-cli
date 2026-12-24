@@ -149,6 +149,7 @@ async fn pinned_cuda_archive_is_verified_installed_and_launched_with_its_librari
         api_key_env: None,
         local_model: Some(model.id),
         inference: None,
+        agent_options: Default::default(),
         runtime_key: None,
     };
     let mut owned = runtime::LocalRuntime::start(

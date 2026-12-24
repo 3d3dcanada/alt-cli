@@ -1,4 +1,4 @@
-use super::{app::*, input::Editor};
+use super::{app::*, input::Editor, sources::GROUPS};
 use crate::{config::Profile, models, runtime::Component};
 use anyhow::{Context, Result, ensure};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
@@ -9,9 +9,23 @@ impl App {
         self.motion.dismiss_splash();
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
+        // Esc stops what is on screen first: a running answer, then other work.
+        let answering = match self.page {
+            Page::Chat => self.busy || self.connecting,
+            Page::Council => self.council.running(),
+            Page::Relay => self.relay_working(),
+            Page::Contest => self.contest.running(),
+            _ => false,
+        };
+        // While searching, it leaves the search; the list is only being read again.
+        let searching = self.search_focus || self.source_search;
         if key.code == KeyCode::Esc
             && self.dialog.is_none()
-            && self.job.is_some()
+            && self
+                .job
+                .as_ref()
+                .is_some_and(|job| !(job.replaceable && searching))
+            && !answering
             && !self.workbench.attached
             && self.permissions.is_empty()
         {
@@ -21,7 +35,12 @@ impl App {
         if ctrl && key.code == KeyCode::Char('q') {
             return self.action("quit");
         }
-        if self.page == Page::Jobs && self.workbench.attached && self.dialog.is_none() {
+        // Typing must not go to a program while Alt asks for something on top of it.
+        if self.page == Page::Jobs
+            && self.workbench.attached
+            && self.dialog.is_none()
+            && self.permissions.is_empty()
+        {
             if ctrl && matches!(key.code, KeyCode::Char(']') | KeyCode::Char('5')) {
                 return self.workbench_action("job-detach");
             }
@@ -58,10 +77,14 @@ impl App {
         }
         if alt
             && let KeyCode::Char(c) = key.code
-            && let Some(n) = c.to_digit(10)
-            && n <= 9
+            && let Some(page) = Page::at_digit(c)
         {
-            self.set_page(Page::ALL[if n == 0 { 9 } else { n as usize - 1 }]);
+            self.set_page(page);
+            return Ok(());
+        }
+        // The other pages of this place.
+        if alt && matches!(key.code, KeyCode::Left | KeyCode::Right) {
+            self.set_page(self.page.beside(key.code == KeyCode::Right));
             return Ok(());
         }
         if ctrl {
@@ -69,6 +92,7 @@ impl App {
                 KeyCode::Char('p') => return self.action("palette"),
                 KeyCode::Char('l') => return self.cycle_layout(),
                 KeyCode::Char('n') => return self.new_conversation(),
+                KeyCode::Char('o') => return self.source_switcher(),
                 KeyCode::Char('b') => {
                     self.edit_brief();
                     return Ok(());
@@ -95,19 +119,50 @@ impl App {
             self.set_page(Page::Help);
             return Ok(());
         }
+        if self.page == Page::Chat && !self.nav_focus && !self.tools_focus {
+            let count = self.suggestions().len();
+            if count > 0 {
+                match key.code {
+                    KeyCode::Tab => return self.pick_suggestion(self.suggestion),
+                    KeyCode::Down => {
+                        self.suggestion = (self.suggestion + 1).min(count - 1);
+                        return Ok(());
+                    }
+                    KeyCode::Up => {
+                        self.suggestion = self.suggestion.saturating_sub(1);
+                        return Ok(());
+                    }
+                    KeyCode::Enter if !alt && self.composer.text.starts_with('/') => {
+                        // Enter runs a finished command and completes a partial one.
+                        let typed = self.composer.text.clone();
+                        let item = self
+                            .suggestions()
+                            .swap_remove(self.suggestion.min(count - 1));
+                        if item.insert != typed || item.alt {
+                            return self.pick_suggestion(self.suggestion);
+                        }
+                    }
+                    _ => self.suggestion = 0,
+                }
+            }
+        }
         if key.code == KeyCode::Tab && !self.search_focus {
             self.nav_focus = !self.nav_focus;
             return Ok(());
         }
         if self.nav_focus {
+            return self.nav_key(key);
+        }
+        if self.source_search && self.page == Page::Connections {
             match key.code {
-                KeyCode::Down => self.nav_index = (self.nav_index + 1) % Page::ALL.len(),
-                KeyCode::Up => {
-                    self.nav_index = (self.nav_index + Page::ALL.len() - 1) % Page::ALL.len()
+                KeyCode::Esc => {
+                    self.source_search = false;
+                    self.source_query.clear();
                 }
-                KeyCode::Enter | KeyCode::Right => self.set_page(Page::ALL[self.nav_index]),
-                _ => {}
+                KeyCode::Enter => self.source_search = false,
+                _ => self.source_query.key(key, false),
             }
+            self.select_source(0);
             return Ok(());
         }
         if self.search_focus {
@@ -125,6 +180,13 @@ impl App {
                 KeyCode::Down => self.home_selected = (self.home_selected + 1) % 8,
                 KeyCode::Up => self.home_selected = (self.home_selected + 7) % 8,
                 KeyCode::Enter => self.home_action(self.home_selected)?,
+                // The grid is two columns of four, read downwards.
+                KeyCode::Left | KeyCode::Right => self.home_selected = (self.home_selected + 4) % 8,
+                // Typing on Home is the start of a message.
+                KeyCode::Char(_) if !ctrl && !alt => {
+                    self.set_page(Page::Chat);
+                    return self.key(key);
+                }
                 _ => {}
             },
             Page::Chat => match key.code {
@@ -140,6 +202,9 @@ impl App {
                 KeyCode::Enter => {
                     self.send_prompt()?;
                 }
+                KeyCode::Char('v') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    self.manager_action("picture-paste", serde_json::json!({}))?
+                }
                 KeyCode::PageUp => self.chat_scroll = self.chat_scroll.saturating_add(8),
                 KeyCode::PageDown => self.chat_scroll = self.chat_scroll.saturating_sub(8),
                 KeyCode::Up if self.tools_focus => {
@@ -149,7 +214,10 @@ impl App {
                     self.tool_selected =
                         (self.tool_selected + 1).min(self.tools.len().saturating_sub(1))
                 }
-                _ if !self.tools_focus => self.composer.key(key, true),
+                _ if !self.tools_focus => {
+                    self.composer.key(key, true);
+                    self.prepare_mentions();
+                }
                 _ => {}
             },
             Page::Models => match key.code {
@@ -181,18 +249,21 @@ impl App {
                 _ => {}
             },
             Page::Connections => match key.code {
-                KeyCode::Down => {
-                    self.connection_selected = (self.connection_selected + 1)
-                        .min(self.config.profiles.len().saturating_sub(1))
+                KeyCode::Down => self.move_source(self.source_columns as isize),
+                KeyCode::Up => self.move_source(-(self.source_columns as isize)),
+                KeyCode::Enter => self.open_source(self.source_selected)?,
+                KeyCode::Right => self.move_source(1),
+                KeyCode::Left => self.move_source(-1),
+                KeyCode::Char('/') => self.source_search = true,
+                KeyCode::Char(']') => self.source_group(self.source_group + 1),
+                KeyCode::Char('[') => self.source_group(self.source_group + GROUPS.len() - 1),
+                KeyCode::Char('r') => {
+                    self.manager_action("source-refresh", serde_json::json!({}))?
                 }
-                KeyCode::Up => {
-                    self.connection_selected = self.connection_selected.saturating_sub(1)
-                }
-                KeyCode::Enter => self.action("use-connection")?,
                 KeyCode::Char('a') => self.connection_wizard(),
-                KeyCode::Char('e') => self.edit_connection()?,
-                KeyCode::Char('t') => self.action("test-connection")?,
-                KeyCode::Delete => self.action("remove-connection")?,
+                KeyCode::Char('e') => self.on_chosen_source("edit-connection")?,
+                KeyCode::Char('t') => self.on_chosen_source("test-connection")?,
+                KeyCode::Delete => self.on_chosen_source("remove-connection")?,
                 _ => {}
             },
             Page::Sessions => match key.code {
@@ -206,6 +277,7 @@ impl App {
                 KeyCode::Char('r') => self.action("rename")?,
                 KeyCode::Char('e') => self.action("export")?,
                 KeyCode::Char('a') => self.action("show-archived")?,
+                KeyCode::Char('s') => self.action("show-steps")?,
                 KeyCode::Delete => self.action("archive")?,
                 _ => {}
             },
@@ -252,6 +324,37 @@ impl App {
                 KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_sub(8),
                 _ => {}
             },
+            Page::Council => match key.code {
+                KeyCode::Enter => {
+                    self.manager_action("council-ask", serde_json::json!({}))?;
+                }
+                KeyCode::Esc => self.council.stop(),
+                KeyCode::F(2) => self.manager_action("council-pick", serde_json::json!({}))?,
+                KeyCode::Char('t') if ctrl => {
+                    self.council.focus =
+                        (self.council.focus + 1) % self.council.members.len().max(1);
+                }
+                KeyCode::PageDown | KeyCode::PageUp | KeyCode::Down | KeyCode::Up => {
+                    let step = if matches!(key.code, KeyCode::Down | KeyCode::Up) {
+                        2
+                    } else {
+                        10
+                    };
+                    if let Some(member) = self.council.members.get_mut(self.council.focus) {
+                        member.scroll = if matches!(key.code, KeyCode::PageDown | KeyCode::Down) {
+                            member.scroll.saturating_add(step)
+                        } else {
+                            member.scroll.saturating_sub(step)
+                        };
+                    }
+                }
+                _ => self.council_editor.key(key, false),
+            },
+            Page::Automations => self.automations_key(key),
+            Page::Relay => self.relay_key(key)?,
+            Page::Schedules => self.schedules_key(key)?,
+            Page::RedTeam => self.redteam_key(key)?,
+            Page::Contest => self.contest_key(key)?,
             Page::Task => match key.code {
                 KeyCode::Char('v') => self.workbench_action("verification-status")?,
                 KeyCode::Char('a') => self.workbench_action("verification-plan")?,
@@ -329,22 +432,35 @@ impl App {
         match index {
             0 => {
                 if self.config.profiles.is_empty() {
-                    self.connection_wizard();
+                    self.source_group(1);
+                    self.set_page(Page::Connections);
                 } else {
                     self.new_conversation()?;
                 }
             }
             2 => self.open_browser(BrowserKind::Project, self.preferences.project.clone())?,
-            4 => {
-                self.set_page(Page::Connections);
-                if self.config.profiles.is_empty() {
-                    self.connection_wizard();
-                }
-            }
+            4 => self.set_page(Page::Connections),
             5 => self.action("templates")?,
             6 => {
                 if self.engine_ready() {
-                    self.notify("The agent engine is installed. You can start a conversation.");
+                    let engine = crate::runtime::find_engine(
+                        &self.root,
+                        &self.requested_engine,
+                        &self.preferences,
+                    );
+                    self.dialog = Some(Dialog::Notice {
+                        title: "Agent engine and check isolation".into(),
+                        body: format!(
+                            "Engine: {}\n\nIsolated checks (Guided): {}\n\nAccess mode: {}. Full access runs the terminal and checks on this computer with your permissions, unisolated.\n\n`alt doctor` prints the same lines from a shell.",
+                            engine.map_or_else(|| "not found".into(), |p| p.display().to_string()),
+                            self.hardware.isolation.as_ref().map_or_else(
+                                || "still being checked; reopen in a moment".into(),
+                                crate::sandbox::isolation_line
+                            ),
+                            self.preferences.access_policy.label()
+                        ),
+                        scroll: 0,
+                    });
                 } else {
                     self.install_dialog(Component::Engine);
                 }
@@ -387,11 +503,25 @@ impl App {
         match action {
             "quit" => {
                 // A disposable view refresh yields to quitting; real work asks.
-                if self.busy
+                if matches!(
+                    &self.dialog,
+                    Some(Dialog::Confirm {
+                        action: ConfirmAction::Quit,
+                        ..
+                    })
+                ) {
+                    return Ok(());
+                }
+                if self.contest.running() {
+                    self.interrupt(Dialog::Confirm{title:"Leave Alt?".into(),body:"A contest is running. It stops for every source; what each one changed so far stays in its copy, and you can read it here next time. Your conversation is saved.".into(),action:ConfirmAction::Quit,selected:0});
+                } else if self.busy
                     || self.connecting
+                    || self.transfer.is_some()
                     || self.job.as_ref().is_some_and(|job| !job.replaceable)
                 {
-                    self.dialog=Some(Dialog::Confirm{title:"Leave Alt?".into(),body:"Your conversation is saved. The active task and any download will stop; partial downloads can be resumed later.".into(),action:ConfirmAction::Quit,selected:0});
+                    self.interrupt(Dialog::Confirm{title:"Leave Alt?".into(),body:"Your conversation is saved. The active task and any download will stop; partial downloads can be resumed later.".into(),action:ConfirmAction::Quit,selected:0});
+                } else if self.open_form_has_text() {
+                    self.interrupt(Dialog::Confirm{title:"Leave Alt?".into(),body:"The form behind this question has text that is not saved. Go back to save it first, or leave without it.\n\nAn unsent message in Conversation is kept for next time.".into(),action:ConfirmAction::Quit,selected:0});
                 } else {
                     self.quit = true;
                 }
@@ -422,6 +552,13 @@ impl App {
                     selected: 0,
                 })
             }
+            "source-find" => {
+                self.source_search = true;
+                self.nav_focus = false;
+            }
+            "council" => self.set_page(Page::Council),
+            "relay" => self.set_page(Page::Relay),
+            "switch-source" => self.source_switcher()?,
             "palette" => {
                 self.dialog = Some(Dialog::Palette {
                     query: Editor::default(),
@@ -559,6 +696,12 @@ impl App {
                 self.archived = !self.archived;
                 self.refresh_sessions()?;
             }
+            // A relay, a council or a change of source makes several
+            // conversations of one job; they are listed as one until asked.
+            "show-steps" => {
+                self.every_part = !self.every_part;
+                self.refresh_sessions()?;
+            }
             "archive" => {
                 let session = self
                     .sessions
@@ -612,7 +755,7 @@ impl App {
                 });
             }
             "modal-cancel" => {
-                self.dialog = None;
+                return self.dialog_key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
             }
             "modal-submit" => {
                 return self.dialog_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
@@ -681,6 +824,26 @@ impl App {
             20 => return self.manager_action("params-menu", serde_json::json!({})),
             21 => return self.manager_action("probe-run", serde_json::json!({})),
             22 => return self.manager_action("cuda-runtime", serde_json::json!({})),
+            24 => return self.source_switcher(),
+            25 => {
+                self.source_group(1);
+                self.set_page(Page::Connections);
+                return Ok(());
+            }
+            26 => {
+                self.set_page(Page::Council);
+                return Ok(());
+            }
+            28 => return self.manager_action("usage-open", serde_json::json!({})),
+            27 => {
+                self.set_page(Page::Relay);
+                return Ok(());
+            }
+            29 => return self.manager_action("sched-open", serde_json::json!({})),
+            30 => return self.manager_action("red-open", serde_json::json!({})),
+            31 => return self.manager_action("red-trust", serde_json::json!({})),
+            32 => return self.manager_action("desk-check", serde_json::json!({})),
+            33 => return self.manager_action("contest-open", serde_json::json!({})),
             23 => return self.manager_action("motion", serde_json::json!({})),
             12 => return self.manager_action("manage-tools", serde_json::json!({})),
             13 => return self.manager_action("manage-storage", serde_json::json!({})),
@@ -765,6 +928,11 @@ impl App {
                 patched.inference = Some(settings);
             }
             patched
+        } else if let Some(preset) = form.preset.and_then(|i| crate::presets::PRESETS.get(i)) {
+            let mut profile = preset.profile(&self.preferences);
+            profile.endpoint = endpoint;
+            profile.api_key_env = api_key_env;
+            profile
         } else {
             let mut inference = None;
             if form.dialect != crate::inference::Dialect::Auto {
@@ -783,6 +951,7 @@ impl App {
                 api_key_env,
                 local_model: None,
                 inference,
+                agent_options: Default::default(),
                 runtime_key: None,
             }
         };
@@ -798,21 +967,46 @@ impl App {
         })
     }
 
+    /// N02: dismissing the project chooser still lands in a working workspace
+    /// instead of leaving every page dead.
+    fn after_dismissal(&mut self) -> Result<()> {
+        if self.dialog.is_none() && self.project_missing && !self.preferences.project.is_dir() {
+            self.open_sandbox()?;
+        }
+        Ok(())
+    }
+
+    /// Edit, test and remove act on the tile that is highlighted, and only on
+    /// a saved connection.
+    fn on_chosen_source(&mut self, action: &'static str) -> Result<()> {
+        let saved = matches!(
+            self.shown_sources()
+                .get(self.source_selected)
+                .map(|s| &s.key),
+            Some(super::sources::SourceKey::Connection(_))
+        );
+        if !saved {
+            self.source_group(0);
+            // With one saved source there is no doubt which one is meant.
+            if self.config.profiles.len() != 1 {
+                self.notify("Here are your saved sources. Choose one, then press the key again.");
+                return Ok(());
+            }
+        }
+        self.select_source(self.source_selected);
+        self.action(action)
+    }
+
     fn dialog_key(&mut self, key: KeyEvent) -> Result<()> {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let Some(mut dialog) = self.dialog.take() else {
             return Ok(());
         };
         if key.code == KeyCode::Esc {
-            if matches!(dialog, Dialog::Notice { .. }) {
-                self.dialog = self.recovery_dialog.take().map(|d| *d);
+            if matches!(dialog, Dialog::Notice { .. } | Dialog::Confirm { .. }) {
+                self.close_dialog();
             }
-            // N02: dismissing the project chooser still lands in a working
-            // workspace instead of leaving every page dead.
-            if self.project_missing && !self.preferences.project.is_dir() {
-                self.open_sandbox()?;
-            }
-            return Ok(());
+            return self.after_dismissal();
         }
         // Keep a recoverable form on validation errors.
         self.dialog = Some(dialog.clone());
@@ -826,8 +1020,8 @@ impl App {
                     _ => {}
                 }
                 if key.code == KeyCode::Enter {
-                    self.dialog = self.recovery_dialog.take().map(|d| *d);
-                    return Ok(());
+                    self.close_dialog();
+                    return self.after_dismissal();
                 }
             }
             Dialog::Menu {
@@ -929,8 +1123,8 @@ impl App {
                     }
                 }
                 KeyCode::Enter => {
-                    if let Some(entry) = entries.get(*selected) {
-                        if entry.is_dir() {
+                    if let Some((entry, size)) = entries.get(*selected) {
+                        if size.is_none() {
                             return self.open_browser(*kind, entry.clone());
                         }
                         return match kind {
@@ -955,10 +1149,16 @@ impl App {
                 KeyCode::Tab | KeyCode::BackTab | KeyCode::Left | KeyCode::Right => {
                     *selected = 1 - *selected
                 }
+                KeyCode::PageDown | KeyCode::Down => {
+                    self.confirm_scroll.1 = self.confirm_scroll.1.saturating_add(4)
+                }
+                KeyCode::PageUp | KeyCode::Up => {
+                    self.confirm_scroll.1 = self.confirm_scroll.1.saturating_sub(4)
+                }
                 KeyCode::Enter => {
                     if *selected == 0 {
-                        self.dialog = None;
-                        return Ok(());
+                        self.close_dialog();
+                        return self.after_dismissal();
                     }
                     return self.confirm(action.clone());
                 }
@@ -979,7 +1179,11 @@ impl App {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if self.page == Page::Jobs && self.workbench.attached {
+        if self.page == Page::Jobs
+            && self.workbench.attached
+            && self.dialog.is_none()
+            && self.permissions.is_empty()
+        {
             if let Err(e) = self.terminal_input(serde_json::json!({"action":"input","text":text})) {
                 self.error(e);
             }
@@ -989,6 +1193,13 @@ impl App {
         if !self.permissions.is_empty() {
             return;
         }
+        if self.dialog.is_none()
+            && matches!(self.page, Page::Chat | Page::Home)
+            && let Some(path) = crate::pictures::dropped(text)
+        {
+            self.name_picture(&path);
+            return;
+        }
         let accepted = match &mut self.dialog {
             Some(Dialog::Connection(form)) => form.fields[form.focus].insert(text, false),
             Some(Dialog::Input {
@@ -996,6 +1207,23 @@ impl App {
             }) => editor.insert(text, *multiline),
             Some(Dialog::Palette { query, .. }) => query.insert(text, false),
             None if self.page == Page::Chat => self.composer.insert(text, true),
+            Some(Dialog::PickModel { query, .. }) => query.insert(text, false),
+            None if self.page == Page::Home => {
+                self.set_page(Page::Chat);
+                self.composer.insert(text, true)
+            }
+            None if self.page == Page::Council => self.council_editor.insert(text, false),
+            None if self.page == Page::Contest && self.contest.shown().is_none() => {
+                self.contest.focus = 0;
+                self.contest_editor.insert(text, true)
+            }
+            None if self.page == Page::Relay => {
+                self.relay.focus = 3;
+                self.relay_editor.insert(text, true)
+            }
+            None if self.page == Page::Connections && self.source_search => {
+                self.source_query.insert(text, false)
+            }
             None if self.search_focus => self.session_search.insert(text, false),
             _ => true,
         };
@@ -1009,9 +1237,87 @@ impl App {
         }
     }
 
+    /// The wheel scrolls whatever is under the pointer.
+    fn wheel(&mut self, up: bool, x: u16, y: u16) -> Result<()> {
+        let press = |code| KeyEvent::new(code, KeyModifiers::NONE);
+        let page = if up {
+            KeyCode::PageUp
+        } else {
+            KeyCode::PageDown
+        };
+        let step = if up { KeyCode::Up } else { KeyCode::Down };
+        if !self.permissions.is_empty() {
+            return self.key(press(page));
+        }
+        if let Some(dialog) = &self.dialog {
+            let list = matches!(
+                dialog,
+                Dialog::Menu { .. }
+                    | Dialog::Palette { .. }
+                    | Dialog::PickModel { .. }
+                    | Dialog::Browser { .. }
+            );
+            return self.key(press(if list { step } else { page }));
+        }
+        match self.page {
+            Page::Chat => {
+                let over = |hit: &Hit| {
+                    self.hits.iter().any(|(r, h)| {
+                        r.contains((x, y).into())
+                            && std::mem::discriminant(h) == std::mem::discriminant(hit)
+                    })
+                };
+                if over(&Hit::Tool(0)) {
+                    self.tool_selected = if up {
+                        self.tool_selected.saturating_sub(1)
+                    } else {
+                        (self.tool_selected + 1).min(self.tools.len().saturating_sub(1))
+                    };
+                } else if up {
+                    self.chat_scroll = self.chat_scroll.saturating_add(3);
+                } else {
+                    self.chat_scroll = self.chat_scroll.saturating_sub(3);
+                }
+                Ok(())
+            }
+            Page::Council => {
+                let under = self.hits.iter().rev().find_map(|(r, h)| match h {
+                    Hit::Manage(action, state)
+                        if action == "council-focus" && r.contains((x, y).into()) =>
+                    {
+                        state["index"].as_u64()
+                    }
+                    _ => None,
+                });
+                if let Some(index) = under {
+                    self.council.focus = index as usize;
+                }
+                self.key(press(step))
+            }
+            // Scrolling reads on; it does not choose another result.
+            Page::Contest if self.contest.shown().is_some() => self.key(press(page)),
+            Page::Contest => Ok(()),
+            Page::Help | Page::Context | Page::Home => self.key(press(page)),
+            Page::Jobs if self.workbench.attached => self.key(press(page)),
+            _ => self.key(press(step)),
+        }
+    }
+
     pub fn mouse(&mut self, kind: MouseEventKind, x: u16, y: u16) -> Result<()> {
         if matches!(kind, MouseEventKind::Moved | MouseEventKind::Drag(_)) {
             self.motion.hover = Some((x, y));
+            // Dragging along the conversation's scrollbar follows the pointer.
+            if matches!(kind, MouseEventKind::Drag(MouseButton::Left)) && self.dialog.is_none() {
+                let bar = self.hits.iter().find_map(|(r, h)| match h {
+                    Hit::Manage(a, state) if a == "chat-scrollbar" && r.x.abs_diff(x) <= 1 => {
+                        Some(state.clone())
+                    }
+                    _ => None,
+                });
+                if let Some(bar) = bar {
+                    self.scroll_to(&bar, y);
+                }
+            }
             return Ok(());
         }
         if self.motion.splash().is_some() {
@@ -1022,14 +1328,7 @@ impl App {
             return Ok(());
         }
         if matches!(kind, MouseEventKind::ScrollUp | MouseEventKind::ScrollDown) {
-            return self.key(KeyEvent::new(
-                if kind == MouseEventKind::ScrollUp {
-                    KeyCode::PageUp
-                } else {
-                    KeyCode::PageDown
-                },
-                KeyModifiers::NONE,
-            ));
+            return self.wheel(kind == MouseEventKind::ScrollUp, x, y);
         }
         if kind != MouseEventKind::Down(MouseButton::Left) {
             return Ok(());
@@ -1052,6 +1351,12 @@ impl App {
                 self.home_action(index)?;
             }
             Some(Hit::Button(action)) => self.action(action)?,
+            Some(Hit::Manage(action, state)) if action == "chat-scrollbar" => {
+                self.scroll_to(&state, y)
+            }
+            Some(Hit::Manage(action, state)) => self.manager_action(&action, state)?,
+            Some(Hit::Source(index)) => self.open_source(index)?,
+            Some(Hit::SourceGroup(group)) => self.source_group(group),
             Some(Hit::ModelTab(tab)) => {
                 self.model_tab = tab;
                 self.model_selected = 0;
@@ -1079,6 +1384,11 @@ impl App {
                     self.dialog_key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))?;
                 }
             }
+            Some(Hit::Tool(index)) if self.dialog.is_none() => {
+                self.tool_selected = index;
+                self.tools_focus = self.page == Page::Chat;
+                self.action("tool-details")?;
+            }
             Some(Hit::Row(index)) => match &mut self.dialog {
                 Some(Dialog::Browser { selected, .. })
                 | Some(Dialog::PickModel { selected, .. }) => *selected = index,
@@ -1087,7 +1397,6 @@ impl App {
                     Page::Jobs => self.workbench.job_selected = index,
                     Page::Task => self.change_selected = index,
                     Page::Models => self.model_selected = index,
-                    Page::Connections => self.connection_selected = index,
                     Page::Sessions => self.session_selected = index,
                     Page::Settings => {
                         self.settings_selected = index;
@@ -1095,10 +1404,6 @@ impl App {
                         if let Some(global) = indexes.get(index) {
                             self.setting_action(*global)?;
                         }
-                    }
-                    Page::Chat => {
-                        self.tool_selected = index;
-                        self.tools_focus = true;
                     }
                     _ => {}
                 },

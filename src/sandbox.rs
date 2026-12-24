@@ -58,6 +58,44 @@ pub async fn probe() -> Isolation {
         }
     }
 }
+
+/// One line for Guided-mode check isolation, with the fix when the kernel policy
+/// (not a missing package) is what refuses it. Shared by `alt doctor` and the TUI.
+pub fn isolation_line(i: &Isolation) -> String {
+    if i.available {
+        return format!("available ({})", i.detail);
+    }
+    let fix = if ["Permission denied", "uid map", "not permitted"]
+        .iter()
+        .any(|s| i.detail.contains(s))
+    {
+        " Fix (once, as root): allow user namespaces for /usr/bin/bwrap with an AppArmor profile containing `userns,`, then `apparmor_parser -r` it; see README, Isolation. Until then Guided checks cannot run and nothing is verified. Full access checks run unisolated."
+    } else {
+        " Until this is fixed Guided checks cannot run and nothing is verified. Full access checks run unisolated."
+    };
+    format!(
+        "UNAVAILABLE. {}.{fix}",
+        i.detail.trim().trim_end_matches('.')
+    )
+}
+
+#[cfg(test)]
+mod isolation_line_tests {
+    #[test]
+    fn a_kernel_refusal_names_the_fix_and_says_nothing_is_verified() {
+        let line = super::isolation_line(&super::Isolation {
+            available: false,
+            detail: "Isolation is unavailable: bwrap: setting up uid map: Permission denied\n"
+                .into(),
+        });
+        assert!(!line.contains('\n'), "{line}");
+        assert!(line.starts_with("UNAVAILABLE"), "{line}");
+        assert!(
+            line.contains("userns,") && line.contains("nothing is verified"),
+            "{line}"
+        );
+    }
+}
 fn base() -> Command {
     let mut c = Command::new("bwrap");
     c.args([
@@ -169,7 +207,7 @@ pub async fn run(
         "Review only does not execute project code. Choose Guided changes to run isolated checks"
     );
     let (spec, hash, files) = {
-        let p = Project::open(&data, &cwd)?;
+        let p = Project::open_waiting(&data, &cwd)?;
         let spec = p
             .checks()?
             .into_iter()
@@ -370,24 +408,27 @@ pub async fn run(
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         crate::process::configure(&mut command);
+        // Guided's limits stay Guided's: Full access runs what the user can run.
         #[cfg(unix)]
-        unsafe {
-            command.pre_exec(|| {
-                // Bound generated files and open descriptors. Wall-time and output are bounded separately.
-                for (resource, limit) in [
-                    (nix::libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
-                    (nix::libc::RLIMIT_NOFILE, 256),
-                ] {
-                    let value = nix::libc::rlimit {
-                        rlim_cur: limit,
-                        rlim_max: limit,
-                    };
-                    if nix::libc::setrlimit(resource, &value) != 0 {
-                        return Err(std::io::Error::last_os_error());
+        if policy == Policy::Guided {
+            unsafe {
+                command.pre_exec(|| {
+                    // Bound generated files and open descriptors. Wall-time and output are bounded separately.
+                    for (resource, limit) in [
+                        (nix::libc::RLIMIT_FSIZE, 64 * 1024 * 1024),
+                        (nix::libc::RLIMIT_NOFILE, 256),
+                    ] {
+                        let value = nix::libc::rlimit {
+                            rlim_cur: limit,
+                            rlim_max: limit,
+                        };
+                        if nix::libc::setrlimit(resource, &value) != 0 {
+                            return Err(std::io::Error::last_os_error());
+                        }
                     }
-                }
-                Ok(())
-            });
+                    Ok(())
+                });
+            }
         }
         match command.spawn() {
             Err(e) => {
@@ -460,7 +501,7 @@ pub async fn run(
                         );
                     }
                     result.structured = Some(outcome);
-                    let p = Project::open(&data, &cwd)?;
+                    let p = Project::open_waiting(&data, &cwd)?;
                     crate::config::atomic_write(
                         &p.state
                             .join("check-reports")
@@ -490,7 +531,7 @@ pub async fn run(
         result.error = Some("The runner reported zero tests. Configure a check that actually exercises the required behavior.".into());
     }
     result.elapsed_ms = started.elapsed().as_millis();
-    Project::open(&data, &cwd)?.save_check(&result)?;
+    Project::open_waiting(&data, &cwd)?.save_check(&result)?;
     Ok(result)
 }
 pub fn suggested(cwd: &Path) -> Vec<CheckSpec> {
@@ -668,7 +709,7 @@ pub async fn terminal(
         }
     }
     result.elapsed_ms = started.elapsed().as_millis();
-    let p = Project::open(data, cwd)?;
+    let p = Project::open_waiting(data, cwd)?;
     crate::config::atomic_write(
         &p.state.join(format!("terminal-{}.json", result.id)),
         &serde_json::to_vec_pretty(&result)?,

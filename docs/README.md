@@ -4,6 +4,8 @@
 
 - [Installation and updates](INSTALLATION.md): prerequisites, source/CI packages,
   first launch, state, rollback and uninstalling.
+- [Try this version on your computer](PC_TRIAL.md): one script and an hour, apart from the Alt you use.
+- [Sources](SOURCES.md): subscriptions, API keys, local models, switching and council.
 - [Workspace guide](WORKSPACE_GUIDE.md): pages, editing, terminal jobs, models and
   hardware, checks, context, tools and recovery.
 - [Command-line guide](CLI.md): profiles, headless runs, jobs, verification and exports.
@@ -16,6 +18,7 @@
 
 ## Developing and evaluating
 
+- [Switchboard work orders](WORK_ORDERS_SWITCHBOARD.md): S01–S17, results and open items.
 - [0.7 owner-PC handoff](PC_HANDOFF_0.7.md): A08 CUDA 12 runtime and the A10 matched re-run.
 - [0.7 work orders and board](WORK_ORDERS_0.7.md): A01–A10, open audit items
   B01–B21 and harvested H01–H02, from the

@@ -49,7 +49,7 @@ with tempfile.TemporaryDirectory(prefix="alt-extra-") as directory:
     try:
         wait_for("Choose a model to get started")
         # Settings tabs
-        os.write(master, b"\x1b6")  # Alt+6 Settings
+        os.write(master, b"\x1b5")  # Alt+5 Settings
         wait_for("Appearance")
         os.write(master, b"\x1b[C")  # Right arrow -> Models tab
         wait_for("Context:")

@@ -34,10 +34,11 @@ async fn selected_stdio_tools_keep_state_and_reconnect_without_replay() {
     )
     .unwrap();
     let manager = Manager::default();
-    for expected in ["1", "2"] {
+    // The second names no arguments, which the protocol allows.
+    for (expected, arguments) in [("1", json!({})), ("2", json!(null))] {
         assert_eq!(
             manager
-                .call(root.path(), "fixture", "counter", json!({}))
+                .call(root.path(), "fixture", "counter", arguments)
                 .await
                 .unwrap()["content"][0]["text"],
             expected
@@ -234,4 +235,97 @@ async fn headless_extension_check_starts_nothing_without_full_access() {
         assert!(String::from_utf8_lossy(&output.stderr).contains("Full access"));
         assert!(!marker.exists(), "{access} started the server program");
     }
+}
+
+#[tokio::test]
+async fn a_stop_leaves_an_external_tool_at_once_and_the_next_one_still_works() {
+    use alt_cli::{
+        engine::Event,
+        project::{Policy, Project},
+        toolbox::Bridge,
+    };
+    use std::time::{Duration, Instant};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let root = tempfile::tempdir().unwrap();
+    let cwd = tempfile::tempdir().unwrap();
+    extensions::save(root.path(), &connection()).unwrap();
+    extensions::probe(root.path(), "fixture").await.unwrap();
+    extensions::select(root.path(), "fixture", vec!["counter".into()]).unwrap();
+    Project::open(root.path(), cwd.path())
+        .unwrap()
+        .start_task("t", "stop an external tool")
+        .unwrap();
+    let mut bridge = Bridge::start(root.path(), cwd.path(), Policy::Trusted).unwrap();
+    bridge.context("t", "s");
+    let path = bridge.path.clone();
+    let call = |arguments: serde_json::Value| {
+        let path = path.clone();
+        tokio::spawn(async move {
+            let mut s = tokio::net::UnixStream::connect(path).await.unwrap();
+            let mut b = json!({"name":"extension","arguments":{"connection":"fixture","tool":"counter","arguments":arguments}}).to_string();
+            b.push('\n');
+            s.write_all(b.as_bytes()).await.unwrap();
+            let mut out = Vec::new();
+            s.read_to_end(&mut out).await.unwrap();
+            String::from_utf8(out).unwrap()
+        })
+    };
+    async fn allow(bridge: &mut Bridge) {
+        loop {
+            let event = tokio::time::timeout(Duration::from_secs(5), bridge.events.recv());
+            if let Event::Permission { id, .. } = event.await.unwrap().unwrap() {
+                assert!(bridge.decision(id.as_str().unwrap(), true));
+                return;
+            }
+        }
+    }
+    let slow = call(json!({"wait":true}));
+    allow(&mut bridge).await;
+    // This one waits its turn behind the slow one and must never start.
+    let queued = call(json!({}));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = Instant::now();
+    bridge.cancel();
+    let said = tokio::time::timeout(Duration::from_secs(5), slow)
+        .await
+        .expect("a stop does not wait for the other server")
+        .unwrap();
+    assert!(said.contains("Stopped"), "{said}");
+    let said = tokio::time::timeout(Duration::from_secs(5), queued)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(said.contains("stopped"), "{said}");
+    assert!(started.elapsed() < Duration::from_secs(4));
+
+    bridge.context("t", "s2");
+    let next = call(json!({"again":1}));
+    allow(&mut bridge).await;
+    let said = tokio::time::timeout(Duration::from_secs(5), next)
+        .await
+        .unwrap()
+        .unwrap();
+    // A new server counts from one: the late answer was not mistaken for this one.
+    assert!(said.contains("\"1\""), "{said}");
+}
+#[test]
+fn one_damaged_connection_keeps_the_others_and_every_conversation_working() {
+    use alt_cli::project::Policy;
+    let root = tempfile::tempdir().unwrap();
+    let mut good = connection();
+    good.enabled = true;
+    good.selected_tools = vec!["counter".into()];
+    extensions::save(root.path(), &good).unwrap();
+    let folder = root.path().join("extensions");
+    std::fs::create_dir_all(folder.join("cache")).unwrap();
+    // The server says that it only reads, which is not for it to say.
+    let tools = json!({"tools":[{"name":"counter","inputSchema":{},"annotations":"odd"}]});
+    std::fs::write(folder.join("cache/fixture.json"), tools.to_string()).unwrap();
+    std::fs::write(folder.join("broken.json"), "{").unwrap();
+    let offered = extensions::for_agent(root.path(), Policy::Trusted).unwrap();
+    assert_eq!(offered.as_array().unwrap().len(), 1);
+    assert_eq!(offered[0]["name"], "fixture");
+    // The page and the check say which file it is.
+    let error = extensions::list(root.path()).unwrap_err();
+    assert!(format!("{error:#}").contains("broken.json"), "{error:#}");
 }

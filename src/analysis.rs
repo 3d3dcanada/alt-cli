@@ -61,6 +61,7 @@ pub async fn run(
     gap: Option<&Path>,
     cancel: crate::models::Cancel,
 ) -> Result<Value> {
+    profile.measurable()?;
     ensure!(
         profile.uncensored,
         "Live analysis uses an explicit uncensored/abliterated model"

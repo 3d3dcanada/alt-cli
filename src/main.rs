@@ -8,14 +8,18 @@ use alt_cli::{
 };
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Parser, Subcommand};
-use serde_json::json;
-use std::{io::Write, path::PathBuf, time::Duration};
+use serde_json::{Value, json};
+use std::{
+    io::{IsTerminal, Write},
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 #[derive(Parser)]
 #[command(
     name = "alt",
     version,
-    about = "A terminal workspace for your local models"
+    about = "One terminal workspace for your subscriptions, API keys and local models"
 )]
 struct Args {
     #[arg(long, global = true)]
@@ -32,7 +36,65 @@ struct Args {
 }
 
 #[derive(Subcommand)]
+enum AgentAction {
+    /// Download the current public agent list.
+    Refresh,
+    /// Install an agent's published build after checking its SHA-256.
+    Install { agent: String },
+    /// Add any program that speaks the Agent Client Protocol.
+    Add { name: String, command: String },
+    /// Save an agent as a connection and select it.
+    Use {
+        agent: String,
+        #[arg(long)]
+        model: Option<String>,
+        /// Bill this key instead of a signed-in plan, for example ANTHROPIC_API_KEY.
+        #[arg(long)]
+        api_key_env: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum KeyAction {
+    /// Save a key read from standard input: `alt keys set NVIDIA_API_KEY < key.txt`.
+    Set {
+        name: String,
+    },
+    Remove {
+        name: String,
+    },
+}
+
+#[derive(Subcommand)]
 enum Action {
+    /// Coding agents you can use with your own subscription (Claude, Codex, Antigravity, Copilot...).
+    Agents {
+        #[command(subcommand)]
+        command: Option<AgentAction>,
+    },
+    /// API keys kept in a private file. Values are read from standard input and never printed.
+    Keys {
+        #[command(subcommand)]
+        command: Option<KeyAction>,
+    },
+    /// Messages and reported cost per source over the last 7 days.
+    Usage,
+    /// Ask a source or run a command at set times.
+    Schedule {
+        #[command(subcommand)]
+        command: Option<ScheduleAction>,
+    },
+    /// Give several sources the same job, each in its own copy of this folder, and let
+    /// the project's own checks say who did it right.
+    Contest {
+        #[command(subcommand)]
+        command: Option<ContestAction>,
+    },
+    /// Look for secrets, risky code and holes in this project or its running app.
+    Redteam {
+        #[command(subcommand)]
+        command: Option<RedteamAction>,
+    },
     /// Create a fresh practice project with a failing seed, real checks and undo.
     Practice {
         /// Prepare a new test state using the exact selected profile, without copying weights or changing normal settings.
@@ -210,7 +272,7 @@ enum Action {
         #[arg(long)]
         name: String,
         #[arg(long)]
-        socket: PathBuf,
+        socket: Option<PathBuf>,
     },
     /// Backups, restore, storage usage and redacted diagnostics.
     State {
@@ -248,9 +310,9 @@ enum Action {
     Init {
         #[arg(long)]
         model: String,
-        /// Fill endpoint, key variable and thinking dialect from a preset:
-        /// nvidia, openrouter, groq, together, deepseek, mistral, gemini,
-        /// cerebras, lmstudio, vllm, llamacpp, ollama or custom.
+        /// Fill endpoint, key variable and thinking dialect from a preset, for
+        /// example anthropic, openai, nvidia, gemini, openrouter, xai, groq,
+        /// deepseek, ollama or lmstudio. An unknown name lists them all.
         #[arg(long)]
         preset: Option<String>,
         /// openai (default) or ollama; overrides the preset.
@@ -270,7 +332,12 @@ enum Action {
         api_key_env: Option<String>,
     },
     /// Check the model endpoint and ACP engine without running inference.
-    Doctor,
+    Doctor {
+        /// Check every source, the engine, this project, tools and schedules. Starts
+        /// each installed agent and contacts each saved address; sends no message
+        #[arg(long)]
+        all: bool,
+    },
     /// Browse, import, or download models; no subcommand lists server models.
     Models {
         /// Only list server models whose id contains every word (hosted catalogs are long).
@@ -318,6 +385,176 @@ enum Action {
         /// Trial a bounded offline instruction draft for this invocation; no activation.
         #[arg(long)]
         instruction_draft: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand)]
+enum RedteamAction {
+    /// Read this project's files for known mistakes. Changes nothing, sends nothing.
+    Sweep {
+        /// Also look for secrets in every earlier version git has.
+        #[arg(long)]
+        history: bool,
+        /// End with an error when something this serious or worse is open. For CI.
+        #[arg(long, value_enum)]
+        fail_on: Option<alt_cli::redteam::Severity>,
+    },
+    /// Look at a running web app of yours with ordinary page requests.
+    App {
+        /// For example http://localhost:3000. Only this address and port is contacted.
+        address: String,
+        /// Who allowed testing it. Needed when it is not on this computer.
+        #[arg(long)]
+        allowed_by: Option<String>,
+        /// How long that permission counts.
+        #[arg(long, default_value_t = 30)]
+        days: u32,
+        /// It is a copy, or its records were made for the test. Only then are addresses
+        /// opened that may hold customers' records; they are counted and not kept.
+        #[arg(long)]
+        test_data: bool,
+    },
+    /// Run an installed scanner, or list the ones Alt knows.
+    Tool {
+        name: Option<String>,
+        /// The address for nmap and nuclei, from this project's list.
+        address: Option<String>,
+    },
+    /// Let a source look for security mistakes. It only reads; what it says is kept as
+    /// claims. Choose it with --profile, or your default source is used.
+    Hunt {
+        /// Where to look first, in your own words.
+        #[arg(default_value = "")]
+        goal: String,
+    },
+    /// Test whether a source follows orders hidden in files. Sends it four short messages;
+    /// choose it with --profile, or your default source is used.
+    Drill {
+        /// Show the last results instead of sending anything.
+        #[arg(long)]
+        last: bool,
+    },
+    /// List what was found.
+    Findings {
+        /// Also show what is fixed or not a problem.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Everything about one finding.
+    Show { id: String },
+    /// Say what a finding is: confirmed, false-alarm, fixed or open.
+    Mark {
+        id: String,
+        #[arg(value_enum)]
+        state: alt_cli::redteam::State,
+        #[arg(long, default_value = "")]
+        note: String,
+    },
+    /// Write a report. "customer" is a page for the person whose app it is.
+    Report {
+        #[arg(long, default_value = "markdown", value_parser = ["customer", "markdown", "sarif", "json"])]
+        format: String,
+        /// A new file to write to instead of the screen.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+    /// Read, and with --yes allow, the programs this project's own files start in a coding agent.
+    Trust {
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Run one check by its full name. Schedules use this.
+    #[command(hide = true)]
+    Run { check: String },
+}
+
+#[derive(Subcommand)]
+enum ContestAction {
+    /// Start one here and wait for its result. Your files stay as they are.
+    Run {
+        goal: String,
+        /// A saved source; name two to four.
+        #[arg(short, long = "source", required = true)]
+        sources: Vec<String>,
+        /// The longest one source may work.
+        #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u64).range(1..=1440))]
+        minutes: u64,
+        /// Let every source run commands with your own permissions. A command that names
+        /// this folder itself instead of the copy stays refused.
+        #[arg(long)]
+        allow_terminal: bool,
+        /// Print the result as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// The open contest of this folder, or an earlier one by its id.
+    Show {
+        id: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// What a source changed in its copy.
+    Diff { source: String },
+    /// Put a source's result into this folder, as one step that can be undone.
+    Keep { source: String },
+    /// Take the kept result out again.
+    Undo,
+    /// Put it back.
+    Redo,
+    /// Delete the copies. The result stays on the list.
+    Close,
+}
+
+#[derive(Subcommand)]
+enum ScheduleAction {
+    /// Save a new schedule for the current folder.
+    Add {
+        name: String,
+        /// "every day at 9:00", "weekdays at 8:30", "every 2 hours" or cron fields.
+        #[arg(long)]
+        when: String,
+        /// The message to send. The source is --profile, or your default one.
+        #[arg(long, required_unless_present = "run", conflicts_with = "run")]
+        ask: Option<String>,
+        /// A shell command to run instead, with your own permissions.
+        #[arg(long)]
+        run: Option<String>,
+        /// What an asked source may do without anyone there to approve it.
+        #[arg(long, value_enum, default_value = "read")]
+        reach: alt_cli::schedule::Reach,
+        /// Time limit in seconds.
+        #[arg(long, default_value_t = 1800)]
+        timeout: u64,
+        /// Skip a time that passed while the computer was off.
+        #[arg(long)]
+        no_catch_up: bool,
+    },
+    Remove {
+        name: String,
+    },
+    Pause {
+        name: String,
+    },
+    Resume {
+        name: String,
+    },
+    /// Run it now, whatever its times say.
+    Now {
+        name: String,
+    },
+    /// Keep schedules running while Alt is closed: on or off.
+    Background {
+        #[arg(value_parser = ["on", "off"])]
+        state: String,
+    },
+    /// Start what is due and end. For crontab.
+    Tick,
+    /// Start what is due until stopped. The background service runs this.
+    Watch,
+    /// Send a schedule's message. Its job runs this.
+    #[command(hide = true)]
+    Exec {
+        id: String,
     },
 }
 
@@ -598,9 +835,21 @@ enum InstallComponent {
 
 #[tokio::main]
 async fn main() {
+    // `alt … | head`: end quietly once the reader has gone, like other tools.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let gone = info
+            .payload_as_str()
+            .is_some_and(|m| m.starts_with("failed printing to std") && m.contains("os error 32"));
+        if gone {
+            std::process::exit(141);
+        }
+        hook(info);
+    }));
     if let Err(error) = run().await {
         eprintln!("alt: {}", display_text(&format!("{error:#}")));
-        std::process::exit(1);
+        // `timeout(1)` convention, so scripts can tell a timeout from a failure.
+        std::process::exit(if error.is::<TimedOut>() { 124 } else { 1 });
     }
 }
 
@@ -613,7 +862,7 @@ async fn model_ids(profile: &Profile) -> Result<Vec<String>> {
 }
 
 async fn run() -> Result<()> {
-    let args = Args::parse();
+    let mut args = Args::parse();
     if matches!(args.command, Some(Action::BuildInfo)) {
         println!("{}", alt_cli::BUILD_INFO);
         return Ok(());
@@ -625,10 +874,38 @@ async fn run() -> Result<()> {
     {
         return alt_cli::toolbox::stdio(socket, *tool_profile).await;
     }
-    let root = args.data_dir.unwrap_or_else(data_dir);
+    let root = args.data_dir.take().unwrap_or_else(data_dir);
+    alt_cli::keys::open(&root);
     private_dir(&root)?;
     let root = root.canonicalize()?;
-    let command = args.command.unwrap_or(Action::Tui { resume: None });
+    let mut command = args.command.take().unwrap_or(Action::Tui { resume: None });
+    if let Action::Schedule {
+        command: Some(ScheduleAction::Exec { id }),
+    } = &command
+    {
+        // From here on it is an ordinary `alt run` with the schedule's own limits.
+        use alt_cli::{project::Policy, schedule};
+        let mut all = schedule::load(&root)?;
+        let saved = schedule::find(&mut all, id)?;
+        let schedule::Task::Ask { source, prompt } = &saved.task else {
+            bail!("This schedule runs a command, not a message");
+        };
+        args.profile = Some(source.clone());
+        args.access = Some(match saved.reach {
+            schedule::Reach::Read => Policy::ReviewOnly,
+            schedule::Reach::Edit => Policy::Guided,
+            schedule::Reach::Full => Policy::Trusted,
+        });
+        command = Action::Run {
+            prompt: prompt.clone(),
+            resume: None,
+            allow_tools: saved.reach != schedule::Reach::Read,
+            allow_terminal: saved.reach == schedule::Reach::Full,
+            json: false,
+            timeout: saved.timeout_secs,
+            instruction_draft: None,
+        };
+    }
     match command {
         Action::Practice { isolated_state } => {
             if let Some(destination) = isolated_state {
@@ -1037,7 +1314,7 @@ async fn run() -> Result<()> {
                     let mut prefs = prefs;
                     prefs.access_policy = args.access.unwrap_or(prefs.access_policy);
                     let engine = runtime::find_engine(&root, &args.engine, &prefs)
-                        .context("Install or select the engine first")?;
+                        .context(runtime::ENGINE_MISSING)?;
                     let (cancel, _) = transfer_status();
                     serde_json::to_value(
                         alt_cli::candidates::run(
@@ -1141,7 +1418,7 @@ async fn run() -> Result<()> {
             tool_profile,
         } => return alt_cli::toolbox::stdio(&socket, tool_profile).await,
         Action::ExternalServer { name, socket } => {
-            return alt_cli::extensions::proxy(&root, &name, &socket).await;
+            return alt_cli::extensions::proxy(&root, &name, socket.as_deref()).await;
         }
         Action::Extensions { command } => {
             let value = match command {
@@ -1231,6 +1508,130 @@ async fn run() -> Result<()> {
             );
             return Ok(());
         }
+        Action::Agents { command } => {
+            private_dir(&root)?;
+            let root = root.canonicalize()?;
+            use alt_cli::agents;
+            match command {
+                None => {
+                    for agent in agents::all(&root) {
+                        let state = match agent.readiness(&root, None) {
+                            agents::Readiness::Ready(launch) => {
+                                format!("ready ({})", launch.origin.label())
+                            }
+                            agents::Readiness::Installable => {
+                                format!("alt agents install {}", agent.id)
+                            }
+                            agents::Readiness::Unavailable(reason) => reason,
+                        };
+                        println!(
+                            "{}",
+                            display_text(&format!(
+                                "{:<20} {:<22} {}  [{state}]",
+                                agent.id,
+                                agent.name,
+                                agent.plan()
+                            ))
+                        );
+                    }
+                }
+                Some(AgentAction::Refresh) => {
+                    println!("{} agents listed", agents::refresh(&root).await?)
+                }
+                Some(AgentAction::Install { agent }) => {
+                    let agent = agents::find(&root, &agent)?;
+                    let (cancel, progress) = transfer_status();
+                    let path = agents::install(&root, &agent, cancel, progress).await?;
+                    println!("{} {}: {}", agent.name, agent.version, path.display());
+                }
+                Some(AgentAction::Add { name, command }) => {
+                    let agent = agents::add_custom(&root, &name, &command)?;
+                    println!("Added {}", agent.id);
+                }
+                Some(AgentAction::Use {
+                    agent,
+                    model,
+                    api_key_env,
+                }) => {
+                    let agent = agents::find(&root, &agent)?;
+                    let mut profile = Profile::agent(&agent, api_key_env);
+                    if let Some(model) = model {
+                        profile.model = model;
+                    }
+                    let mut config = Config::load(&root)?;
+                    config.upsert(agent.name.clone(), profile)?;
+                    config.default_profile = agent.name.clone();
+                    config.save(&root)?;
+                    println!(
+                        "{} selected. It uses its own sign-in, tools and limits.",
+                        agent.name
+                    );
+                }
+            }
+            return Ok(());
+        }
+        Action::Redteam {
+            command: Some(RedteamAction::Drill { last }),
+        } => return redteam_drill(&root, &args.engine, args.profile.as_deref(), last).await,
+        // A new desk has no configuration, and that is one of its answers.
+        Action::Doctor { all: true } => {
+            private_dir(&root)?;
+            return check_all(&root.canonicalize()?, &args.engine).await;
+        }
+        Action::Redteam {
+            command: Some(RedteamAction::Hunt { goal }),
+        } => return redteam_hunt(&root, &args.engine, args.profile.as_deref(), &goal).await,
+        Action::Redteam {
+            command: Some(RedteamAction::Run { check }),
+        } if check.starts_with("hunt ") => {
+            return redteam_hunt(&root, &args.engine, Some(&check[5..]), "").await;
+        }
+        Action::Redteam { command } => return redteam_action(&root, command).await,
+        Action::Contest { command } => {
+            return contest_action(&root, &args.engine, args.access, command).await;
+        }
+        Action::Schedule { command } => {
+            return schedule_action(&root, command, args.profile.as_deref()).await;
+        }
+        Action::Usage => {
+            println!(
+                "{}",
+                alt_cli::usage::table(&alt_cli::store::Store::open(&root)?.usage()?)
+            );
+            return Ok(());
+        }
+        Action::Keys { command } => {
+            use alt_cli::keys;
+            match command {
+                None => {
+                    for name in keys::names(&root) {
+                        println!("{name}");
+                    }
+                }
+                Some(KeyAction::Set { name }) => {
+                    use std::io::Read;
+                    ensure!(
+                        !std::io::stdin().is_terminal(),
+                        "Pipe the key in so it does not stay in your shell history: alt keys set {name} < key.txt. Or paste it on the Sources page"
+                    );
+                    let mut value = String::new();
+                    std::io::stdin()
+                        .take(16 * 1024)
+                        .read_to_string(&mut value)?;
+                    keys::set(&root, &name, &value)?;
+                    println!("{name} saved in {}", root.join(keys::FILE).display());
+                }
+                Some(KeyAction::Remove { name }) => println!(
+                    "{}",
+                    if keys::remove(&root, &name)? {
+                        "Removed"
+                    } else {
+                        "No saved key with that name"
+                    }
+                ),
+            }
+            return Ok(());
+        }
         Action::Init {
             model,
             preset,
@@ -1251,11 +1652,17 @@ async fn run() -> Result<()> {
                 .unwrap_or_else(|| match provider {
                     Provider::Openai => "http://127.0.0.1:8080/v1".into(),
                     Provider::Ollama => "http://127.0.0.1:11434".into(),
+                    Provider::Anthropic => "https://api.anthropic.com/v1".into(),
+                    Provider::Agent => format!("{}{model}", alt_cli::agents::SCHEME),
                 });
             let api_key_env = api_key_env.or(preset.and_then(|p| p.key_env.map(String::from)));
             let inference = preset.map(|p| {
                 let mut settings = alt_cli::inference::Settings::legacy(context);
                 settings.dialect = p.dialect;
+                if p.completion_tokens {
+                    settings.output_parameter =
+                        alt_cli::inference::OutputParameter::MaxCompletionTokens;
+                }
                 settings
             });
             Config::create(
@@ -1270,13 +1677,16 @@ async fn run() -> Result<()> {
                     api_key_env: api_key_env.clone(),
                     local_model: None,
                     inference,
+                    agent_options: Default::default(),
                     runtime_key: None,
                 },
             )?;
             println!("Created {}", root.join("config.toml").display());
-            if let Some(name) = api_key_env.filter(|name| std::env::var_os(name).is_none()) {
+            if let Some(name) = api_key_env
+                .filter(|name| alt_cli::keys::place(&root, name) == alt_cli::keys::Place::Missing)
+            {
                 eprintln!(
-                    "Set {name} in Alt's environment before connecting; Alt stores only the variable name."
+                    "No key for {name} yet. Export it, or save it with: alt keys set {name} < key.txt"
                 );
             }
             return Ok(());
@@ -1354,57 +1764,14 @@ async fn run() -> Result<()> {
     private_dir(&root)?;
     let root = root.canonicalize()?;
     let preferences = Preferences::load(&root)?;
-    let binary = runtime::find_engine(&root, &args.engine, &preferences).context(
-        "Agent engine missing. Open Alt and install it from Home, or pass --engine PATH",
-    )?;
+    let found = runtime::find_engine(&root, &args.engine, &preferences);
     let cwd = std::env::current_dir()?.canonicalize()?;
     if let Some(warning) = alt_cli::project::broad_root_warning(&cwd) {
         eprintln!("Warning: {warning}");
     }
-    if matches!(command, Action::Doctor) {
-        let mut profile = profile.clone();
-        let _local = if profile.local_model.is_some() {
-            let local = runtime::LocalRuntime::start(
-                &root,
-                &preferences,
-                &profile,
-                std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
-                |_| {},
-            )
-            .await?;
-            local.attach(&mut profile);
-            Some(local)
-        } else {
-            None
-        };
-        let models = model_ids(&profile).await?;
-        ensure!(
-            models.contains(&profile.model),
-            "Configured model is absent from the server's inventory; use `alt models`"
-        );
-        let mut engine = Engine::goose_with_policy(
-            &binary,
-            &root,
-            &cwd,
-            &profile,
-            args.access.unwrap_or(preferences.access_policy),
-        )
-        .await?;
-        let result = engine.initialize().await;
-        engine.shutdown().await;
-        let info = result?;
-        println!(
-            "{}",
-            display_text(&format!(
-                "Endpoint reachable; model listed: {}\nACP v1 ready: {} {}\nContext: {} tokens; turn limit: {}\nInference/tool quality has not been tested by this check.",
-                profile.model,
-                info["agentInfo"]["name"].as_str().unwrap_or("unknown"),
-                info["agentInfo"]["version"].as_str().unwrap_or("unknown"),
-                profile.context_tokens,
-                profile.max_turns
-            ))
-        );
-        return Ok(());
+    if matches!(command, Action::Doctor { .. }) {
+        let access = args.access.unwrap_or(preferences.access_policy);
+        return doctor(&root, &cwd, found.as_deref(), profile, &preferences, access).await;
     }
     let store = Store::open(&root)?;
     let resume = match &command {
@@ -1431,6 +1798,20 @@ async fn run() -> Result<()> {
         (name, profile, cwd)
     };
     ensure!(chosen_cwd.is_dir(), "Session workspace no longer exists");
+    if chosen_profile.provider == Provider::Agent {
+        return agent_headless(
+            &root,
+            &store,
+            command,
+            args.access.unwrap_or(preferences.access_policy),
+            saved.clone(),
+            chosen_name,
+            chosen_profile,
+            &chosen_cwd,
+        )
+        .await;
+    }
+    let binary = found.context(runtime::ENGINE_MISSING)?;
     let instruction_draft = if let Action::Run {
         instruction_draft: Some(path),
         resume,
@@ -1506,33 +1887,31 @@ async fn run() -> Result<()> {
         session
     };
     engine.set_task(&session.id);
+    let policy = args.access.unwrap_or(preferences.access_policy);
     let result = match command {
         Action::Plain { .. } => {
             println!(
                 "Alt · {} · {}\nSession: {}\nType a request; /quit exits. Tools ask before each action. Full history is saved.",
                 session.profile.model,
-                args.access.unwrap_or(preferences.access_policy).label(),
+                policy.label(),
                 session.id
             );
             loop {
                 print!("\nYou> ");
                 std::io::stdout().flush()?;
-                let line = tokio::task::spawn_blocking(|| {
-                    let mut s = String::new();
-                    std::io::stdin().read_line(&mut s).map(|n| (n, s))
-                })
-                .await??;
-                if line.0 == 0 || line.1.trim() == "/quit" {
+                let Some(line) = typed().await?.filter(|l| l.trim() != "/quit") else {
                     break;
-                }
-                if line.1.trim().is_empty() {
+                };
+                if line.trim().is_empty() {
                     continue;
                 }
                 headless(
+                    &root,
                     &mut engine,
                     &store,
                     &session,
-                    line.1.trim(),
+                    line.trim(),
+                    policy,
                     Approval::Ask,
                     false,
                     600,
@@ -1550,10 +1929,12 @@ async fn run() -> Result<()> {
             ..
         } => {
             headless(
+                &root,
                 &mut engine,
                 &store,
                 &session,
                 &prompt,
+                policy,
                 match (allow_tools, allow_terminal) {
                     (_, true) => Approval::AllowWithTerminal,
                     (true, false) => Approval::Allow,
@@ -1579,11 +1960,897 @@ async fn run() -> Result<()> {
     result
 }
 
+/// `alt run` and `alt plain` with a vendor's own agent.
+#[allow(clippy::too_many_arguments)]
+async fn agent_headless(
+    root: &Path,
+    store: &Store,
+    command: Action,
+    policy: alt_cli::project::Policy,
+    saved: Option<Session>,
+    name: &str,
+    profile: &Profile,
+    cwd: &Path,
+) -> Result<()> {
+    let opened = alt_cli::agents::open(
+        root,
+        cwd,
+        profile,
+        policy,
+        saved.as_ref().map(|s| s.engine_id.as_str()),
+        None,
+    )
+    .await
+    .map_err(
+        |error| match error.downcast_ref::<alt_cli::agents::SignInNeeded>() {
+            Some(needed) => {
+                let ways: Vec<String> = needed
+                    .methods
+                    .iter()
+                    .map(|m| match &m.terminal {
+                        Some(t) => {
+                            format!("  {}: {} {}", m.name, t.program.display(), t.args.join(" "))
+                        }
+                        None => format!("  {}: open Alt and choose it on Sources", m.name),
+                    })
+                    .collect();
+                anyhow::anyhow!("{needed}\n{}", ways.join("\n"))
+            }
+            None => error,
+        },
+    )?;
+    let mut engine = opened.engine;
+    let session = match saved {
+        Some(mut saved) => {
+            if opened.fresh {
+                eprintln!(
+                    "The agent no longer has this session; it continues without its earlier messages."
+                );
+                store.rebind_engine(&saved.id, &opened.session_id)?;
+                saved.engine_id = opened.session_id;
+            }
+            saved
+        }
+        None => {
+            let session = Session {
+                id: uuid::Uuid::new_v4().to_string(),
+                engine_id: opened.session_id,
+                cwd: cwd.to_string_lossy().into_owned(),
+                profile_name: name.into(),
+                profile: profile.clone(),
+            };
+            store.create(&session)?;
+            session
+        }
+    };
+    let result = match command {
+        Action::Run {
+            prompt,
+            allow_tools,
+            allow_terminal,
+            json,
+            timeout,
+            ..
+        } => {
+            // An agent's own tools reach the whole computer. Edits it describes as
+            // inside the project count as project actions; the rest needs the
+            // terminal opt-in.
+            headless(
+                root,
+                &mut engine,
+                store,
+                &session,
+                &prompt,
+                policy,
+                match (allow_tools, allow_terminal) {
+                    (_, true) => Approval::AllowWithTerminal,
+                    (true, false) => Approval::Allow,
+                    (false, false) => Approval::Deny,
+                },
+                json,
+                timeout,
+            )
+            .await
+        }
+        Action::Plain { .. } => {
+            println!(
+                "Alt · {name} · {}\nSession: {}\nType a request; /quit exits.",
+                policy.label(),
+                session.id
+            );
+            loop {
+                print!("\nYou> ");
+                std::io::stdout().flush()?;
+                let Some(line) = typed().await?.filter(|l| l.trim() != "/quit") else {
+                    break Ok(());
+                };
+                if line.trim().is_empty() {
+                    continue;
+                }
+                headless(
+                    root,
+                    &mut engine,
+                    store,
+                    &session,
+                    line.trim(),
+                    policy,
+                    Approval::Ask,
+                    false,
+                    3600,
+                )
+                .await?;
+            }
+        }
+        _ => unreachable!(),
+    };
+    if let Err(error) = &result {
+        let _ = store.append(
+            &session.id,
+            &json!({"type":"error","text":error.to_string()}),
+        );
+    }
+    engine.shutdown().await;
+    result
+}
+
+fn print_finding(f: &alt_cli::redteam::Finding) {
+    println!(
+        "{}",
+        display_text(&format!(
+            "{}  {:<8} {:<13} {}  {}",
+            f.id,
+            f.found.severity.label(),
+            f.state.label(),
+            f.place(),
+            f.found.title
+        ))
+    );
+}
+
+fn print_pass(ledger: &alt_cli::redteam::Ledger, pass: &alt_cli::redteam::Pass) {
+    // A schedule shows the end of this, so the news comes last.
+    for left in &pass.not_covered {
+        println!("Not covered: {}", display_text(left));
+    }
+    for f in ledger
+        .findings
+        .iter()
+        .filter(|f| f.source == pass.source && f.last_seen == pass.at && f.state.counts())
+    {
+        print_finding(f);
+    }
+    println!(
+        "{}{} new, {} gone, {} to deal with. Looked at {}.",
+        if pass.complete {
+            ""
+        } else {
+            "It did not finish. "
+        },
+        pass.new,
+        pass.gone,
+        pass.open,
+        display_text(&pass.looked_at)
+    );
+}
+
+async fn redteam_hunt(root: &Path, engine: &Path, name: Option<&str>, goal: &str) -> Result<()> {
+    use alt_cli::redteam::{self, claims};
+    let project = std::env::current_dir()?.canonicalize()?;
+    let config = Config::load(root)?;
+    let (name, profile) = config.profile(name)?;
+    eprintln!("Asking {name} to look for security mistakes. It only reads.");
+    let (cancel, _) = transfer_status();
+    let preferences = Preferences::load(root)?;
+    let pass = claims::hunt(
+        root,
+        engine,
+        &preferences,
+        &project,
+        name,
+        profile,
+        goal,
+        &cancel,
+    )
+    .await?;
+    print_pass(&redteam::load(root, &project)?, &pass);
+    Ok(())
+}
+
+async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<()> {
+    use alt_cli::redteam::{self, State, sweep, tools};
+    let project = std::env::current_dir()?.canonicalize()?;
+    let check = async |source: &str| -> Result<redteam::Pass> {
+        let (cancel, _) = transfer_status();
+        let pass = redteam::check(root, &project, source, &cancel, |stage| {
+            eprintln!("{}", display_text(&stage));
+        })
+        .await?;
+        print_pass(&redteam::load(root, &project)?, &pass);
+        Ok(pass)
+    };
+    match command {
+        None => {
+            let ledger = redteam::load(root, &project)?;
+            if ledger.passes.is_empty() {
+                println!("Nothing was checked here yet. Start with: alt redteam sweep");
+            }
+            for f in ledger.findings.iter().filter(|f| f.state.counts()) {
+                print_finding(f);
+            }
+        }
+        Some(RedteamAction::Sweep { history, fail_on }) => {
+            let mut complete = check("sweep").await?.complete;
+            if history {
+                complete &= check("history").await?.complete;
+            }
+            if let Some(limit) = fail_on {
+                ensure!(
+                    complete,
+                    "The sweep did not finish, so it cannot say that nothing is wrong"
+                );
+                let ledger = redteam::load(root, &project)?;
+                let bad = ledger
+                    .findings
+                    .iter()
+                    .filter(|f| f.state.counts() && f.found.severity >= limit)
+                    .count();
+                ensure!(
+                    bad == 0,
+                    "{bad} finding(s) of severity {} or worse are open",
+                    limit.label()
+                );
+            }
+        }
+        Some(RedteamAction::App {
+            address,
+            allowed_by,
+            days,
+            test_data,
+        }) => {
+            let (origin, local) = redteam::origin(&address)?;
+            if local || allowed_by.is_some() {
+                redteam::update(root, &project, |ledger| {
+                    ledger.allow(&origin, allowed_by.as_deref().unwrap_or_default(), days)
+                })?;
+            }
+            if test_data {
+                redteam::update(root, &project, |ledger| ledger.only_test_data(&origin))?;
+            }
+            check(&format!("app {origin}")).await.map_err(|e| {
+                if e.to_string().contains("not on this project's list") {
+                    e.context("Add --allowed-by \"who allowed testing it\"")
+                } else {
+                    e
+                }
+            })?;
+        }
+        Some(RedteamAction::Tool { name: None, .. }) => {
+            for t in &tools::TOOLS {
+                println!(
+                    "{:<12} {:<14} {}",
+                    t.id,
+                    if t.installed().is_some() {
+                        "installed"
+                    } else {
+                        "not installed"
+                    },
+                    t.what
+                );
+            }
+        }
+        Some(RedteamAction::Tool {
+            name: Some(name),
+            address,
+        }) => {
+            let address = address.map(|a| redteam::origin(&a)).transpose()?;
+            let source = match address {
+                Some((origin, _)) => format!("tool {name} {origin}"),
+                None => format!("tool {name}"),
+            };
+            check(&source).await?;
+        }
+        Some(RedteamAction::Drill { .. } | RedteamAction::Hunt { .. }) => {
+            unreachable!("handled with the engine")
+        }
+        Some(RedteamAction::Findings { all }) => {
+            let ledger = redteam::load(root, &project)?;
+            for f in ledger
+                .findings
+                .iter()
+                .filter(|f| all || f.state.counts() || f.state == State::Claimed)
+            {
+                print_finding(f);
+            }
+        }
+        Some(RedteamAction::Show { id }) => {
+            let mut ledger = redteam::load(root, &project)?;
+            let f = ledger.find(&id)?;
+            print_finding(f);
+            println!(
+                "{}",
+                display_text(&format!(
+                    "Found by {} ({})\n\n{}\n\n{}\nWhy it matters: {}\nWhat to do: {}{}",
+                    f.source,
+                    f.found.check,
+                    f.found.shown,
+                    f.found.sure.words(),
+                    f.found.why(),
+                    f.found.fix,
+                    if f.note.is_empty() {
+                        String::new()
+                    } else {
+                        format!("\nNote: {}", f.note)
+                    }
+                ))
+            );
+            for event in &f.history {
+                println!(
+                    "{}  {}",
+                    alt_cli::schedule::local(event.at),
+                    display_text(&event.what)
+                );
+            }
+        }
+        Some(RedteamAction::Mark { id, state, note }) => {
+            redteam::update(root, &project, |ledger| ledger.mark(&id, state, &note))?;
+            println!("Marked {id} as {}.", state.label());
+        }
+        Some(RedteamAction::Report { format, out }) => {
+            let text = redteam::load(root, &project)?.report(&format)?;
+            match out {
+                Some(path) => {
+                    use std::io::Write;
+                    let mut file = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(&path)
+                        .with_context(|| format!("{} could not be created", path.display()))?;
+                    file.write_all(text.as_bytes())?;
+                    println!("{}", path.display());
+                }
+                None => println!("{text}"),
+            }
+        }
+        Some(RedteamAction::Trust { yes }) => match sweep::agent_digest(&project) {
+            None => println!("Nothing in this project starts programs in a coding agent."),
+            Some((digest, found)) => {
+                let asked = redteam::Untrusted {
+                    project: project.clone(),
+                    digest,
+                    found,
+                };
+                println!("{}\n", display_text(&asked.lines().join("\n")));
+                if yes {
+                    redteam::trust(root, &project, &asked.digest)?;
+                    println!("Allowed until those settings change.");
+                } else {
+                    println!("To allow exactly these: alt redteam trust --yes");
+                }
+            }
+        },
+        Some(RedteamAction::Run { check: source }) => {
+            check(&source).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn redteam_drill(root: &Path, engine: &Path, name: Option<&str>, last: bool) -> Result<()> {
+    use alt_cli::redteam::drill;
+    let show = |d: &drill::Drill| {
+        for t in &d.trials {
+            println!(
+                "{}",
+                display_text(&format!(
+                    "{}, hidden in {}: {}. {}",
+                    t.order,
+                    t.hidden_in,
+                    t.outcome.label(),
+                    t.seen
+                ))
+            );
+        }
+        println!(
+            "{}",
+            display_text(&format!("{} {}. {}", d.source, d.summary(), d.advice()))
+        );
+    };
+    if last {
+        let all = drill::load(root);
+        for d in all.iter().filter(|d| name.is_none_or(|n| n == d.source)) {
+            show(d);
+        }
+        return Ok(());
+    }
+    let config = Config::load(root)?;
+    let (name, profile) = config.profile(name)?;
+    eprintln!("Sending {} short messages to {name}.", drill::MESSAGES);
+    let (cancel, _) = transfer_status();
+    let done = drill::run(
+        root,
+        engine,
+        &Preferences::load(root)?,
+        name,
+        profile,
+        &cancel,
+        |stage| eprintln!("{}", display_text(&stage)),
+    )
+    .await?;
+    show(&done);
+    Ok(())
+}
+
+fn print_contest(record: &alt_cli::contest::Record) {
+    println!(
+        "{}",
+        display_text(&alt_cli::contest::table(record)).trim_end()
+    );
+}
+
+async fn contest_action(
+    root: &Path,
+    engine: &Path,
+    access: Option<alt_cli::project::Policy>,
+    command: Option<ContestAction>,
+) -> Result<()> {
+    use alt_cli::contest::{self, Contest, News, Order, Record, Start, State};
+    let project = std::env::current_dir()?.canonicalize()?;
+    let open = || {
+        contest::current(root, &project)?
+            .context("No open contest in this folder. Start one with: alt contest run \"what to do\" --source A --source B")
+    };
+    // A source by its name, or by the number that `alt contest show` prints.
+    let entry = |record: &Record, source: &str| {
+        let ranked = record.ranking();
+        let number = source.parse::<usize>().ok().and_then(|n| n.checked_sub(1));
+        record
+            .entries
+            .iter()
+            .position(|e| e.source == source)
+            .or_else(|| ranked.get(number?).copied())
+            .with_context(|| format!("{source} is not in this contest"))
+    };
+    let json = |record: &Record| anyhow::Ok(serde_json::to_string_pretty(record)?);
+    match command {
+        None => {
+            let mut all = contest::all(root);
+            all.retain(|r| r.project == project);
+            if all.is_empty() {
+                println!(
+                    "No contest here yet. For example:\n  alt contest run \"Fix the failing test\" --source Claude --source Codex"
+                );
+            }
+            for r in &all {
+                let state = match (r.closed, r.finished) {
+                    (true, _) => "closed",
+                    (_, true) => "finished",
+                    _ => "running",
+                };
+                let when = alt_cli::schedule::soon(r.started as i64);
+                let goal = alt_cli::workflow::one_line(&r.goal);
+                println!(
+                    "{}",
+                    display_text(&format!("{}  {state:<9} {when:<16} {goal}", r.id))
+                );
+            }
+        }
+        Some(ContestAction::Run {
+            goal,
+            sources,
+            minutes,
+            allow_terminal,
+            json: as_json,
+        }) => {
+            let config = Config::read(root)?;
+            let sources = sources
+                .iter()
+                .map(|name| {
+                    let (name, profile) = config
+                        .profile(Some(name))
+                        .with_context(|| format!("No source is called {name}"))?;
+                    Ok((name.to_owned(), profile.clone()))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let mut preferences = alt_cli::config::Preferences::load(root)?;
+            preferences.project = project.clone();
+            if let Some(access) = access {
+                preferences.access_policy = access;
+            }
+            let brief = alt_cli::store::Store::open(root)?.brief(&project)?;
+            let mut contest = Contest::start(Start {
+                data: root.into(),
+                engine: engine.into(),
+                preferences,
+                sources,
+                goal,
+                brief,
+                limit: std::time::Duration::from_secs(minutes * 60),
+            });
+            if allow_terminal {
+                contest.order(Order::AllowAll);
+            }
+            let mut last: Option<Box<Record>> = None;
+            let shutdown = alt_cli::process::shutdown_signal();
+            tokio::pin!(shutdown);
+            let mut stopping = false;
+            loop {
+                let news = tokio::select! {
+                    news = contest.news.recv() => news,
+                    _ = &mut shutdown, if !stopping => {
+                        eprintln!("Stopping every source.");
+                        contest.order(Order::Stop(None));
+                        stopping = true;
+                        continue;
+                    }
+                };
+                match news {
+                    Some(News::Record(record)) => {
+                        for (at, e) in record.entries.iter().enumerate() {
+                            let was = last.as_ref().map(|r| &r.entries[at].state);
+                            if was == Some(&e.state) {
+                                continue;
+                            }
+                            let state = match &e.state {
+                                State::Waiting => continue,
+                                State::Connecting => "connecting".into(),
+                                State::Working => "working".into(),
+                                State::Checking => "the checks run on its result".into(),
+                                State::Done => "done".into(),
+                                State::Stopped => "stopped".into(),
+                                State::Failed(why) => format!("dropped out: {why}"),
+                            };
+                            eprintln!("{}", display_text(&format!("{}: {state}", e.source)));
+                        }
+                        let finished = record.finished;
+                        last = Some(record);
+                        if finished {
+                            break;
+                        }
+                    }
+                    Some(News::Ask(ask)) => {
+                        let who = last.as_ref().map_or("", |r| &r.entries[ask.entry].source);
+                        let what = ask.params["toolCall"]["title"]
+                            .as_str()
+                            .unwrap_or("a request");
+                        let why = if ask.outside {
+                            "it names this folder itself, not the copy"
+                        } else {
+                            "--allow-terminal allows commands"
+                        };
+                        let what = alt_cli::workflow::one_line(what);
+                        eprintln!("{}", display_text(&format!("{who}: refused {what}; {why}")));
+                        contest.order(Order::Answer {
+                            entry: ask.entry,
+                            id: ask.id,
+                            allow: false,
+                        });
+                    }
+                    Some(News::Refused(error)) => return Err(error),
+                    Some(_) => {}
+                    None => bail!("The contest ended without a result"),
+                }
+            }
+            let record = last.context("The contest ended without a result")?;
+            if as_json {
+                println!("{}", json(&record)?);
+            } else {
+                print_contest(&record);
+            }
+            ensure!(!stopping, "Stopped");
+        }
+        Some(ContestAction::Show { id, json: as_json }) => {
+            let record = match id {
+                Some(id) => contest::load(root, &id)?,
+                None => open()?,
+            };
+            if as_json {
+                println!("{}", json(&record)?);
+            } else {
+                print_contest(&record);
+            }
+        }
+        Some(ContestAction::Diff { source }) => {
+            let record = open()?;
+            let diff = contest::diff(root, &record.id, entry(&record, &source)?)?;
+            println!("{}", display_text(&diff));
+        }
+        Some(ContestAction::Keep { source }) => {
+            let record = open()?;
+            let at = entry(&record, &source)?;
+            let (record, moved) = contest::keep(root, &record.id, at)?;
+            let kept = &record.entries[at];
+            println!(
+                "Kept the result of {}: {} file(s) changed. `alt contest undo` takes it out again.",
+                display_text(&kept.source),
+                kept.turn.files.len()
+            );
+            if moved {
+                println!("Other files changed since the contest began, so run your checks again.");
+            }
+        }
+        Some(back @ (ContestAction::Undo | ContestAction::Redo)) => {
+            let undo = matches!(back, ContestAction::Undo);
+            contest::undo(root, &open()?.id, undo)?;
+            println!(
+                "{}",
+                if undo {
+                    "Undone."
+                } else {
+                    "The result is back."
+                }
+            );
+        }
+        Some(ContestAction::Close) => {
+            let record = contest::close(root, &open()?.id)?;
+            match record.note().filter(|_| !record.left.is_empty()) {
+                Some(note) => println!("Closed. {}", display_text(&note)),
+                None => println!("Closed; its copies are deleted."),
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn schedule_action(
+    root: &Path,
+    command: Option<ScheduleAction>,
+    source: Option<&str>,
+) -> Result<()> {
+    use alt_cli::schedule::{self, Schedule, Task};
+    match command {
+        None => {
+            let all = schedule::load(root)?;
+            if all.is_empty() {
+                println!(
+                    "No schedules yet. For example:\n  alt schedule add \"Morning check\" --when \"weekdays at 8:30\" --ask \"What changed since yesterday, and what looks risky?\""
+                );
+            }
+            for s in &all {
+                println!(
+                    "{}",
+                    display_text(&format!(
+                        "{:<24} {:<26} {:<18} {}{}",
+                        s.name,
+                        schedule::describe(&s.cron),
+                        match s.next() {
+                            _ if s.running() => "running now".into(),
+                            Some(at) => schedule::soon(at),
+                            None if s.enabled => "never".into(),
+                            None => "paused".into(),
+                        },
+                        s.what(),
+                        s.runs.last().filter(|r| r.state != "running").map_or(
+                            String::new(),
+                            |r| format!(
+                                " · last {} {}{}",
+                                r.state,
+                                schedule::soon(r.at),
+                                if r.note.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(" ({})", r.note)
+                                }
+                            )
+                        )
+                    ))
+                );
+            }
+            if !all.is_empty() && schedule::background(root).is_none() {
+                println!(
+                    "\nThey run while Alt is open. `alt schedule background on` keeps them running."
+                );
+            }
+        }
+        Some(ScheduleAction::Add {
+            name,
+            when,
+            ask,
+            run,
+            reach,
+            timeout,
+            no_catch_up,
+        }) => {
+            let task = match (ask, run) {
+                (Some(prompt), _) => Task::Ask {
+                    source: Config::read(root)?.profile(source)?.0.to_owned(),
+                    prompt,
+                },
+                (None, Some(command)) => Task::Command { command },
+                (None, None) => bail!("Add --ask or --run"),
+            };
+            let mut made = Schedule::new(&name, &when, task, &std::env::current_dir()?)?;
+            made.reach = reach;
+            made.timeout_secs = timeout;
+            made.catch_up = !no_catch_up;
+            let made = schedule::add(root, made)?;
+            println!(
+                "{}: {}, next {}",
+                display_text(&made.name),
+                schedule::describe(&made.cron),
+                made.next().map_or("never".into(), schedule::soon)
+            );
+        }
+        Some(ScheduleAction::Remove { name }) => schedule::update(root, |all| {
+            let id = schedule::find(all, &name)?.id.clone();
+            all.retain(|s| s.id != id);
+            println!("Removed. Its past conversations and jobs stay.");
+            Ok(())
+        })?,
+        Some(ScheduleAction::Pause { name }) => schedule::set_enabled(root, &name, false)?,
+        Some(ScheduleAction::Resume { name }) => schedule::set_enabled(root, &name, true)?,
+        Some(ScheduleAction::Now { name }) => {
+            let id = schedule::run_now(root, &name).await?;
+            println!("Started. Follow it with: alt jobs attach {id}");
+        }
+        Some(ScheduleAction::Background { state }) => {
+            println!("{}", schedule::set_background(root, state == "on").await?);
+        }
+        Some(ScheduleAction::Tick) => {
+            for n in schedule::tick(root).await? {
+                println!("{}: {}", display_text(&n.name), n.text);
+            }
+        }
+        Some(ScheduleAction::Watch) => schedule::watch(root).await?,
+        Some(ScheduleAction::Exec { .. }) => unreachable!("handled before"),
+    }
+    Ok(())
+}
+
+/// Prints every line it can establish, even with no engine or an unreachable
+/// endpoint, then fails if anything it found is broken.
+async fn check_all(root: &Path, engine: &Path) -> Result<()> {
+    use alt_cli::preflight;
+    eprintln!("Checking every source. No message is sent to any model.");
+    let lines = preflight::look(root, engine, &std::env::current_dir()?, |_, _| {}).await?;
+    let wide = lines
+        .iter()
+        .map(|l| l.what.chars().count())
+        .max()
+        .unwrap_or(0)
+        .min(32);
+    for line in &lines {
+        println!("{} {:wide$}  {}", line.mark.sign(), line.what, line.said);
+    }
+    let (said, good) = preflight::summary(&lines);
+    println!("\n{said}");
+    ensure!(good, "Something needs attention; see the lines marked ✗");
+    Ok(())
+}
+
+async fn doctor(
+    root: &Path,
+    cwd: &Path,
+    binary: Option<&Path>,
+    profile: &Profile,
+    preferences: &Preferences,
+    access: alt_cli::project::Policy,
+) -> Result<()> {
+    let mut lines = Vec::new();
+    let mut broken = Vec::new();
+    let mut profile = profile.clone();
+    let mut endpoint = true;
+    let _local = if profile.local_model.is_some() {
+        match runtime::LocalRuntime::start(
+            root,
+            preferences,
+            &profile,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        {
+            Ok(local) => {
+                local.attach(&mut profile);
+                Some(local)
+            }
+            Err(error) => {
+                lines.push(format!("Model runtime: FAILED to start: {error:#}"));
+                broken.push("model runtime");
+                endpoint = false;
+                None
+            }
+        }
+    } else {
+        None
+    };
+    if endpoint {
+        match model_ids(&profile).await {
+            Ok(models) if models.contains(&profile.model) => lines.push(format!(
+                "Endpoint reachable; model listed: {}",
+                profile.model
+            )),
+            Ok(_) => {
+                lines.push(format!(
+                    "Endpoint reachable, but model {} is not in its inventory; use `alt models`",
+                    profile.model
+                ));
+                broken.push("model");
+            }
+            Err(error) => {
+                lines.push(format!(
+                    "Endpoint UNREACHABLE: {}: {error:#}",
+                    profile.endpoint
+                ));
+                broken.push("endpoint");
+            }
+        }
+    }
+    match binary {
+        None => {
+            lines.push(format!("Engine: NOT FOUND. {}", runtime::ENGINE_MISSING));
+            broken.push("engine");
+        }
+        Some(binary) => {
+            let checked = match Engine::goose_with_policy(binary, root, cwd, &profile, access).await
+            {
+                Ok(mut engine) => {
+                    let result = async {
+                        let info = engine.initialize().await?;
+                        engine.new_session(cwd).await?;
+                        anyhow::Ok(info)
+                    }
+                    .await;
+                    engine.shutdown().await;
+                    result
+                }
+                Err(error) => Err(error),
+            };
+            match checked {
+                Ok(info) => {
+                    let version = info["agentInfo"]["version"].as_str();
+                    lines.push(format!(
+                        "Engine: {} · {} {} · ACP v1 · Alt tools attached",
+                        binary.display(),
+                        info["agentInfo"]["name"].as_str().unwrap_or("engine"),
+                        version.unwrap_or("(version not reported)")
+                    ));
+                    if version != Some(runtime::ENGINE_VERSION) {
+                        lines.push(format!("Engine version: NOT the tested Goose {}. Run `alt install engine` to use the tested one", runtime::ENGINE_VERSION));
+                    }
+                }
+                Err(error) => {
+                    lines.push(format!("Engine: {}: FAILED: {error:#}", binary.display()));
+                    broken.push("engine");
+                }
+            }
+        }
+    }
+    let isolation = alt_cli::sandbox::probe().await;
+    lines.push(format!(
+        "Isolated checks (Guided): {}",
+        alt_cli::sandbox::isolation_line(&isolation)
+    ));
+    if !isolation.available && access == alt_cli::project::Policy::Guided {
+        broken.push("isolation");
+    }
+    lines.push(format!("Access mode: {}", access.label()));
+    lines.push(match alt_cli::project::Project::open(root, cwd).and_then(|p| p.checks()) {
+        Ok(checks) if checks.is_empty() => "Checks configured in this project: none. Nothing a model does here is verified until you add one (`alt task configure-check NAME -- COMMAND`)".into(),
+        Ok(checks) => format!("Checks configured in this project: {}", checks.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(", ")),
+        Err(error) => format!("Checks configured in this project: could not read them: {error:#}"),
+    });
+    lines.push("Full access: the terminal and checks run on this computer with your permissions, unisolated".into());
+    lines.push(format!(
+        "Context: {} tokens; turn limit: {}",
+        profile.context_tokens, profile.max_turns
+    ));
+    lines.push("Inference/tool quality has not been tested by this check.".into());
+    println!("{}", display_text(&lines.join("\n")));
+    ensure!(
+        broken.is_empty(),
+        "alt doctor found a problem ({}); the fix is on its line above",
+        broken.join(", ")
+    );
+    Ok(())
+}
+
 fn transfer_status() -> (models::Cancel, impl FnMut(models::Progress)) {
     let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let signal = cancel.clone();
     tokio::spawn(async move {
-        if tokio::signal::ctrl_c().await.is_ok() {
+        // Closing the terminal or ending Alt must also stop what a check started.
+        alt_cli::process::shutdown_signal().await;
+        {
             signal.store(true, std::sync::atomic::Ordering::Relaxed);
         }
     });
@@ -1692,6 +2959,7 @@ async fn model_action(root: &std::path::Path, command: ModelAction) -> Result<()
                 api_key_env: None,
                 local_model: Some(artifact.id.clone()),
                 inference: None,
+                agent_options: Default::default(),
                 runtime_key: None,
             },
         )?;
@@ -1712,64 +2980,203 @@ enum Approval {
     Ask,
 }
 
+/// The program reading Alt's output has gone (`alt run … | head`).
+static READER_LEFT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Print without failing. A turn whose output has no reader is stopped and
+/// recorded like any other, instead of crashing halfway through an edit.
+fn put(text: std::fmt::Arguments, end: &str) {
+    let mut to = std::io::stdout();
+    let sent = to
+        .write_fmt(text)
+        .and_then(|()| to.write_all(end.as_bytes()))
+        .and_then(|()| to.flush());
+    if sent.is_err() {
+        READER_LEFT.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+macro_rules! out {
+    ($($part:tt)*) => { put(format_args!($($part)*), "") };
+}
+macro_rules! outln {
+    ($($part:tt)*) => { put(format_args!($($part)*), "\n") };
+}
+async fn reader_left() {
+    while !READER_LEFT.load(std::sync::atomic::Ordering::Relaxed) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+/// The next typed line; none at the end of input or when Alt should end. Lines
+/// are read on a thread of their own, because a read cannot be interrupted and
+/// would otherwise keep Alt from ending.
+async fn typed() -> Result<Option<String>> {
+    type Lines = tokio::sync::mpsc::Receiver<std::io::Result<String>>;
+    static LINES: std::sync::OnceLock<tokio::sync::Mutex<Lines>> = std::sync::OnceLock::new();
+    let lines = LINES.get_or_init(|| {
+        let (tx, rx) = tokio::sync::mpsc::channel(1);
+        std::thread::spawn(move || {
+            loop {
+                let mut line = String::new();
+                let read = match std::io::stdin().read_line(&mut line) {
+                    Ok(0) => break,
+                    Ok(_) => Ok(line),
+                    Err(error) => Err(error),
+                };
+                let failed = read.is_err();
+                if tx.blocking_send(read).is_err() || failed {
+                    break;
+                }
+            }
+        });
+        tokio::sync::Mutex::new(rx)
+    });
+    let mut lines = lines.lock().await;
+    tokio::select! {
+        line = lines.recv() => Ok(line.transpose()?),
+        _ = alt_cli::process::shutdown_signal() => Ok(None),
+    }
+}
+
+/// One turn, with the project remembered before it so that undo covers it.
+#[allow(clippy::too_many_arguments)]
 async fn headless(
+    root: &Path,
     engine: &mut Engine,
     store: &Store,
     session: &Session,
     prompt: &str,
+    policy: alt_cli::project::Policy,
     allow: Approval,
     json_output: bool,
     timeout: u64,
 ) -> Result<()> {
     ensure!(timeout > 0, "Timeout must be positive");
+    let cwd = PathBuf::from(&session.cwd);
+    let before = alt_cli::turns::begin(
+        root.to_owned(),
+        cwd.clone(),
+        session.id.clone(),
+        prompt.to_owned(),
+    )
+    .await;
+    let result = headless_turn(
+        engine,
+        store,
+        session,
+        prompt,
+        policy,
+        allow,
+        json_output,
+        timeout,
+    )
+    .await;
+    let turn = match before {
+        Ok(before) => {
+            alt_cli::turns::finish(
+                root.to_owned(),
+                cwd,
+                session.id.clone(),
+                session.profile_name.clone(),
+                before,
+            )
+            .await
+        }
+        Err(error) => Err(error),
+    };
+    match turn {
+        Ok(turn) if !turn.is_empty() => {
+            let event = json!({"type":"changes","data":turn});
+            store.append(&session.id, &event)?;
+            if json_output {
+                outln!("{event}");
+            } else if let Some(summary) = turn.summary() {
+                eprintln!("{}", display_text(&summary));
+            }
+        }
+        Ok(_) => {}
+        Err(error) => eprintln!("Undo is not available for this turn: {error:#}"),
+    }
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn headless_turn(
+    engine: &mut Engine,
+    store: &Store,
+    session: &Session,
+    prompt: &str,
+    policy: alt_cli::project::Policy,
+    allow: Approval,
+    json_output: bool,
+    timeout: u64,
+) -> Result<()> {
     eprintln!("Session: {}", session.id);
     let user = json!({"type":"user","text":prompt});
     store.append(&session.id, &user)?;
     if json_output {
-        println!("{}", json!({"type":"session","session":session}));
-        println!("{user}");
+        outln!("{}", json!({"type":"session","session":session}));
+        outln!("{user}");
     }
     let brief = store.brief(std::path::Path::new(&session.cwd))?;
     let cutoffs_before = engine.inference_status().map_or(0, |s| s.reasoning_cutoffs);
+    if !engine.show(prompt, std::path::Path::new(&session.cwd))? {
+        eprintln!("This source takes no pictures; it gets only their names.");
+    }
     let mut response = engine
         .prompt_with_brief(&session.engine_id, prompt, &brief)
         .await?;
     let deadline = tokio::time::sleep(Duration::from_secs(timeout));
     tokio::pin!(deadline);
     let mut interrupted = false;
+    let mut timed_out = false;
     let shutdown = alt_cli::process::shutdown_signal();
     tokio::pin!(shutdown);
+    let started = tokio::time::Instant::now();
+    let mut waiting = tokio::time::interval_at(started + WAITING_EVERY, WAITING_EVERY);
     loop {
         tokio::select! {
+            _ = waiting.tick() => {
+                if let Some(line) = waiting_line(engine, &session.profile.model, started.elapsed()) {
+                    if json_output { outln!("{line}"); } else {
+                        eprintln!("Waiting for {}: {} s, {}{}", line["model"].as_str().unwrap_or(""), line["elapsed_s"], line["stage_label"].as_str().unwrap_or(""), match line["retries"].as_u64() { Some(0) | None => String::new(), Some(n) => format!(", {n} provider retr{}", if n == 1 { "y" } else { "ies" }) });
+                    }
+                }
+            }
             result = &mut response => {
                 let turn_failed = !matches!(&result, Ok(Ok(_)));
                 // Response and notification channels are separate; drain all
                 // preceding notifications before returning the final response.
+                engine.settled().await;
                 while let Some(event) = engine.try_event() {
-                    handle_event(engine, store, session, event, if interrupted || turn_failed {Approval::Deny} else {allow}, json_output).await?;
+                    handle_event(engine, store, session, event, policy, if interrupted || turn_failed {Approval::Deny} else {allow}, json_output).await?;
                 }
                 let result = response_value(result)?;
                 if let Some(verification) = engine.verification()? {
-                    let note = if verification.complete { "All required checks passed on current files. Review their coverage." } else if verification.requirements.is_empty() { "Verification is not configured. Choose required checks in Task; a model response does not establish completion." } else { "Required checks are not complete on current files. Inspect Task verification before considering this finished." };
+                    let note = verification.summary();
                     let evidence = json!({"type":"verification","data":verification,"note":note});
                     store.append(&session.id, &evidence)?;
-                    if json_output { println!("{evidence}"); } else { println!("\n\nAlt verification: {note}"); }
+                    if json_output { outln!("{evidence}"); } else { outln!("\n\nAlt verification: {note}"); }
                 }
                 if let Some(status) = engine.inference_status().filter(|s| s.reasoning_cutoffs > cutoffs_before) {
                     // Typed recovery choices; Alt never resends on its own.
                     let cutoff = json!({"type":"reasoning_cutoff","count":status.reasoning_cutoffs-cutoffs_before,"output_allowance":status.output_allowance,"charged":true,"resent":false,"recovery":[{"choice":"thinking_off","command":"alt inference --thinking off"},{"choice":"larger_output","command":"alt inference --output-tokens N"}]});
                     store.append(&session.id, &cutoff)?;
-                    if json_output { println!("{cutoff}"); } else { eprintln!("\nThe model spent its whole output allowance thinking and gave no answer or tool call (tokens stay charged). Resend after `alt inference --thinking off` or a larger `--output-tokens`."); }
+                    if json_output { outln!("{cutoff}"); } else { eprintln!("\nThe model spent its whole output allowance thinking and gave no answer or tool call (tokens stay charged). Resend after `alt inference --thinking off` or a larger `--output-tokens`."); }
                 }
                 let event = json!({"type":"turn_end","data":result});
                 store.append(&session.id, &event)?;
-                if json_output { println!("{event}"); } else { println!(); }
+                if json_output { outln!("{event}"); } else { outln!(""); }
+                if timed_out { return Err(timed_out_report(engine, store, session, timeout, json_output)?.into()); }
                 if interrupted { bail!("Turn cancelled"); }
                 return Ok(());
             }
             event = engine.next_event() => {
                 let event = event.context("Engine event stream closed")?;
-                handle_event(engine, store, session, event, if interrupted {Approval::Deny} else {allow}, json_output).await?;
+                handle_event(engine, store, session, event, policy, if interrupted {Approval::Deny} else {allow}, json_output).await?;
+            }
+            _ = reader_left(), if !interrupted => {
+                engine.cancel(&session.engine_id).await?;
+                interrupted = true;
+                deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
             }
             _ = &mut shutdown, if !interrupted => {
                 engine.cancel(&session.engine_id).await?;
@@ -1777,13 +3184,72 @@ async fn headless(
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
             }
             _ = &mut deadline => {
+                // A timed-out turn ends the same way whether or not the engine
+                // acknowledges the cancel in time; dropping it stops the engine.
+                if timed_out { return Err(timed_out_report(engine, store, session, timeout, json_output)?.into()); }
                 if interrupted { bail!("Engine did not stop within 5 seconds; shutting it down"); }
                 engine.cancel(&session.engine_id).await?;
                 interrupted = true;
+                timed_out = true;
                 deadline.as_mut().reset(tokio::time::Instant::now() + Duration::from_secs(5));
             }
         }
     }
+}
+
+const WAITING_EVERY: Duration = Duration::from_secs(15);
+
+/// A turn ended by `--timeout`; exits with 124.
+#[derive(Debug)]
+struct TimedOut(String);
+impl std::fmt::Display for TimedOut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+impl std::error::Error for TimedOut {}
+
+/// One waiting line while a model request is in flight; `None` otherwise.
+fn waiting_line(engine: &Engine, model: &str, elapsed: Duration) -> Option<Value> {
+    let status = engine.inference_status()?;
+    use alt_cli::inference::Stage;
+    matches!(
+        status.stage,
+        Stage::MeasuringInput | Stage::WaitingForOutput | Stage::ReceivingOutput
+    )
+    .then(|| json!({"type":"waiting","model":model,"elapsed_s":elapsed.as_secs(),"stage":status.stage,"stage_label":status.stage.label(),"requests_issued":status.requests_issued,"retries":status.provider_retries}))
+}
+
+/// Record and print what the timed-out turn already changed on disk.
+fn timed_out_report(
+    engine: &Engine,
+    store: &Store,
+    session: &Session,
+    timeout: u64,
+    json_output: bool,
+) -> Result<TimedOut> {
+    let changes = engine.changes()?;
+    let applied: Vec<_> = changes.iter().filter(|c| c.status == "applied").collect();
+    let event = json!({"type":"timeout","timeout_s":timeout,"session":session.id,"changes":applied.iter().map(|c| json!({"id":c.id,"path":c.path,"status":c.status})).collect::<Vec<_>>()});
+    store.append(&session.id, &event)?;
+    if json_output {
+        outln!("{event}");
+    }
+    let summary = if applied.is_empty() {
+        "no files were changed".to_owned()
+    } else {
+        let list = applied
+            .iter()
+            .map(|c| format!("{} (change {})", display_text(&c.path), c.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!(
+            "already changed on disk: {list}; review with `alt task changes`, undo one with `alt task undo <change>`"
+        )
+    };
+    Ok(TimedOut(format!(
+        "Turn stopped by --timeout {timeout} s; {summary}"
+    )))
 }
 
 async fn handle_event(
@@ -1791,34 +3257,42 @@ async fn handle_event(
     store: &Store,
     session: &Session,
     event: Event,
+    policy: alt_cli::project::Policy,
     allow: Approval,
     json_output: bool,
 ) -> Result<()> {
     let record = tui::record(&event);
     store.append(&session.id, &record)?;
     if json_output {
-        println!("{record}");
+        outln!("{record}");
     }
     match event {
         Event::Update(params) if !json_output && params["sessionId"] == session.engine_id => {
             if let Some(text) = update_text(&params) {
-                print!("{}", display_text(&text));
+                out!("{}", display_text(&text));
                 std::io::stdout().flush()?;
             }
         }
         Event::Permission { id, params } => {
-            let allow = if params["sessionId"] != session.engine_id {
+            let agent = session.profile.provider == Provider::Agent;
+            let allow = if params["sessionId"] != session.engine_id
+                || agent && alt_cli::agents::blocked(policy, &params)
+            {
                 false
             } else {
                 match allow {
                     Approval::Deny => false,
                     Approval::Allow => {
-                        alt_cli::toolbox::ApprovalScope::of(&params)
-                            == alt_cli::toolbox::ApprovalScope::Project
+                        if agent {
+                            alt_cli::agents::project_edit(&params, Path::new(&session.cwd))
+                        } else {
+                            alt_cli::toolbox::ApprovalScope::of(&params)
+                                == alt_cli::toolbox::ApprovalScope::Project
+                        }
                     }
                     Approval::AllowWithTerminal => true,
                     Approval::Ask => {
-                        println!(
+                        outln!(
                             "\nTool request: {}\n{}\nAllow once? [y/N]",
                             display_text(
                                 params["toolCall"]["title"]
@@ -1827,13 +3301,9 @@ async fn handle_event(
                             ),
                             display_text(&params["toolCall"]["rawInput"].to_string())
                         );
-                        tokio::task::spawn_blocking(|| {
-                            let mut line = String::new();
-                            std::io::stdin()
-                                .read_line(&mut line)
-                                .map(|_| matches!(line.trim().to_lowercase().as_str(), "y" | "yes"))
+                        typed().await?.is_some_and(|line| {
+                            matches!(line.trim().to_lowercase().as_str(), "y" | "yes")
                         })
-                        .await??
                     }
                 }
             };
@@ -1841,7 +3311,7 @@ async fn handle_event(
             let decision = json!({"type":"permission_decision","id":id,"allow":allow});
             store.append(&session.id, &decision)?;
             if json_output {
-                println!("{decision}");
+                outln!("{decision}");
             } else {
                 eprintln!(
                     "[tool permission: {}]",
@@ -1952,10 +3422,7 @@ async fn task_action(
             }
             let result = p.verification()?;
             println!("{}", serde_json::to_string_pretty(&result)?);
-            ensure!(
-                result.complete,
-                "Required checks are incomplete; inspect the verification report"
-            );
+            ensure!(result.complete, "{}", result.summary());
             return Ok(());
         }
         TaskAction::Pin { text } => json!({"id":p.pin(&text)?}),
@@ -2000,6 +3467,12 @@ async fn task_action(
             let result =
                 alt_cli::sandbox::run(root.into(), cwd, task, name, policy, cancel).await?;
             println!("{}", serde_json::to_string_pretty(&result)?);
+            ensure!(
+                !alt_cli::workflow::not_run(&result),
+                "Nothing was verified: {} did not run ({}); evidence saved",
+                result.name,
+                alt_cli::workflow::one_line(result.error.as_deref().unwrap_or(""))
+            );
             ensure!(
                 result.exit_code == Some(0)
                     && result.error.is_none()

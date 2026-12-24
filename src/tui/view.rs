@@ -4,6 +4,15 @@
 
 use super::{app::*, fx, input::Editor, motion, theme};
 use crate::{display_text, models::human_bytes};
+#[path = "board.rs"]
+mod board;
+#[path = "nav.rs"]
+mod nav;
+#[path = "ops.rs"]
+mod ops;
+#[path = "scoreboard.rs"]
+mod scoreboard;
+pub use board::LayoutCache;
 use ratatui::{
     Frame,
     layout::{Constraint, Layout, Margin, Rect},
@@ -74,6 +83,97 @@ fn block(title: impl Into<Line<'static>>, focused: bool) -> Block<'static> {
 fn line(text: impl Into<String>, color: Color) -> Line<'static> {
     Line::styled(display_text(&text.into()), style(color))
 }
+fn lines(text: &str, color: Color) -> Vec<Line<'static>> {
+    text.lines().map(|l| line(l, color)).collect()
+}
+
+/// Dialog text wrapped for one width: identity, then its rows.
+pub struct Laid(u64, Vec<Line<'static>>);
+
+/// Break where a word ends if that is near the edge. Nothing but the space at
+/// the break is dropped, so code and commands read exactly as they are.
+fn fold(text: &str, width: usize) -> Vec<String> {
+    use unicode_segmentation::UnicodeSegmentation;
+    use unicode_width::UnicodeWidthStr;
+    let text = text.replace('\t', "    ");
+    let (mut out, mut row, mut used) = (Vec::new(), String::new(), 0);
+    for g in text.graphemes(true) {
+        if used + g.width() > width {
+            match row.rfind(' ').filter(|at| *at > row.len() / 2) {
+                Some(at) => {
+                    let rest = row.split_off(at + 1);
+                    row.pop();
+                    out.push(std::mem::replace(&mut row, rest));
+                }
+                None => out.push(std::mem::take(&mut row)),
+            }
+            used = row.width();
+        }
+        row.push_str(g);
+        used += g.width();
+    }
+    out.push(row);
+    out
+}
+
+fn identity(text: &str, width: u16) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::hash::DefaultHasher::new();
+    (text, width, format!("{:?}{:?}", TEXT(), PANEL())).hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Text that scrolls, with a mark when more follows. It is wrapped once, not
+/// on every frame. Returns the position used: never past the end.
+fn scrolled(
+    frame: &mut Frame,
+    app: &mut App,
+    area: Rect,
+    text: &str,
+    style: impl FnOnce(&str) -> Vec<Line<'static>>,
+    scroll: u16,
+) -> u16 {
+    if area.width == 0 || area.height == 0 {
+        return 0;
+    }
+    let id = identity(text, area.width);
+    if app.laid.as_ref().is_none_or(|l| l.0 != id) {
+        let rows = style(text)
+            .into_iter()
+            .flat_map(|line| {
+                let look = line.style;
+                fold(&line.to_string(), area.width as usize)
+                    .into_iter()
+                    .map(move |row| Line::styled(row, look))
+            })
+            .collect();
+        app.laid = Some(Laid(id, rows));
+    }
+    let Some(Laid(_, rows)) = &app.laid else {
+        return 0;
+    };
+    let last = rows.len().saturating_sub(area.height as usize);
+    let scroll = scroll.min(last.min(u16::MAX as usize) as u16);
+    let shown: Vec<_> = rows
+        .iter()
+        .skip(scroll as usize)
+        .take(area.height as usize)
+        .cloned()
+        .collect();
+    frame.render_widget(Paragraph::new(shown), area);
+    if (scroll as usize) < last {
+        let label = " more ↓ PgDn ";
+        let width = label.chars().count() as u16;
+        if area.width > width {
+            frame.render_widget(
+                Paragraph::new(label).style(Style::default().bg(SELECT()).fg(ACCENT())),
+                Rect::new(area.right() - width, area.bottom() - 1, width, 1),
+            );
+        }
+    }
+    scroll
+}
+
 fn paragraph(frame: &mut Frame, area: Rect, text: impl Into<Text<'static>>) {
     frame.render_widget(
         Paragraph::new(text)
@@ -181,10 +281,9 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             Line::from(vec![
                 Span::styled("ALT", style(ACCENT()).add_modifier(Modifier::BOLD)),
                 Span::styled(" // ", style(ACCENT2())),
-                Span::styled("LOCAL WORKSPACE", style(MUTED())),
+                Span::styled("ANY MODEL, ONE DESK", style(MUTED())),
             ]),
-            line(app.page.name(), TEXT()),
-            line(crate::BUILD_LABEL, MUTED()),
+            line(app.page.path(), TEXT()),
         ],
     );
     // M04: the wordmark is a two-accent gradient.
@@ -194,13 +293,6 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         ACCENT(),
         ACCENT2(),
     );
-    let model = app
-        .session
-        .as_ref()
-        .filter(|_| app.page == Page::Chat)
-        .map(|s| s.profile.model.clone())
-        .or_else(|| app.current_profile().map(|(_, p)| p.model.clone()))
-        .unwrap_or_else(|| "Choose a model to get started".into());
     // Connection LED, access badge and a context meter share one line; the
     // second line animates while a task runs so the state is visible at a glance.
     let meter = match (app.context_used, app.context_size) {
@@ -210,8 +302,8 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             format!(
                 " ctx ▕{}▏ {}K/{}K",
                 meter_bar(fill, 10),
-                used / 1024,
-                size / 1024
+                used / 1000,
+                size / 1000
             )
         }
         _ => String::new(),
@@ -233,23 +325,27 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
             th.spinner[motion::spin(th.spinner.len())],
         )
     } else if app.connected {
-        ("Connected · saved locally", GOOD(), "")
+        (
+            if area.width < 100 {
+                "Connected"
+            } else {
+                "Connected · saved locally"
+            },
+            GOOD(),
+            "",
+        )
     } else {
-        ("Local-first · you choose the model", MUTED(), "")
+        ("Ready when you are", MUTED(), "")
     };
     frame.render_widget(
         Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(
-                    format!("{} ", if app.connected { th.led_on } else { th.led_off }),
-                    style(if app.connected { GOOD() } else { MUTED() }),
-                ),
-                Span::styled(model, style(ACCENT())),
-                Span::styled(
-                    format!("  · {}", app.preferences.access_policy.label()),
-                    style(ACCENT2()),
-                ),
-            ]),
+            Line::styled(
+                app.cost
+                    .as_ref()
+                    .map(|c| format!("this conversation {c}"))
+                    .unwrap_or_else(|| crate::BUILD_LABEL.into()),
+                style(MUTED()),
+            ),
             Line::from(vec![
                 Span::styled(format!("{spinner} "), style(state_color)),
                 Span::styled(state_text, style(state_color)),
@@ -259,13 +355,23 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
         .alignment(ratatui::layout::Alignment::Right),
         header[1],
     );
+    board::route(
+        frame,
+        app,
+        Rect::new(
+            header[0].x,
+            root[0].y + 2,
+            root[0].width.saturating_sub(4),
+            1,
+        ),
+    );
     // Layout modes: Sidebar (vertical nav), TopTabs / BottomTabs (horizontal),
     // Split (sidebar plus a live activity column on wide terminals).
     let content = match app.layout {
         LayoutMode::Sidebar if area.width >= 85 => {
             let cols =
                 Layout::horizontal([Constraint::Length(21), Constraint::Min(30)]).split(root[1]);
-            nav(frame, app, cols[0]);
+            nav::side(frame, app, cols[0]);
             inset(cols[1], 1, 0)
         }
         LayoutMode::Split if area.width >= 100 => {
@@ -275,28 +381,34 @@ pub fn draw(frame: &mut Frame, app: &mut App) {
                 Constraint::Length(38),
             ])
             .split(root[1]);
-            nav(frame, app, cols[0]);
+            nav::side(frame, app, cols[0]);
             activity_column(frame, app, inset(cols[2], 1, 0));
             inset(cols[1], 1, 0)
         }
         LayoutMode::BottomTabs if area.width >= 60 => {
             let parts =
                 Layout::vertical([Constraint::Min(8), Constraint::Length(2)]).split(root[1]);
-            tab_strip(frame, app, parts[1], area.width);
+            nav::tabs(frame, app, parts[1]);
             inset(parts[0], 1, 0)
         }
         _ => {
             let parts =
                 Layout::vertical([Constraint::Length(2), Constraint::Min(8)]).split(root[1]);
-            tab_strip(frame, app, parts[0], area.width);
+            nav::tabs(frame, app, parts[0]);
             inset(parts[1], 1, 0)
         }
     };
     match app.page {
-        Page::Home => home(frame, app, content),
+        Page::Home => board::home(frame, app, content),
         Page::Chat => chat(frame, app, content),
         Page::Models => models(frame, app, content),
-        Page::Connections => connections(frame, app, content),
+        Page::Connections => board::sources(frame, app, content),
+        Page::Automations => nav::automations(frame, app, content),
+        Page::Council => board::council(frame, app, content),
+        Page::Relay => board::relay(frame, app, content),
+        Page::Schedules => ops::schedules(frame, app, content),
+        Page::RedTeam => ops::redteam(frame, app, content),
+        Page::Contest => scoreboard::contest(frame, app, content),
         Page::Sessions => sessions(frame, app, content),
         Page::Settings => settings(frame, app, content),
         Page::Help => help(frame, content, app.help_scroll),
@@ -358,7 +470,7 @@ fn splash(frame: &mut Frame, app: &mut App, area: Rect) {
         }
     }
     const LOGO: [&str; 2] = ["▄▀█ █   ▀█▀", "█▀█ █▄▄  █ "];
-    const TAGLINE: &str = "L O C A L   W O R K S P A C E";
+    const TAGLINE: &str = "A N Y   M O D E L ,   O N E   D E S K";
     let reveal = motion::stepped(motion::ease_out_cubic(t / 0.45), 4);
     let top = area.y + area.height.saturating_sub(6) / 2;
     let logo_x = area.x + area.width.saturating_sub(11) / 2;
@@ -728,7 +840,7 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
                 let fade = 1.0 - motion::stepped(motion::ease_out_cubic(t), 4);
                 fx::tint(frame.buffer_mut(), row, color, 0.42 * fade, PANEL());
             }
-            app.hits.push((row, Hit::Row(i)));
+            app.hits.push((row, Hit::Tool(i)));
         }
     }
     buttons(
@@ -739,133 +851,54 @@ fn activity_column(frame: &mut Frame, app: &mut App, area: Rect) {
     );
 }
 
-/// Horizontal page tab strip shared by the TopTabs and BottomTabs layouts.
-fn tab_strip(frame: &mut Frame, app: &mut App, area: Rect, width: u16) {
-    let labels = [
-        "Home", "Chat", "Models", "Links", "Saved", "Settings", "Help", "Task", "Files", "Jobs",
-        "Memory",
-    ];
-    let visible = (width as usize / 10).clamp(3, 7);
-    let active = Page::ALL.iter().position(|p| *p == app.page).unwrap_or(0);
-    let start = active
-        .saturating_sub(visible / 2)
-        .min(Page::ALL.len() - visible);
-    let cols = Layout::horizontal(vec![Constraint::Fill(1); visible]).split(area);
-    for (column, i) in (start..start + visible).enumerate() {
-        let page = &Page::ALL[i];
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(
-                        "{}{} ",
-                        if *page == app.page {
-                            theme::cur().pointer
-                        } else {
-                            ' '
-                        },
-                        if i < 9 {
-                            (i + 1).to_string()
-                        } else if i == 9 {
-                            "0".to_string()
-                        } else {
-                            "·".to_string()
-                        }
-                    ),
-                    style(if *page == app.page {
-                        ACCENT2()
-                    } else {
-                        MUTED()
-                    }),
-                ),
-                Span::styled(
-                    labels[i].to_string(),
-                    style(if *page == app.page { ACCENT() } else { MUTED() }),
-                ),
-            ])),
-            cols[column],
-        );
-        app.hits.push((cols[column], Hit::Nav(*page)));
+/// Three lines about the source in use: a computer's memory matters to a local
+/// model, a plan's use to a subscription, the bill to an API key.
+fn source_facts(app: &App, width: usize) -> Vec<Line<'static>> {
+    let name = app.active_name();
+    let profile = app
+        .session
+        .as_ref()
+        .map(|s| &s.profile)
+        .or_else(|| app.current_profile().map(|(_, p)| p));
+    let (Some(name), Some(profile)) = (name, profile) else {
+        return vec![
+            line("NO SOURCE YET", MUTED()),
+            line("4 Sources adds one", TEXT()),
+            line("", TEXT()),
+        ];
+    };
+    let usage = app.usage.get(&name).cloned().unwrap_or_default();
+    let today = format!("{} sent today", usage.today());
+    let fit = |t: String| board::fit(&t, width);
+    if super::sources::here(profile) {
+        return vec![
+            line("ON THIS COMPUTER", MUTED()),
+            line(
+                fit(format!(
+                    "{} RAM · {} CPU",
+                    human_bytes(app.hardware.ram),
+                    app.hardware.threads
+                )),
+                TEXT(),
+            ),
+            line(fit(today), TEXT()),
+        ];
     }
-}
-
-fn nav(frame: &mut Frame, app: &mut App, area: Rect) {
-    let inner = inset(area, 1, 0);
-    frame.render_widget(
-        Block::default()
-            .borders(Borders::RIGHT)
-            .border_style(style(BORDER())),
-        area,
-    );
-    let spacing = if inner.height >= 30 { 2 } else { 1 };
-    let th = theme::cur();
-    for (i, page) in Page::ALL.iter().enumerate() {
-        let rect = Rect::new(
-            inner.x,
-            inner.y + i as u16 * spacing,
-            inner.width.saturating_sub(1),
-            2,
-        );
-        let active = *page == app.page;
-        let focused = app.nav_focus && app.nav_index == i;
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(
-                    format!(" {} ", if active { th.pointer } else { ' ' }),
-                    style(if active || focused {
-                        ACCENT()
-                    } else {
-                        BORDER()
-                    }),
-                ),
-                Span::styled(
-                    if i < 9 {
-                        (i + 1).to_string()
-                    } else if i == 9 {
-                        "0".into()
-                    } else {
-                        "·".into()
-                    },
-                    style(if active || focused {
-                        ACCENT2()
-                    } else {
-                        MUTED()
-                    }),
-                ),
-                Span::styled(
-                    format!(" {}", page.name()),
-                    if active || focused {
-                        Style::default()
-                            .bg(SELECT())
-                            .fg(ACCENT())
-                            .add_modifier(Modifier::BOLD)
-                    } else {
-                        Style::default().bg(BG()).fg(MUTED())
-                    },
-                ),
-            ]))
-            .style(Style::default().bg(if active || focused {
-                SELECT()
-            } else {
-                BG()
-            })),
-            rect,
-        );
-        app.hits.push((rect, Hit::Nav(*page)));
-    }
-    if inner.height > 22 {
-        let start = inner.bottom().saturating_sub(5);
-        paragraph(
-            frame,
-            Rect::new(inner.x, start, inner.width, 5),
-            vec![
-                line("ON THIS COMPUTER", MUTED()),
-                line(format!("{} RAM", human_bytes(app.hardware.ram)), TEXT()),
-                line(format!("{} CPU threads", app.hardware.threads), TEXT()),
-                line("Ctrl+P  Actions", MUTED()),
-                line("F1      Help", MUTED()),
-            ],
-        );
-    }
+    let title =
+        if profile.provider == crate::config::Provider::Agent && profile.api_key_env.is_none() {
+            "YOUR PLAN"
+        } else {
+            "YOUR API KEY"
+        };
+    let last = match app.limits.get(&name) {
+        Some(limit) => line(fit(limit.label().into()), WARN()),
+        None if !usage.currency.is_empty() => line(
+            fit(format!("{:.2} {} today", usage.cost_today, usage.currency)),
+            TEXT(),
+        ),
+        None => line(fit(format!("{} this week", usage.week())), TEXT()),
+    };
+    vec![line(title, MUTED()), line(fit(today), TEXT()), last]
 }
 
 fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -939,14 +972,14 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
         ),
     );
     let hint = if app.nav_focus {
-        "↑↓ Choose page   Enter Open   Tab Return"
+        "↑↓ Choose a place or page   Enter Open   Alt+←→ Pages of this place   Tab Return"
     } else {
         match app.page {
             Page::Files => "↑↓ Select  Enter View  E Edit  S Find  G Line  / Filter",
             Page::Jobs => "Enter Attach  Ctrl+] Detach  N Start  S Stop  R Restart  L Logs",
             Page::Context => "P Pin requirement  U Unpin  R Refresh  PgUp/PgDn Scroll",
             Page::Home => {
-                "↑↓ Choose   Enter Open   Tab Navigation   Ctrl+P Quick actions   Ctrl+Q Quit"
+                "Just type to start   ↑↓ Choose   Enter Open   Ctrl+O Switch source   Ctrl+P Actions"
             }
             Page::Chat => {
                 "Enter Send   Alt+Enter / Ctrl+J New line   Esc Stop   Ctrl+T Activity   Ctrl+B Brief"
@@ -954,9 +987,23 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
             Page::Models => {
                 "←→ Library / Server / Hub   ↑↓ Select   Enter Use/Open   R Refresh   I Import   S Search"
             }
-            Page::Connections => "↑↓ Select   Enter Use   A Add   E Edit   T Test   Delete Remove",
+            Page::Connections => {
+                "Arrows Choose   Enter Open   [ ] Group   / Search   E Edit   T Test   Delete Remove"
+            }
+            Page::Automations => "↑↓ Choose   Enter Open   Tab Places   Ctrl+P Actions",
+            Page::Council => {
+                "Enter Ask   F2 Choose members   Ctrl+T Next answer   PgUp/PgDn Scroll   Esc Stop"
+            }
+            Page::Relay => "↑↓←→ Choose a step   Enter Start or change   Alt+Enter New line",
+            Page::Schedules => {
+                "↑↓ Select   Enter Open result   N New   R Run now   Space Pause   E Edit   Del Remove"
+            }
+            Page::Contest => scoreboard::keys(app),
+            Page::RedTeam => {
+                "↑↓ Select   Enter Details   S Sweep   F Fix it   N Not a problem   D Fixed"
+            }
             Page::Sessions => {
-                "↑↓ Select   Enter Resume   / Search   R Rename   E Export   Delete Archive"
+                "↑↓ Select  Enter Resume  / Search  R Rename  E Export  S Steps  Del Archive"
             }
             Page::Task => {
                 "↑↓ Change   Enter Diff   R Run checks   U Undo   C Configure   M Memory   E Evidence"
@@ -965,7 +1012,7 @@ fn footer(frame: &mut Frame, app: &mut App, area: Rect) {
                 "←→ Category   ↑↓ Choose setting   Enter Change   Settings are saved automatically"
             }
             Page::Help => {
-                "Alt+1…8 Switch page   Tab Navigation   Ctrl+P Quick actions   Ctrl+Q Quit"
+                "Alt+1…5 Places   Alt+←→ Pages   Tab Navigation   Ctrl+P Actions   Ctrl+Q Quit"
             }
         }
     };
@@ -995,351 +1042,14 @@ fn shimmer(buf: &mut ratatui::buffer::Buffer, area: Rect, now: f64) {
     }
 }
 
-/// Status cards plus a two-column grid of action cards (H01, harvested from the
-/// final-pass branch and drawn through the active theme). Indexes match the
-/// Start-here list, so keyboard, mouse and actions are unchanged.
-fn dashboard(frame: &mut Frame, app: &mut App, area: Rect, labels: &[(&str, &str)]) {
-    let rows = Layout::vertical([
-        Constraint::Length(4),
-        Constraint::Length(4 * labels.len().div_ceil(2) as u16),
-        Constraint::Min(0),
-    ])
-    .split(area);
-    let cards = Layout::horizontal([Constraint::Ratio(1, 3); 3]).split(rows[0]);
-    let (model, model_detail) = app
-        .current_profile()
-        .map(|(_, p)| {
-            (
-                p.model.clone(),
-                format!(
-                    "{}K context · thinking {}",
-                    p.context_tokens / 1024,
-                    match p.effective_inference().effective_thinking() {
-                        crate::inference::Thinking::Default => "default".to_string(),
-                        other => other.label().to_lowercase(),
-                    }
-                ),
-            )
-        })
-        .unwrap_or_else(|| {
-            (
-                "Choose your first model".into(),
-                "Connect → local or hosted".into(),
-            )
-        });
-    let project = app
-        .preferences
-        .project
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_else(|| app.preferences.project.display().to_string());
-    let project_detail = if app.project_missing {
-        "Folder missing; choose another".to_string()
-    } else {
-        format!("{} check(s) configured", app.task_view.checks.len())
-    };
-    let tools = if app.engine_ready() {
-        "Agent engine ready"
-    } else {
-        "Agent engine missing"
-    };
-    let theme = theme::cur();
-    let statuses = [
-        (
-            " ◈ MODEL ",
-            model,
-            model_detail,
-            if app.config.profiles.is_empty() {
-                WARN()
-            } else {
-                GOOD()
-            },
-        ),
-        (
-            " ▣ PROJECT ",
-            project,
-            project_detail,
-            if app.project_missing { BAD() } else { TEXT() },
-        ),
-        (
-            " ◇ TOOLS ",
-            tools.to_string(),
-            app.preferences.access_policy.label().to_string(),
-            if app.engine_ready() { GOOD() } else { WARN() },
-        ),
-    ];
-    for (i, (title, value, detail, color)) in statuses.into_iter().enumerate() {
-        frame.render_widget(
-            Paragraph::new(vec![line(value, color), line(detail, MUTED())])
-                .block(block(title, false)),
-            cards[i],
-        );
-    }
-    let grid = rows[1];
-    let columns = Layout::horizontal([Constraint::Ratio(1, 2); 2]).split(grid);
-    let icons = ['◈', '◇', '▣', '✓', '⇄', '✦', '⚙', '≡'];
-    for (i, (title, hint)) in labels.iter().enumerate() {
-        let column = columns[i % 2];
-        let y = grid.y + (i / 2) as u16 * 4;
-        if y + 4 > grid.bottom() {
-            break;
-        }
-        let rect = Rect::new(column.x, y, column.width, 4);
-        let selected = i == app.home_selected && !app.nav_focus;
-        let card = block(
-            format!(
-                " {} {} ",
-                icons.get(i).copied().unwrap_or(theme.pointer),
-                title
-            ),
-            selected,
-        );
-        let card = if selected {
-            card.style(Style::default().bg(SELECT()).fg(TEXT()))
-        } else {
-            card
-        };
-        frame.render_widget(
-            Paragraph::new(line(*hint, if selected { TEXT() } else { MUTED() }))
-                .wrap(Wrap { trim: true })
-                .block(card),
-            rect,
-        );
-        app.hits.push((rect, Hit::Home(i)));
-    }
-    if rows[2].height >= 6 {
-        let cols = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(rows[2]);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line("1  Describe the result you want.", TEXT()),
-                line("2  Review commands and file changes.", TEXT()),
-                line("3  Check the results together.", TEXT()),
-                line(
-                    "Esc stops a task · conversations are saved as you work",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" How it works ", false)),
-            cols[0],
-        );
-        let context = app
-            .current_profile()
-            .map(|(_, p)| p.context_tokens)
-            .unwrap_or(app.preferences.context_tokens);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line(
-                    format!("Context budget: {}K tokens", context / 1024),
-                    ACCENT(),
-                ),
-                line(
-                    "Ctrl+P → Probe this model suggests thinking and output settings.",
-                    TEXT(),
-                ),
-                line(
-                    "Hosted APIs: Connect → a hosted API or another server preset.",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" Models and settings ", false)),
-            cols[1],
-        );
-    }
-}
-
-fn home(frame: &mut Frame, app: &mut App, area: Rect) {
-    let parts = Layout::vertical([
-        Constraint::Length(5),
-        Constraint::Min(8),
-        Constraint::Length(2),
-    ])
-    .split(area);
-    let connection = app
-        .current_profile()
-        .map(|(name, p)| format!("Model: {} · {}", name, p.model))
-        .unwrap_or_else(|| "1  Choose a model connection to get started".into());
-    paragraph(
-        frame,
-        parts[0],
-        vec![
-            Line::styled(
-                "Make something. Understand it. Make it work.",
-                style(TEXT()).add_modifier(Modifier::BOLD),
-            ),
-            line(
-                "Describe your goal in ordinary language. Alt helps with the steps.",
-                MUTED(),
-            ),
-            line(connection, ACCENT()),
-            line(
-                if app.project_missing {
-                    format!(
-                        "Project folder missing: {} · pick a folder from Start here",
-                        app.preferences.project.display()
-                    )
-                } else {
-                    format!("Project: {}", app.preferences.project.display())
-                },
-                if app.project_missing { BAD() } else { TEXT() },
-            ),
-            line(
-                if app.engine_ready() {
-                    "Agent engine ready · conversations stay on this computer"
-                } else {
-                    "Agent engine missing · install it below when you are ready"
-                },
-                if app.engine_ready() { GOOD() } else { WARN() },
-            ),
-        ],
-    );
-    let labels = [
-        (
-            if app.config.profiles.is_empty() {
-                "Connect your first model"
-            } else {
-                "Start a new conversation"
-            },
-            "Tell the assistant what you want to accomplish.",
-        ),
-        (
-            "Try a practice project",
-            "Learn repair, real checks and undo in a fresh example folder.",
-        ),
-        (
-            "Choose a project folder",
-            "Pick the files Alt should work with.",
-        ),
-        (
-            "Prepare project checks",
-            "Choose how to test changes before asking your model to work.",
-        ),
-        (
-            "Choose a connection",
-            "Use Ollama, LM Studio, a model file, or another API.",
-        ),
-        (
-            "Start with a guided task",
-            "Understand, build, troubleshoot, check, or review.",
-        ),
-        (
-            if app.engine_ready() {
-                "Agent engine is installed"
-            } else {
-                "Install the agent engine"
-            },
-            "A separate local component that gives your model tools.",
-        ),
-        (
-            "Keep a project brief",
-            "Save goals, decisions, and next steps for future messages.",
-        ),
-    ];
-    // H01: graphical dashboard on roomy terminals; the list stays at 80×24.
-    if parts[1].width >= 96 && parts[1].height >= 26 {
-        dashboard(frame, app, parts[1], &labels);
-        paragraph(
-            frame,
-            parts[2],
-            line(
-                "Tip: your assistant can be wrong. Tool results show what actually happened.",
-                MUTED(),
-            ),
-        );
-        return;
-    }
-    let (choices, guidance) = if parts[1].height >= 22 {
-        let areas = Layout::vertical([Constraint::Length(18), Constraint::Min(4)]).split(parts[1]);
-        (areas[0], Some(areas[1]))
-    } else {
-        (parts[1], None)
-    };
-    let rows = labels
-        .iter()
-        .map(|(title, hint)| ListItem::new(vec![line(*title, TEXT()), line(*hint, MUTED())]))
-        .collect::<Vec<_>>();
-    let mut state = ListState::default().with_selected(Some(app.home_selected));
-    frame.render_stateful_widget(
-        List::new(rows)
-            .highlight_style(Style::default().bg(SELECT()))
-            .highlight_symbol("› ")
-            .block(block(" Start here ", !app.nav_focus)),
-        choices,
-        &mut state,
-    );
-    let list = inset(choices, 1, 1);
-    let offset = state.offset();
-    for i in offset..labels.len() {
-        let y = list.y + (i - offset) as u16 * 2;
-        if y >= list.bottom() {
-            break;
-        }
-        app.hits.push((
-            Rect::new(list.x, y, list.width, 2.min(list.bottom() - y)),
-            Hit::Home(i),
-        ));
-    }
-    if let Some(guidance) = guidance {
-        let cols = Layout::horizontal([Constraint::Percentage(52), Constraint::Percentage(48)])
-            .split(guidance);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line("1  Describe the result you want.", TEXT()),
-                line("2  Review commands and file changes.", TEXT()),
-                line("3  Check the results together.", TEXT()),
-                line("", TEXT()),
-                line(
-                    "You can stop a task with Esc. Conversations are saved as you work.",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" How it works ", false)),
-            cols[0],
-        );
-        let context = app
-            .current_profile()
-            .map(|(_, p)| p.context_tokens)
-            .unwrap_or(app.preferences.context_tokens);
-        frame.render_widget(
-            Paragraph::new(vec![
-                line(
-                    format!("Context budget: {}K tokens", context / 1024),
-                    ACCENT(),
-                ),
-                line(
-                    "Start with a small 3B–4B quantized model. More context needs more memory.",
-                    TEXT(),
-                ),
-                line("", TEXT()),
-                line(
-                    "An existing model server can use your GPU. Alt's built-in runtime uses CPU.",
-                    MUTED(),
-                ),
-            ])
-            .wrap(Wrap { trim: false })
-            .block(block(" For smaller computers ", false)),
-            cols[1],
-        );
-    }
-    paragraph(
-        frame,
-        parts[2],
-        line(
-            "Tip: your assistant can be wrong. Tool results show what actually happened.",
-            MUTED(),
-        ),
-    );
-}
-
 fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
-    let th = theme::cur();
-    let compact = area.height < 12;
+    // On a short screen the answer matters more than an empty box: the composer
+    // starts at one line and grows with what is typed.
+    let typed = app.composer.text.split('\n').count().clamp(1, 3) as u16;
+    let composer = if area.height < 20 { typed + 2 } else { 5 };
     let rows = Layout::vertical([
-        Constraint::Min(if compact { 3 } else { 5 }),
-        Constraint::Length(if compact { 3 } else { 5 }),
+        Constraint::Min(3),
+        Constraint::Length(composer),
         Constraint::Length(1),
     ])
     .split(area);
@@ -1353,152 +1063,19 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
         (rows[0], None)
     };
     if conversation.width > 0 {
-        let mut lines = Vec::new();
-        if app.messages.is_empty() {
-            lines.extend([
-                line("What would you like to make or figure out?", TEXT()),
-                line("", TEXT()),
-                line("Examples", ACCENT()),
-                line("• Explain how this project works.", MUTED()),
-                line("• Add a settings screen with a dark theme.", MUTED()),
-                line("• Help me understand and fix this error.", MUTED()),
-                line("• Run the checks and explain any failures.", MUTED()),
-                line("", TEXT()),
-                line("Your first message connects the selected model.", MUTED()),
-                line("No model selected? Open Connections first.", MUTED()),
-            ]);
-        }
-        let newest = app.messages.len().saturating_sub(1);
-        let reveal = app
-            .messages
-            .back()
-            .filter(|m| m.role != "You" && m.role != "Notice")
-            .map(|m| {
-                let len = m.text.chars().count();
-                (len, app.motion.reveal(newest, len, app.busy))
-            });
-        for (index, message) in app.messages.iter().enumerate() {
-            let partial = reveal
-                .filter(|(len, shown)| index == newest && shown < len)
-                .map(|(_, shown)| message.text.chars().take(shown).collect::<String>());
-            let body = partial.as_deref().unwrap_or(&message.text);
-            lines.push(line("", TEXT()));
-            let (badge_color, led) = if message.role == "You" {
-                (ACCENT2(), th.led_on)
-            } else if message.role == "Notice" {
-                (WARN(), th.led_on)
-            } else {
-                (ACCENT(), th.led_on)
-            };
-            lines.push(Line::from(vec![
-                Span::styled(format!("{led} "), style(badge_color)),
-                Span::styled(
-                    format!(" {} ", message.role.to_uppercase()),
-                    style(badge_color).add_modifier(Modifier::BOLD),
-                ),
-            ]));
-            let mut code = false;
-            for text in body.lines() {
-                if text.starts_with("```") {
-                    code = !code;
-                    lines.push(line(text, MUTED()));
-                    continue;
-                }
-                lines.push(Line::styled(
-                    text.to_string(),
-                    if code {
-                        Style::default().bg(SELECT()).fg(TEXT())
-                    } else if text.starts_with('#') {
-                        style(ACCENT())
-                    } else {
-                        style(TEXT())
-                    },
-                ));
-            }
-            if partial.is_some() {
-                // A soft cursor rides the end of a reply that is still arriving.
-                match lines.last_mut() {
-                    Some(last) if !body.ends_with('\n') => {
-                        last.spans.push(Span::styled("▍", style(ACCENT())))
-                    }
-                    _ => lines.push(line("▍", ACCENT())),
-                }
-            }
-        }
-        if app.busy {
-            let frame_index = motion::spin(th.spinner.len());
-            lines.push(Line::from(vec![
-                Span::styled(format!("{} ", th.spinner[frame_index]), style(WARN())),
-                Span::styled(
-                    format!(
-                        "Working · {}s · {}",
-                        app.turn_started.map(|s| s.elapsed().as_secs()).unwrap_or(0),
-                        if !app.permissions.is_empty() {
-                            "Waiting for your tool approval"
-                        } else {
-                            app.inference_status
-                                .as_ref()
-                                .map(|s| s.stage.label())
-                                .unwrap_or("Preparing saved task and source context")
-                        }
-                    ),
-                    style(WARN()),
-                ),
-            ]));
-        }
-        if let Some(s) = &app.inference_status {
-            lines.push(line(
-                format!(
-                    "Calls left: {} · generated tokens left: {}",
-                    s.remaining_requests
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "no limit".into()),
-                    s.remaining_generated_tokens
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "no limit".into())
-                ),
-                MUTED(),
-            ));
-            lines.push(line(
-                format!(
-                    "Prompt: {} / {} · output reserve: {}",
-                    s.input_tokens
-                        .map(|v| v.to_string())
-                        .unwrap_or_else(|| "unknown".into()),
-                    s.input_allowance,
-                    app.session
-                        .as_ref()
-                        .map(|session| session
-                            .profile
-                            .context_tokens
-                            .saturating_sub(s.input_allowance))
-                        .unwrap_or(s.output_allowance)
-                ),
-                MUTED(),
-            ));
-        }
-        let paragraph = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(block(" Conversation ", !app.tools_focus && !app.nav_focus));
-        let count = paragraph
-            .line_count(conversation.width)
-            .min(u16::MAX as usize) as u16;
-        let scroll = count
-            .saturating_sub(conversation.height.saturating_sub(2))
-            .saturating_sub(app.chat_scroll);
-        frame.render_widget(paragraph.scroll((scroll, 0)), conversation);
+        board::conversation(frame, app, conversation);
     }
     if let Some(activity) = activity {
         activity_column(frame, app, activity);
     }
-    let composer_block = block(
-        if app.busy {
-            " Next message · send after this task finishes "
-        } else {
-            " Describe what you want · Enter sends "
-        },
-        !app.tools_focus && !app.nav_focus,
-    );
+    let pictures = crate::pictures::named(&app.composer.text, &app.preferences.project).len();
+    let title = match (pictures, app.busy || app.connecting) {
+        (0, true) => " Next message · Enter puts it in line ".into(),
+        (0, false) => " Describe what you want · Enter sends ".into(),
+        (1, _) => " One picture goes along · Enter sends ".into(),
+        (n, _) => format!(" {n} pictures go along · Enter sends "),
+    };
+    let composer_block = block(title, !app.tools_focus && !app.nav_focus);
     frame.render_widget(composer_block, rows[1]);
     let input = inset(rows[1], 1, 1);
     editor(
@@ -1510,19 +1087,39 @@ fn chat(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     app.hits.push((rows[1], Hit::Composer));
     let choices = if app.busy || app.connecting {
-        vec![("Stop", "stop"), ("Brief", "brief"), ("Export", "export")]
+        vec![
+            ("Stop", "stop"),
+            ("Send next", "send"),
+            ("Brief", "brief"),
+            ("Export", "export"),
+        ]
     } else {
+        // A vendor's agent has its own limits; Alt's allowance is not among them.
+        let agent = app.agent_session()
+            || app.session.is_none()
+                && app
+                    .current_profile()
+                    .is_some_and(|(_, p)| p.provider == crate::config::Provider::Agent);
         vec![
             ("Send", "send"),
             ("New", "new"),
             ("Reconnect", "reconnect"),
-            ("Allowance", "allowance"),
+            if agent {
+                ("Switch source", "switch-source")
+            } else {
+                ("Allowance", "allowance")
+            },
             ("Task progress", "task"),
-            ("Starting tasks", "templates"),
+            if agent {
+                ("Relay", "relay")
+            } else {
+                ("Starting tasks", "templates")
+            },
             ("Export", "export"),
         ]
     };
     buttons(frame, app, rows[2], &choices);
+    board::suggestions(frame, app, rows[1]);
 }
 
 fn selectable_list(
@@ -1718,7 +1315,7 @@ fn models(frame: &mut Frame, app: &mut App, area: Rect) {
                     app.server_source.as_deref().unwrap_or("none")
                 )
             })
-            .unwrap_or_else(|| "Open Connections to add a server, then Refresh.".into()),
+            .unwrap_or_else(|| "Open Sources to add a server, then Refresh.".into()),
         _ => {
             let filter = if app.variants_only {
                 "Variant filter ON (publisher claims)"
@@ -1728,7 +1325,7 @@ fn models(frame: &mut Frame, app: &mut App, area: Rect) {
             app.hub_files.get(app.model_selected).map(|f|format!("{}\n{} · download {}\nRunning a model needs additional memory for context and working buffers.",f.repo,filter,human_bytes(f.bytes))).unwrap_or_else(||format!("Search: {}\n{filter}\nOnly complete GGUF files with published SHA256 metadata are offered.",app.hub_query))
         }
     };
-    paragraph(frame, rows[3], line(details, MUTED()));
+    paragraph(frame, rows[3], lines(&details, MUTED()));
     let buttons_list = match app.model_tab {
         0 => vec![
             ("Use model", "use-model"),
@@ -1750,110 +1347,6 @@ fn models(frame: &mut Frame, app: &mut App, area: Rect) {
         ],
     };
     buttons(frame, app, rows[4], &buttons_list);
-}
-
-fn connections(frame: &mut Frame, app: &mut App, area: Rect) {
-    let rows = Layout::vertical([
-        Constraint::Length(3),
-        Constraint::Min(4),
-        Constraint::Length(4),
-        Constraint::Length(1),
-    ])
-    .split(area);
-    paragraph(
-        frame,
-        rows[0],
-        vec![
-            line("Where your model runs", TEXT()),
-            line(
-                "Choose a saved connection, or add one with the guided setup.",
-                MUTED(),
-            ),
-        ],
-    );
-    let items = app
-        .config
-        .profiles
-        .iter()
-        .map(|(name, p)| {
-            (
-                format!(
-                    "{}{}",
-                    if *name == app.config.default_profile {
-                        "● "
-                    } else {
-                        "  "
-                    },
-                    name
-                ),
-                format!(
-                    "{} · {}",
-                    p.model,
-                    if p.local_model.is_some() {
-                        "local file"
-                    } else if p.provider == crate::config::Provider::Ollama {
-                        "Ollama"
-                    } else {
-                        "compatible API"
-                    }
-                ),
-            )
-        })
-        .collect();
-    if app.config.profiles.is_empty() {
-        frame.render_widget(Paragraph::new("No connections yet.\n\nChoose Add connection below. Alt will help you select your application, check its address, and choose a model.").wrap(Wrap{trim:false}).block(block(" Connections ",true)),rows[1]);
-    } else {
-        selectable_list(
-            frame,
-            app,
-            rows[1],
-            "Saved connections",
-            items,
-            app.connection_selected,
-        );
-    }
-    if let Some((name, p)) = app.config.profiles.iter().nth(app.connection_selected) {
-        paragraph(
-            frame,
-            rows[2],
-            vec![
-                line(
-                    format!(
-                        "{name} · {} context tokens · {} steps per turn",
-                        p.context_tokens, p.max_turns
-                    ),
-                    TEXT(),
-                ),
-                line(
-                    if p.local_model.is_some() {
-                        "Alt loads this model locally in CPU mode.".into()
-                    } else {
-                        p.endpoint.clone()
-                    },
-                    MUTED(),
-                ),
-                line(
-                    format!(
-                        "Authentication: {}",
-                        p.api_key_env.as_deref().unwrap_or("none configured")
-                    ),
-                    MUTED(),
-                ),
-            ],
-        );
-    }
-    buttons(
-        frame,
-        app,
-        rows[3],
-        &[
-            ("Use", "use-connection"),
-            ("Add connection", "connect"),
-            ("Edit", "edit-connection"),
-            ("Test", "test-connection"),
-            ("Remove", "remove-connection"),
-        ],
-    );
 }
 
 fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -1887,10 +1380,19 @@ fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
         .sessions
         .iter()
         .map(|s| {
-            (
-                s.title.clone(),
-                format!("{} · {} · {}", s.updated, s.model, s.cwd),
-            )
+            (s.title.clone(), {
+                let part = match (app.every_part, s.parts) {
+                    (true, _) if !s.part.is_empty() => format!("{} · ", s.part),
+                    (false, n) if n > 1 => format!("{n} steps · "),
+                    _ => String::new(),
+                };
+                let model = if s.model == "default" {
+                    String::new()
+                } else {
+                    format!(" · {}", s.model)
+                };
+                format!("{part}{} · {}{model} · {}", s.updated, s.source, s.cwd)
+            })
         })
         .collect();
     if app.sessions.is_empty() {
@@ -1909,8 +1411,8 @@ fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
         paragraph(
             frame,
             rows[2],
-            line(
-                format!(
+            lines(
+                &format!(
                     "Project: {}\nResume uses the conversation's original model and connection.",
                     s.cwd
                 ),
@@ -1918,21 +1420,22 @@ fn sessions(frame: &mut Frame, app: &mut App, area: Rect) {
             ),
         );
     }
-    buttons(
-        frame,
-        app,
-        rows[3],
-        &[
-            ("Resume", "resume"),
-            ("Rename", "rename"),
-            ("Export", "export"),
-            (if app.archived { "Restore" } else { "Archive" }, "archive"),
-            (
-                if app.archived { "Current" } else { "Archived" },
-                "show-archived",
-            ),
-        ],
-    );
+    let mut actions = vec![
+        ("Resume", "resume"),
+        ("Rename", "rename"),
+        ("Export", "export"),
+        (if app.archived { "Restore" } else { "Archive" }, "archive"),
+        (
+            if app.archived { "Current" } else { "Archived" },
+            "show-archived",
+        ),
+    ];
+    if app.every_part {
+        actions.push(("Hide steps", "show-steps"));
+    } else if app.sessions.iter().any(|s| s.parts > 1) {
+        actions.push(("Show steps", "show-steps"));
+    }
+    buttons(frame, app, rows[3], &actions);
 }
 
 fn settings(frame: &mut Frame, app: &mut App, area: Rect) {
@@ -2027,9 +1530,9 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
             TEXT(),
         ),
         line("", TEXT()),
-        line("1. CONNECT A MODEL", ACCENT()),
+        line("1. CHOOSE A SOURCE", ACCENT()),
         line(
-            "A connection points to the application running your model. Use Ollama, LM Studio, another compatible server, or a local GGUF model file. The guided setup checks the address and lists models.",
+            "Sources (Alt+4) lists everything Alt can use. A subscription such as Claude, ChatGPT or Antigravity runs through an agent program you sign in to; Alt never sees your password. An API key is pasted once and kept in a private file. Ollama, LM Studio and model files run on your computer. Click any part of the line at the top to change source, model, effort or mode. Ctrl+O switches source and keeps the conversation.",
             TEXT(),
         ),
         line("", TEXT()),
@@ -2047,7 +1550,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("FIND YOUR WAY", ACCENT()),
         line(
-            "Click a page or press Alt+1…8. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
+            "Everything is in five places: Home, Chat, Automations, Sources and Settings. Click one, or press Alt+1 to Alt+5; Alt+Left and Alt+Right go through its pages. On Home, just type. In a message, / lists commands and @ picks a file; drop a picture on the window, or press Ctrl+V for one you copied, to show it. A message sent while a source works waits its turn. Click a code block to copy it. Council asks several sources the same question. Relay lets one source plan, one build and one review. Contest gives several sources the same job, each in its own copy of your project, and runs your checks on every result. Tab focuses navigation. Ctrl+P opens quick actions. Enter sends a message; Alt+Enter or Ctrl+J adds a new line. Paste works. Esc stops a task. Ctrl+Q exits.",
             TEXT(),
         ),
         line("", TEXT()),
@@ -2379,10 +1882,16 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Dialog::Input {
             title,
             hint,
-            editor: input,
+            editor: mut input,
             multiline,
-            ..
+            action,
         } => {
+            // A pasted key is never drawn: show its length only.
+            if matches!(&action, InputAction::Manager { action, .. } if action.starts_with("key-"))
+            {
+                let count = input.text.chars().count();
+                input = Editor::new("•".repeat(count.min(60)));
+            }
             frame.render_widget(block(format!(" {title} "), true), rect);
             let rows = Layout::vertical([
                 Constraint::Length(4),
@@ -2390,7 +1899,7 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 Constraint::Length(1),
             ])
             .split(inset(rect, 2, 1));
-            paragraph(frame, rows[0], line(hint, MUTED()));
+            paragraph(frame, rows[0], lines(&hint, MUTED()));
             frame.render_widget(block(" Your text ", true), rows[1]);
             editor(frame, inset(rows[1], 1, 1), &input, multiline, true);
             buttons(
@@ -2444,9 +1953,14 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                     ),
                 ],
             );
+            // A folder can hold tens of thousands of files: lay out one screen.
+            let page = (rows[1].height.saturating_sub(2) / 2).max(1) as usize;
+            let start = selected / page * page;
             let labels = entries
                 .iter()
-                .map(|p| {
+                .skip(start)
+                .take(page)
+                .map(|(p, size)| {
                     let parent = path.parent().is_some_and(|parent| p == parent);
                     (
                         if parent {
@@ -2454,21 +1968,22 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                         } else {
                             format!(
                                 "{} {}",
-                                if p.is_dir() { "▸" } else { "·" },
+                                if size.is_none() { "▸" } else { "·" },
                                 p.file_name().unwrap_or_default().to_string_lossy()
                             )
                         },
-                        if p.is_dir() {
-                            "Folder".into()
-                        } else {
-                            p.metadata()
-                                .map(|m| human_bytes(m.len()))
-                                .unwrap_or_default()
-                        },
+                        size.map_or("Folder".into(), human_bytes),
                     )
                 })
                 .collect();
-            selectable_list(frame, app, rows[1], "Files and folders", labels, selected);
+            let title = format!("Files and folders · {} of {}", selected + 1, entries.len());
+            let before = app.hits.len();
+            selectable_list(frame, app, rows[1], &title, labels, selected - start);
+            for (_, hit) in &mut app.hits[before..] {
+                if let Hit::Row(index) = hit {
+                    *index += start;
+                }
+            }
             let choices = if matches!(kind, BrowserKind::Project) {
                 vec![
                     ("Choose this folder", "choose-folder"),
@@ -2494,13 +2009,13 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(block(format!(" {title} "), true), rect);
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(2)])
                 .split(inset(rect, 2, 1));
-            paragraph(
-                frame,
-                rows[0],
-                body.lines()
-                    .map(|s| line(s.to_owned(), TEXT()))
-                    .collect::<Vec<_>>(),
-            );
+            let id = identity(&body, 0);
+            if app.confirm_scroll.0 != id {
+                app.confirm_scroll = (id, 0);
+            }
+            let scroll = app.confirm_scroll.1;
+            app.confirm_scroll.1 =
+                scrolled(frame, app, rows[0], &body, |t| lines(t, TEXT()), scroll);
             let cols = Layout::horizontal([Constraint::Percentage(50), Constraint::Percentage(50)])
                 .split(rows[1]);
             for (i, label) in ["Cancel", "Continue"].iter().enumerate() {
@@ -2523,13 +2038,10 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
             frame.render_widget(block(format!(" {title} "), true), rect);
             let rows = Layout::vertical([Constraint::Min(5), Constraint::Length(1)])
                 .split(inset(rect, 2, 1));
-            frame.render_widget(
-                Paragraph::new(display_text(&body))
-                    .style(style(TEXT()))
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0)),
-                rows[0],
-            );
+            let at = scrolled(frame, app, rows[0], &body, change_lines, scroll);
+            if let Some(Dialog::Notice { scroll, .. }) = &mut app.dialog {
+                *scroll = at;
+            }
             buttons(
                 frame,
                 app,
@@ -2549,21 +2061,39 @@ fn modal(frame: &mut Frame, app: &mut App, area: Rect) {
                 tool_request(&tool.input),
                 tool.content
             );
-            frame.render_widget(
-                Paragraph::new(display_text(&text))
-                    .wrap(Wrap { trim: false })
-                    .scroll((scroll, 0)),
-                rows[0],
-            );
+            let at = scrolled(frame, app, rows[0], &text, change_lines, scroll);
+            if let Some(Dialog::ToolDetails { scroll, .. }) = &mut app.dialog {
+                *scroll = at;
+            }
             buttons(frame, app, rows[1], &[("Close", "modal-submit")]);
         }
     }
 }
 
+/// Tool output with diff colours: added, removed and hunk headers.
+fn change_lines(text: &str) -> Vec<Line<'static>> {
+    let mut diff = false;
+    display_text(text)
+        .lines()
+        .map(|l| {
+            diff |= l.starts_with("@@ ") || l.starts_with("File: ");
+            let color = match l.chars().next() {
+                Some('+') if diff => GOOD(),
+                Some('-') if diff => BAD(),
+                Some('@') if diff => ACCENT2(),
+                _ if l.starts_with("File: ") => ACCENT(),
+                _ => TEXT(),
+            };
+            line(l, color)
+        })
+        .collect()
+}
+
 fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
-    let Some((_, params)) = app.permissions.front() else {
+    let Some((_, params)) = app.permissions.front().cloned() else {
         return;
     };
+    let params = &params;
     let tool = &params["toolCall"];
     let rect = centered(area, 94, area.height.saturating_sub(2));
     app.motion.dialog_rect = Some(rect);
@@ -2611,22 +2141,29 @@ fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
     );
     let details = format!(
         "{}\n{}",
-        tool_request(&tool["rawInput"]),
-        tool_content(&tool["content"])
+        tool_content(&tool["content"]).trim_end(),
+        tool_request(&tool["rawInput"])
     );
-    frame.render_widget(
-        Paragraph::new(display_text(&details))
-            .wrap(Wrap { trim: false })
-            .scroll((app.permission_scroll, 0))
-            .block(block(" Proposed action / file changes ", false)),
-        rows[1],
+    frame.render_widget(block(" Proposed action / file changes ", false), rows[1]);
+    let scroll = app.permission_scroll;
+    app.permission_scroll = scrolled(
+        frame,
+        app,
+        inset(rows[1], 1, 1),
+        details.trim_start_matches('\n'),
+        change_lines,
+        scroll,
     );
+    let agent = app.agent_session();
+    let always = always_option(params).map(|(_, label)| label);
     let host = crate::toolbox::ApprovalScope::of(params) == crate::toolbox::ApprovalScope::Host;
     paragraph(
         frame,
         rows[2],
         line(
-            if host {
+            if agent {
+                "This agent uses its own tools with your account's access. Changes to project files can be undone after the message; nothing else can. Ctrl+Y allows once; Ctrl+N rejects."
+            } else if host {
                 "TERMINAL / EXTERNAL TOOL: runs with your own permissions. \"Allow terminal this session\" is separate from project trust and lasts until you reconnect. Ctrl+Y allows once; Ctrl+N rejects."
             } else {
                 "Allow this session accepts future project actions (edits, checks, skill helpers) until you reconnect; terminal still asks. Ctrl+Y allows once; Ctrl+N rejects."
@@ -2640,7 +2177,11 @@ fn permission_modal(frame: &mut Frame, app: &mut App, area: Rect) {
         Constraint::Percentage(40),
     ])
     .split(rows[3]);
-    let blanket = if host {
+    let blanket = if let Some(label) = &always {
+        label.as_str()
+    } else if agent {
+        "Allow everything this session"
+    } else if host {
         "Allow terminal this session"
     } else {
         "Allow this session"
@@ -2694,11 +2235,13 @@ fn task(frame: &mut Frame, app: &mut App, area: Rect) {
         let verification = app.task_view.verification.as_ref();
         let evidence = verification
             .map(|v| {
+                let passed = v
+                    .requirements
+                    .iter()
+                    .filter(|r| r.status == "passed on current files")
+                    .count();
                 if v.requirements.is_empty() {
-                    format!(
-                        "No completion requirements set · latest check: {}",
-                        t.check_status
-                    )
+                    format!("No required checks set · {}", t.check_status)
                 } else {
                     format!(
                         "{} · {}/{} required checks current",
@@ -2706,13 +2249,12 @@ fn task(frame: &mut Frame, app: &mut App, area: Rect) {
                             "Independent assertion passed"
                         } else if v.complete {
                             "Commands passed; behavioral coverage unknown"
+                        } else if passed == 0 {
+                            "Nothing verified; press V for why"
                         } else {
                             "Work remains; press V for details"
                         },
-                        v.requirements
-                            .iter()
-                            .filter(|r| r.status == "passed on current files")
-                            .count(),
+                        passed,
                         v.requirements.len(),
                     )
                 }
@@ -2756,7 +2298,7 @@ fn task(frame: &mut Frame, app: &mut App, area: Rect) {
         rows[0],
     );
     if app.task_view.changes.is_empty() {
-        frame.render_widget(Paragraph::new("No tracked edits yet.\n\nEdits made with Alt's edit tool save their original contents here. Full access terminal commands can have effects outside the project and are not covered by file undo.\n\nMemory and evidence remain available after restarting Alt.").wrap(Wrap{trim:false}).block(block(" Changes and checkpoints ",false)),rows[1]);
+        frame.render_widget(Paragraph::new("No tracked edits yet.\n\nAlt saves the original of every project file a message changes, whichever source or command changed it. Effects outside the project are not covered.\n\nMemory and evidence remain available after restarting Alt.").wrap(Wrap{trim:false}).block(block(" Changes and checkpoints ",false)),rows[1]);
     } else {
         selectable_list(
             frame,
@@ -2963,7 +2505,7 @@ fn context(frame: &mut Frame, app: &mut App, area: Rect) {
 mod tests {
     use super::*;
     use crate::config::{Profile, Provider};
-    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+    use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
     use ratatui::{Terminal, backend::TestBackend};
 
     fn setup() -> (tempfile::TempDir, App) {
@@ -3122,8 +2664,9 @@ mod tests {
         app.set_page(Page::Chat);
         let reply = "Here is the plan. ".repeat(12);
         app.messages.push_back(Message {
-            role: "Alt",
+            role: "Assistant",
             text: reply.clone(),
+            author: String::new(),
         });
         let history = render(&mut app, 120, 40);
         assert!(
@@ -3132,8 +2675,9 @@ mod tests {
         );
         app.busy = true;
         app.messages.push_back(Message {
-            role: "Alt",
+            role: "Assistant",
             text: reply.clone(),
+            author: String::new(),
         });
         app.motion.pin(Some(1000.0));
         render(&mut app, 120, 40);
@@ -3209,7 +2753,7 @@ mod tests {
         let (rect, _) = app
             .hits
             .iter()
-            .find(|(_, hit)| matches!(hit, Hit::Nav(Page::Models)))
+            .find(|(_, hit)| matches!(hit, Hit::Nav(Page::Connections)))
             .cloned()
             .unwrap();
         let plain = render_buffer(&mut app, 100, 30)[(rect.x + 2, rect.y)].bg;
@@ -3222,7 +2766,7 @@ mod tests {
         assert_ne!(plain, hovered, "hover tints the target");
         app.mouse(MouseEventKind::Down(MouseButton::Left), rect.x + 2, rect.y)
             .unwrap();
-        assert_eq!(app.page, Page::Models);
+        assert_eq!(app.page, Page::Connections);
         assert!(app.motion.press().is_some(), "the click flashes");
     }
     #[tokio::test]
@@ -3272,8 +2816,9 @@ mod tests {
         app.context_size = Some(8192);
         for i in 0..40 {
             app.messages.push_back(Message {
-                role: if i % 2 == 0 { "You" } else { "Alt" },
+                role: if i % 2 == 0 { "You" } else { "Assistant" },
                 text: "A line of conversation with some length to wrap. ".repeat(4),
+                author: String::new(),
             });
         }
         let mut terminal = Terminal::new(TestBackend::new(160, 48)).unwrap();
@@ -3348,6 +2893,15 @@ mod tests {
                 app.set_page(page);
                 let text = render(&mut app, width, height);
                 assert!(text.contains("ALT"));
+                assert!(text.contains(&page.path()), "{page:?} {width}x{height}");
+                // Every place, and every page of this one, is a click away.
+                for goal in super::super::places::rows(page) {
+                    let there = app
+                        .hits
+                        .iter()
+                        .any(|(_, hit)| matches!(hit, Hit::Nav(p) if *p == goal));
+                    assert!(there, "{goal:?} from {page:?} {width}x{height}");
+                }
             }
             app.connection_wizard();
             render(&mut app, width, height);
@@ -3385,6 +2939,9 @@ mod tests {
         assert!(text.contains("Choose a project folder"));
         app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE))
             .unwrap();
+        assert_eq!((app.page, app.dialog.is_none()), (Page::Connections, true));
+        assert!(render(&mut app, 120, 36).contains("Claude Pro, Max"));
+        app.connection_wizard();
         assert!(matches!(app.dialog, Some(Dialog::Menu { .. })));
         app.menu_action(MenuAction::Preset(1)).unwrap();
         if let Some(Dialog::Connection(form)) = &mut app.dialog {
@@ -3414,24 +2971,273 @@ mod tests {
         assert_eq!(app.tools.last().unwrap().status, "failed");
         assert!(app.tools.last().unwrap().content.contains("Exit code: 7"));
     }
+    #[tokio::test]
+    async fn sources_and_council_are_reachable_from_palette_and_settings() {
+        let (_dir, mut app) = setup();
+        let find = |app: &App, name: &str| {
+            app.palette_items()
+                .into_iter()
+                .find(|(label, _, _)| label == name)
+                .unwrap_or_else(|| panic!("{name} missing from the palette"))
+                .2
+        };
+        for (entry, group) in [("Use a subscription…", 1), ("Use an API key…", 2)] {
+            let action = find(&app, entry);
+            app.menu_action(action).unwrap();
+            assert_eq!((app.page, app.source_group), (Page::Connections, group));
+        }
+        let action = find(&app, "Add an agent by command…");
+        app.menu_action(action).unwrap();
+        assert!(app.dialog.is_some());
+        app.dialog = None;
+        // Nothing to switch between yet: it opens the way to add a source.
+        app.set_page(Page::Home);
+        let action = find(&app, "Switch source…");
+        app.menu_action(action).unwrap();
+        assert_eq!((app.page, app.source_group), (Page::Connections, 1));
+        app.dialog = None;
+        app.set_page(Page::Settings);
+        app.settings_tab = 1;
+        assert!(render(&mut app, 120, 40).contains("Ask a council"));
+        app.setting_action(26).unwrap();
+        assert_eq!(app.page, Page::Council);
+        app.setting_action(25).unwrap();
+        assert_eq!(app.page, Page::Connections);
+    }
+
+    fn press(app: &mut App, code: KeyCode) {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE)).unwrap();
+    }
+
     #[test]
-    fn home_is_a_card_dashboard_when_wide_and_a_list_at_80x24() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut app = App::load(dir.path().to_path_buf(), "goose".into(), None).unwrap();
-        let wide = render(&mut app, 120, 40);
-        assert!(wide.contains("◈ MODEL") && wide.contains("▣ PROJECT") && wide.contains("◇ TOOLS"));
-        assert!(wide.contains("Try a practice project"));
-        assert!(!wide.contains("Start here"));
-        // Every action card is a mouse target with the list's indexes.
-        let cards = app
-            .hits
+    fn a_long_question_scrolls_and_never_past_its_end() {
+        let (_dir, mut app) = setup();
+        app.set_page(Page::Help);
+        let body: String = (1..=60).map(|n| format!("change {n}\n")).collect();
+        app.dialog = Some(Dialog::Confirm {
+            title: "Apply?".into(),
+            body: format!("{body}the last line"),
+            action: ConfirmAction::Quit,
+            selected: 0,
+        });
+        let text = render(&mut app, 80, 24);
+        assert!(
+            text.contains("change 1 ") && text.contains("more ↓"),
+            "{text}"
+        );
+        for _ in 0..200 {
+            press(&mut app, KeyCode::PageDown);
+        }
+        let text = render(&mut app, 80, 24);
+        assert!(
+            text.contains("the last line") && !text.contains("more ↓"),
+            "{text}"
+        );
+        // One step back moves at once: the position did not run on unseen.
+        press(&mut app, KeyCode::PageUp);
+        assert!(!render(&mut app, 80, 24).contains("the last line"));
+        // Another question starts at its beginning.
+        app.dialog = Some(Dialog::Notice {
+            title: "Long".into(),
+            body: "word ".repeat(100_000),
+            scroll: u16::MAX,
+        });
+        let start = std::time::Instant::now();
+        for _ in 0..30 {
+            render(&mut app, 80, 24);
+        }
+        assert!(start.elapsed().as_secs() < 4, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn folded_text_keeps_every_character() {
+        let text = "    let answer = compute(first, second, third); // 日本語のコメント";
+        for width in [8, 13, 40, 200] {
+            let rows = fold(text, width);
+            use unicode_width::UnicodeWidthStr;
+            assert!(rows.iter().all(|r| r.width() <= width), "{rows:?}");
+            let joined: String = rows.concat();
+            assert_eq!(joined.replace(' ', ""), text.replace(' ', ""));
+        }
+        assert_eq!(fold("one two three", 8), ["one two", "three"]);
+        assert_eq!(fold("", 8), [""]);
+    }
+
+    #[test]
+    fn a_step_in_the_side_list_opens_its_details_on_every_page() {
+        let (_dir, mut app) = setup();
+        app.tools.push(Tool {
+            id: "t".into(),
+            title: "Read a file".into(),
+            status: "completed".into(),
+            input: "{}".into(),
+            content: "contents".into(),
+        });
+        app.set_page(Page::Settings);
+        let before = app.preferences.context_tokens;
+        app.hits = vec![(Rect::new(0, 0, 5, 5), Hit::Tool(0))];
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 1, 1)
+            .unwrap();
+        assert!(matches!(app.dialog, Some(Dialog::ToolDetails { .. })));
+        assert_eq!(app.preferences.context_tokens, before);
+    }
+
+    #[tokio::test]
+    async fn a_council_can_be_chosen_with_the_keyboard_alone() {
+        let (dir, mut app) = setup();
+        for name in ["one", "two", "three"] {
+            let agent = crate::agents::add_custom(dir.path(), name, "/bin/true").unwrap();
+            app.config
+                .profiles
+                .insert(name.into(), Profile::agent(&agent, None));
+        }
+        app.set_page(Page::Council);
+        // Asking without members offers them instead of failing.
+        app.council_editor.replace("Which parser?");
+        press(&mut app, KeyCode::Enter);
+        assert!(render(&mut app, 80, 24).contains("0 of 4 chosen"));
+        press(&mut app, KeyCode::Enter);
+        press(&mut app, KeyCode::Down);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.council.picked.len(), 2);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.council.picked.len(), 1, "the same row stays selected");
+        press(&mut app, KeyCode::Esc);
+        assert!(app.dialog.is_none());
+        assert_eq!(app.council_editor.text, "Which parser?");
+        press(&mut app, KeyCode::F(2));
+        assert!(app.dialog.is_some());
+    }
+
+    #[tokio::test]
+    async fn source_keys_act_on_the_highlighted_tile_only() {
+        let (dir, mut app) = setup();
+        for name in ["one", "two"] {
+            let agent = crate::agents::add_custom(dir.path(), name, "/bin/true").unwrap();
+            app.config
+                .profiles
+                .insert(name.into(), Profile::agent(&agent, None));
+        }
+        app.config.default_profile = "one".into();
+        app.set_page(Page::Connections);
+        app.refresh_sources();
+        app.source_group(1);
+        app.connection_selected = 1;
+        app.source_selected = app
+            .shown_sources()
             .iter()
-            .filter(|(_, hit)| matches!(hit, Hit::Home(_)))
-            .count();
-        assert_eq!(cards, 8);
-        let narrow = render(&mut app, 80, 24);
-        assert!(narrow.contains("Start here"));
-        assert!(!narrow.contains("◈ MODEL"));
+            .position(|s| !matches!(s.key, crate::tui::sources::SourceKey::Connection(_)))
+            .unwrap();
+        press(&mut app, KeyCode::Delete);
+        assert!(app.dialog.is_none(), "nothing is offered for removal");
+        assert_eq!(app.source_group, 0, "but the saved ones are shown");
+        app.source_selected = 0;
+        press(&mut app, KeyCode::Delete);
+        assert!(render(&mut app, 80, 24).contains("Remove this connection?"));
+        press(&mut app, KeyCode::Tab);
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.config.profiles.keys().collect::<Vec<_>>(), ["two"]);
+        assert!(
+            !app.sources.iter().any(|s| s.name == "one"),
+            "the tile went too"
+        );
+    }
+
+    #[tokio::test]
+    async fn escape_stops_the_answer_on_screen_and_not_a_download() {
+        let (_dir, mut app) = setup();
+        app.launch_transfer("Downloading model", |cancel, _| async move {
+            crate::models::cancelled(&cancel).await;
+            Ok(JobResult::Saved("stopped".into()))
+        })
+        .unwrap();
+        let cancelled = |app: &App| {
+            [&app.job, &app.transfer]
+                .into_iter()
+                .flatten()
+                .find(|j| j.label == "Downloading model")
+                .unwrap()
+                .cancel
+                .load(std::sync::atomic::Ordering::Relaxed)
+        };
+        app.set_page(Page::Chat);
+        app.connected = true;
+        app.busy = true;
+        let _ = app.key(KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert!(!cancelled(&app));
+        // Other work may start beside it, and its end leaves the download alone.
+        app.busy = false;
+        app.launch_io("Reading", || Ok(JobResult::Saved("read".into())))
+            .unwrap();
+        let event = app.job_rx.recv().await.unwrap();
+        app.job_event(event).unwrap();
+        assert!(!cancelled(&app));
+        assert_eq!(app.job.as_ref().unwrap().label, "Downloading model");
+        // With nothing else going on, Escape is for the download.
+        press(&mut app, KeyCode::Esc);
+        assert!(cancelled(&app));
+    }
+
+    #[tokio::test]
+    async fn escape_ends_a_slow_read_but_leaves_a_search_first() {
+        let (_dir, mut app) = setup();
+        let slow = |app: &mut App| {
+            app.job = None;
+            app.launch_job("Reading project files", |cancel, _| async move {
+                crate::models::cancelled(&cancel).await;
+                anyhow::bail!("Project operation cancelled")
+            })
+            .unwrap();
+            app.job.as_mut().unwrap().replaceable = true;
+        };
+        let stopped = |app: &App| {
+            let cancel = &app.job.as_ref().unwrap().cancel;
+            cancel.load(std::sync::atomic::Ordering::Relaxed)
+        };
+        app.set_page(Page::Sessions);
+        slow(&mut app);
+        app.search_focus = true;
+        press(&mut app, KeyCode::Esc);
+        assert!(!app.search_focus && !stopped(&app));
+        press(&mut app, KeyCode::Esc);
+        assert!(stopped(&app));
+        // The status line promises it on every page, the conversation included.
+        app.set_page(Page::Chat);
+        slow(&mut app);
+        press(&mut app, KeyCode::Esc);
+        assert!(stopped(&app));
+    }
+
+    #[tokio::test]
+    async fn home_shows_every_action_and_typing_starts_a_message() {
+        let (_dir, mut app) = setup();
+        for (width, height) in [(80, 24), (140, 44)] {
+            let text = render(&mut app, width, height);
+            for label in [
+                "Connect your first model",
+                "Try a practice project",
+                "Keep a project brief",
+                "I pay for a plan",
+                "I have an API key",
+                "Run it here",
+            ] {
+                assert!(text.contains(label), "{width}x{height}: {label}\n{text}");
+            }
+            let targets = app
+                .hits
+                .iter()
+                .filter(|(_, h)| matches!(h, Hit::Home(_)))
+                .count();
+            assert_eq!(targets, 8);
+        }
+        app.key(KeyEvent::new(KeyCode::Char('H'), KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!((app.page, app.composer.text.as_str()), (Page::Chat, "H"));
+        app.set_page(Page::Home);
+        app.home_selected = 1;
+        app.key(KeyEvent::new(KeyCode::Right, KeyModifiers::NONE))
+            .unwrap();
+        assert_eq!(app.home_selected, 5);
     }
     #[test]
     fn corrupt_settings_are_preserved_and_setup_still_opens() {
@@ -3472,6 +3278,7 @@ mod tests {
                     api_key_env: None,
                     local_model: None,
                     inference: None,
+                    agent_options: Default::default(),
                     runtime_key: None,
                 },
             )

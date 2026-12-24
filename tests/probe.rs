@@ -20,6 +20,7 @@ fn profile(endpoint: &str, provider: Provider) -> Profile {
         api_key_env: None,
         local_model: None,
         inference: None,
+        agent_options: Default::default(),
         runtime_key: None,
     }
 }
@@ -96,6 +97,24 @@ async fn ollama_reports_capabilities_and_a_working_tool_call_needs_no_change() {
     assert!(requests[0].0.starts_with("POST /api/show"));
     assert!(requests[1].0.starts_with("POST /v1/chat/completions"));
     assert!(probe::report_path(root.path(), &p).exists());
+}
+
+#[tokio::test]
+async fn an_overloaded_provider_is_retried_like_the_relay() {
+    let server = upstream::start(vec![
+        Reply::status(404, r#"{"error":"no props"}"#),
+        Reply::status(529, r#"{"error":"overloaded"}"#),
+        Reply::json(json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"1","type":"function","function":{"name":"probe_echo","arguments":"{\"text\":\"ok\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"completion_tokens":12}})),
+    ])
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let p = profile(&server.endpoint, Provider::Openai);
+    let report = probe::probe(root.path(), &p).await.unwrap();
+    assert_eq!(report["observed"]["http_status"], 200);
+    assert_eq!(report["observed"]["tool_call"], true);
+    assert_eq!(report["observed"]["retries"], 1);
+    assert_eq!(report["observed"]["retry_log"][0]["status"], 529);
+    assert_eq!(server.requests.lock().unwrap().len(), 3);
 }
 
 #[tokio::test]

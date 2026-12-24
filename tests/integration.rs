@@ -20,6 +20,7 @@ fn profile() -> Profile {
         api_key_env: None,
         local_model: None,
         inference: None,
+        agent_options: Default::default(),
         runtime_key: None,
     }
 }
@@ -138,10 +139,16 @@ fn session_recovery_and_profile_validation() {
     assert_eq!(recent.last().unwrap()["index"], 649);
     assert_eq!(store.history("s1").unwrap().len(), 651);
     store.rename("s1", "A project check").unwrap();
-    assert_eq!(store.summaries("project check", false).unwrap().len(), 1);
+    assert_eq!(
+        store
+            .summaries("project check", false, false)
+            .unwrap()
+            .len(),
+        1
+    );
     store.archive("s1", true).unwrap();
-    assert!(store.summaries("", false).unwrap().is_empty());
-    assert_eq!(store.summaries("", true).unwrap().len(), 1);
+    assert!(store.summaries("", false, false).unwrap().is_empty());
+    assert_eq!(store.summaries("", true, false).unwrap().len(), 1);
     store.archive("s1", false).unwrap();
     assert_eq!(alt_cli::display_text("\x1b]52;bad\x07ok\n"), "]52;badok\n");
 }
@@ -220,6 +227,13 @@ fn cli_streams_exports_resumes_and_denies_by_default() {
         .args(["run", "wait", "--timeout", "1"])
         .output()
         .unwrap();
-    assert!(!cancelled.status.success());
-    assert!(String::from_utf8_lossy(&cancelled.stderr).contains("Turn cancelled"));
+    assert_eq!(
+        cancelled.status.code(),
+        Some(124),
+        "a timeout has its own exit code"
+    );
+    assert!(
+        String::from_utf8_lossy(&cancelled.stderr)
+            .contains("Turn stopped by --timeout 1 s; no files were changed")
+    );
 }

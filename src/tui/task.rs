@@ -182,8 +182,7 @@ impl App {
         let root = self.root.clone();
         let cwd = self.preferences.project.clone();
         let policy = self.preferences.access_policy;
-        self.page = Page::Task;
-        self.nav_index = 7;
+        self.turn_to(Page::Task);
         self.launch_job("Running project checks", move |cancel, _| async move {
             let task =
                 crate::project_worker::run(root.clone(), cwd.clone(), cancel.clone(), move |p| {
