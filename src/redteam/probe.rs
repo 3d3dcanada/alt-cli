@@ -738,7 +738,6 @@ async fn look(
     }
     scripts::look(
         visitor,
-        target,
         others,
         again,
         missing.as_ref(),

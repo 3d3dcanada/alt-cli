@@ -25,6 +25,13 @@
 - **Red team** (`/redteam`, `alt redteam`): sweep a project for secrets, risky code, hidden
   text and settings that start programs; check a running web app you own; run installed
   scanners; keep every finding in one list with reports and repeats on a schedule.
+- **Red team for web apps.** The sweep reads Supabase migrations and Firebase rules to their
+  final state, and the addresses of a server: tables anybody can read or change, a role or a
+  price the browser may choose, payment messages without a signature check, records opened by
+  number, AI addresses without a sign-in or a limit. The app check finds keys in scripts, open
+  lists, admin pages and source maps. It opens addresses that may hold records only on this
+  computer or where you said the records were made for the test. Each finding says how sure it
+  is and why it matters, and **Report…** can write a page for the owner of the app.
 - **Check everything** (`Ctrl+P`, Settings, `alt doctor --all`): every source, the engine, this
   project, tools and schedules in one list; each problem opens the place to fix it.
 - **Trial on your own computer**: `scripts/pc-trial.sh` builds this version beside the one you

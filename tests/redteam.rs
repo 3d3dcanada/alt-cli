@@ -948,7 +948,7 @@ async fn a_record_asked_for_by_its_number_is_found_in_a_question_too() {
             .collect()
     };
     let place = format!("{address}/api/orders?id=1");
-    assert_eq!(places(&out), [place.clone()]);
+    assert_eq!(places(&out), [place.as_str()]);
     // It is asked again where it was found, even when no script names it now.
     let (closed, seen) = serve(|_, _| (404, HTML.into(), String::new()));
     let again = [place.replace(&address, &closed)];

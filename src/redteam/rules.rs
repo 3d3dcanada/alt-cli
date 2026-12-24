@@ -336,7 +336,7 @@ pub fn page_secrets(text: &str) -> Vec<Hit> {
             let before =
                 &text[text.floor_char_boundary(value.start().saturating_sub(40))..value.end()];
             let (name, count) = (value.as_str(), |f: fn(&u8) -> bool| {
-                value.as_str().bytes().filter(|b| f(b)).count()
+                value.as_str().bytes().filter(f).count()
             });
             let real = match secret.id {
                 // A program that reads keys holds their first line.

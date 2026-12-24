@@ -144,7 +144,7 @@ pub fn html(ledger: &Ledger) -> String {
         }
         out.push_str("</ul>\n");
     }
-    let _ = write!(out, "<p>{PROMISE}</p>\n");
+    let _ = writeln!(out, "<p>{PROMISE}</p>");
     if !finished && !ledger.passes.is_empty() {
         out.push_str("<p>One of the checks did not finish. Look under What Was Not Checked.</p>\n");
     }

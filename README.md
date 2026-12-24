@@ -6,8 +6,8 @@
 **One desk in your terminal for every model you can use: your subscriptions, your API keys, your own computer.**
 
 Alt runs a full coding workspace (files, real terminal, checks, undo) around any
-model you bring: a Claude, ChatGPT, Antigravity or Copilot plan through that
-company's own agent; an API such as NVIDIA NIM, Claude or OpenRouter; or a GGUF
+model you bring: a Claude, ChatGPT, Antigravity or Copilot plan through an agent
+program you sign in to; an API such as NVIDIA NIM, Claude or OpenRouter; or a GGUF
 file, Ollama, LM Studio, llama.cpp or vLLM. Click to switch between them in the
 middle of a conversation, ask several at once, or let one plan, another build
 and a third review. Uncensored, abliterated and standard checkpoints
@@ -44,9 +44,11 @@ what does not.
 
 Home offers three ways in, and **Sources** (Alt+4) lists everything:
 
-- **I pay for a plan.** Alt starts the company's own agent and you sign in with
-  them. 45 agents are listed, and any other command that speaks the Agent Client
-  Protocol can be added. Alt never sees your password or token.
+- **I pay for a plan.** Alt starts an agent program for it and you sign in there.
+  Some come from the company itself. The ones for Claude and Codex are adapters
+  made by the Agent Client Protocol group. 45 agents are listed, and any other
+  command that speaks the protocol can be added. Alt never sees your password or
+  token.
 - **I have an API key.** Pick one of 28 services and paste the key once. It is
   kept in a private file, or export the variable the preset names instead.
 - **Run it here.** Ollama, LM Studio, another local server, or a model file.
@@ -110,7 +112,7 @@ separately from application tests; see [Status and evidence](#status-and-evidenc
 | Sources | Vendor agents on your own plan, 28 hosted APIs with a pasted key, local servers and files; live switching with the conversation, council, relay (plan, build, review), an offer to continue elsewhere when a limit is reached, usage per source |
 | Contest | Two to four sources do one job, each in its own copy of the project; your checks run on every result; compare time, cost and changes, keep one with a click and undo it |
 | Schedules | Messages to any source and commands at set times, with Alt open or closed; what an unattended run may do is your choice, and undo covers its edits |
-| Red team | Sweep a project for secrets, risky code and hidden orders; check a running app you own; run installed scanners; findings, reports and repeats; let models hunt and challenge each other; drill a source with orders hidden in files; a question before a project's own files start programs |
+| Red team | Sweep a project for secrets, risky code, hidden orders, open database rules and server addresses anybody can use; check a running app you own; write a report its owner can read; run installed scanners; findings, reports and repeats; let models hunt and challenge each other; drill a source with orders hidden in files; a question before a project's own files start programs |
 | Conversation | Markdown with highlighted code; click to copy, resend or open; `/` commands, `@` files and pictures; messages that wait their turn |
 | Models | Hugging Face search, verified/resumable downloads, multipart GGUF, imported files and server model selection |
 | Coding workspace | Browse/search/edit files, inspect diffs, undo and redo what any source changed, resume conversations |

@@ -208,7 +208,6 @@ fn named(fields: &[String]) -> String {
 /// Read the scripts and try the doors they name.
 pub async fn look(
     visitor: &mut Visitor<'_>,
-    target: &Target,
     others: &[Target],
     again: &[String],
     nowhere: Option<&Answer>,
@@ -216,6 +215,7 @@ pub async fn look(
     add: &mut Add<'_>,
     progress: &impl Fn(String),
 ) -> Result<()> {
+    let target = &visitor.target.clone();
     let base = Url::parse(&target.origin)?;
     let files: Vec<_> = scripts.files.iter().cloned().collect();
     if files.len() > MAX_SCRIPTS {

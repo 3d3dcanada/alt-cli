@@ -1532,7 +1532,7 @@ fn help(frame: &mut Frame, area: Rect, scroll: u16) {
         line("", TEXT()),
         line("1. CHOOSE A SOURCE", ACCENT()),
         line(
-            "Sources (Alt+4) lists everything Alt can use. A subscription such as Claude, ChatGPT or Antigravity runs through that company's own agent, and you sign in with them; Alt never sees your password. An API key is pasted once and kept in a private file. Ollama, LM Studio and model files run on your computer. Click any part of the line at the top to change source, model, effort or mode. Ctrl+O switches source and keeps the conversation.",
+            "Sources (Alt+4) lists everything Alt can use. A subscription such as Claude, ChatGPT or Antigravity runs through an agent program you sign in to; Alt never sees your password. An API key is pasted once and kept in a private file. Ollama, LM Studio and model files run on your computer. Click any part of the line at the top to change source, model, effort or mode. Ctrl+O switches source and keeps the conversation.",
             TEXT(),
         ),
         line("", TEXT()),

@@ -184,9 +184,14 @@ See [Schedules](SCHEDULES.md) for times, reach and the background service.
 alt redteam sweep --history               # secrets, risky code, hidden text; also in old versions
 alt redteam sweep --fail-on high          # an error when something this serious is open
 alt redteam app http://localhost:3000     # your running web app, from outside
+alt redteam app https://copy.example.com --allowed-by "Name, signed on paper" --days 7 --test-data
 alt redteam tool semgrep                  # an installed scanner; without a name, the list
+alt redteam report --format customer --out report.html   # for the owner of the app
 alt redteam report --format sarif --out findings.sarif
 ```
+
+`--test-data` says that the app is a copy, or holds only records made for the test. Without it,
+Alt opens no address on another machine that may hold customers' records.
 
 See [Red team](RED_TEAM.md) for what each check covers and which addresses it may contact.
 

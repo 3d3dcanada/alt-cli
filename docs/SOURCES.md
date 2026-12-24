@@ -6,10 +6,14 @@ arrow keys and Enter. `/` searches; `[` and `]` change group.
 
 ## A subscription
 
-Alt starts the vendor's own agent program and talks to it over the
-[Agent Client Protocol](https://agentclientprotocol.com). The vendor's program does the
+Alt starts an agent program and talks to it over the
+[Agent Client Protocol](https://agentclientprotocol.com). That program does the
 sign-in, keeps the credential and sends the requests. Alt never asks for, reads or
 stores your password or token.
+
+Who made the program depends on the source. Some come from the company that sells the
+plan. The ones for Claude and Codex are adapters made by the Agent Client Protocol group
+around those companies' own tools. The exact command Alt shows you names the package.
 
 1. Open **Sources → Subscriptions** and choose one. Alt shows the exact command first.
 2. Choose **Use my own account**.
