@@ -27,9 +27,10 @@ macro_rules! patterns {
 }
 patterns! {
     SCRIPT = r#"(?i)<script\b[^>]*\bsrc\s*=\s*["']([^"'<>]+)["']|<link\b[^>]*\bhref\s*=\s*["']([^"'<>]+\.m?js)["']"#;
-    PATHS = r#"["'`](/(?:[\w-]+/){0,2}(?:api|rest|trpc|admin)(?:/[\w.-]+)*/?)(\$\{)?"#;
+    PATHS = r#"["'`](/(?:[\w-]+/){0,2}(?:api|rest|trpc|admin)(?:/[\w.-]+)*/?)(?:(\$\{)|\?(\w{0,20}id)=)?"#;
     TABLE = r#"\.from\(\s*["'`]([a-z][a-z0-9_]{1,60})["'`]\s*\)"#;
-    DATABASE_AT = r"https://[a-z0-9-]{8,40}\.supabase\.(?:co|in)\b|http://(?:127\.0\.0\.1|localhost):54321\b";
+    // On one's own computer, an address counts when the key comes right after it.
+    DATABASE_AT = r#"(https://[a-z0-9-]{8,40}\.supabase\.(?:co|in))\b|["'`](http://(?:127\.0\.0\.1|localhost):\d{2,5})/?["'`][^"'`]{0,20}["'`](?:eyJ|sb_publishable_)"#;
     PUBLIC_KEY = r"\b(eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{16,}|sb_publishable_[\w-]{16,})";
     MAP = r"(?m)//[#@]\s*sourceMappingURL=(\S+)\s*$";
     // Fields that say something about a person.
@@ -45,7 +46,10 @@ patterns! {
     PEOPLE_TABLE = r"^(?:\w+_)?(?:users?|profiles?|accounts?|members?)$";
 }
 /// Addresses many apps have, asked for even when no script names them.
-const LISTS: [&str; 10] = [
+const LISTS: [&str; 13] = [
+    "/api/chat",
+    "/api/ai",
+    "/api/generate",
     "/api/users",
     "/api/orders",
     "/api/customers",
@@ -63,7 +67,7 @@ const LISTS: [&str; 10] = [
 pub struct Scripts {
     files: BTreeSet<String>,
     paths: BTreeSet<String>,
-    /// Paths that go on with a number or a name.
+    /// Addresses that go on with a number: `/api/orders/` and `/api/orders?id=`.
     numbered: BTreeSet<String>,
     tables: BTreeSet<String>,
     database: Option<String>,
@@ -109,12 +113,18 @@ impl Scripts {
             if path.contains("..") || path.len() > 120 || super::changes(&path) {
                 continue;
             }
-            if c.get(2).is_some() || path.ends_with('/') {
-                self.numbered.insert(path.trim_end_matches('/').to_owned());
+            if let Some(name) = c.get(3) {
+                self.numbered.insert(format!("{path}?{}=", name.as_str()));
+            } else if c.get(2).is_some() || path.ends_with('/') {
+                self.numbered
+                    .insert(format!("{}/", path.trim_end_matches('/')));
             }
             self.paths.insert(path.trim_end_matches('/').to_owned());
         }
-        if let Some(m) = DATABASE_AT.find(body) {
+        if let Some(m) = DATABASE_AT
+            .captures(body)
+            .and_then(|c| c.get(1).or(c.get(2)))
+        {
             self.database.get_or_insert_with(|| m.as_str().to_owned());
             self.tables
                 .extend(TABLE.captures_iter(body).map(|c| c[1].to_owned()));
@@ -330,7 +340,7 @@ async fn admin(
                     "It answered with {} bytes and no sign-in",
                     answer.body.len()
                 ),
-                "Let the server ask who is there, and whether he is an admin, before it sends the page or any of its data.",
+                "Let the server ask who is there, and whether that person is an admin, before it sends the page or any of its data.",
                 "",
             );
         }
@@ -376,7 +386,7 @@ async fn doors(
         want(path);
     }
     // Asking an AI costs money, so its address is only opened, never asked.
-    for path in paths.iter().filter(|p| AI.is_match(p)).take(4) {
+    for path in paths.iter().filter(|p| AI.is_match(p)).take(6) {
         let url = base.join(path)?;
         let Some(answer) = visitor.ask(&url, None, MAX_ANSWER).await? else {
             continue;
@@ -403,7 +413,7 @@ async fn doors(
         }
     }
     paths.retain(|p| !AI.is_match(p));
-    if !target.local() && !target.test_data {
+    if !target.may_open_records() {
         visitor.left.push(
             "addresses that may hold customers' records: they are only opened on a copy, or when you say that the records were made for the test".into(),
         );
@@ -417,6 +427,19 @@ async fn doors(
     }
     progress("Asking for lists as a stranger".into());
     let mut numbered: Vec<String> = scripts.numbered.iter().cloned().collect();
+    // Where a record was opened by its number before.
+    for url in again.iter().filter_map(|p| Url::parse(p).ok()) {
+        if is_door(url.path())
+            && url.origin() == base.origin()
+            && !super::changes(url.path())
+            && let Some((name, _)) = url.query_pairs().next()
+            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            let start = format!("{}?{name}=", url.path());
+            numbered.retain(|n| *n != start);
+            numbered.insert(0, start);
+        }
+    }
     for path in paths.iter().take(MAX_LISTS) {
         let url = base.join(path)?;
         let Some(answer) = visitor.ask(&url, None, MAX_ANSWER).await? else {
@@ -429,16 +452,19 @@ async fn doors(
                 ""
             }
         });
-        if !parent.is_empty() && !numbered.iter().any(|n| n == parent) {
+        if !parent.is_empty() {
             // It was found by its number before.
-            numbered.insert(0, parent.to_owned());
+            let start = format!("{parent}/");
+            numbered.retain(|n| *n != start);
+            numbered.insert(0, start);
             continue;
         }
         let Some((count, fields, list)) = records(&answer) else {
             continue;
         };
-        if list && !numbered.contains(path) && path.contains("/api") {
-            numbered.push(path.clone());
+        let start = format!("{path}/");
+        if list && !numbered.contains(&start) && path.contains("/api") {
+            numbered.push(start);
         }
         if fields.is_empty() || !list || MEANT.is_match(path) {
             continue;
@@ -462,7 +488,7 @@ async fn doors(
                 },
                 named(&fields)
             ),
-            "Ask on the server who is signed in before anything is answered, and give each person only what is his own.",
+            "Ask on the server who is signed in before anything is answered, and give people only what is their own.",
             "",
         );
     }
@@ -475,12 +501,13 @@ async fn doors(
         let mut bodies = Vec::new();
         let mut fields = Vec::new();
         for number in ["1", "2"] {
-            let url = base.join(&format!("{path}/{number}"))?;
+            let url = base.join(&format!("{path}{number}"))?;
             let Some(answer) = visitor.ask(&url, None, MAX_ANSWER).await? else {
                 break;
             };
             match records(&answer) {
-                Some((_, names, false)) if !names.is_empty() => {
+                // A question to a database answers with a list of one.
+                Some((1, names, list)) if !names.is_empty() && (!list || path.ends_with('=')) => {
                     bodies.push(answer.body);
                     fields = names;
                 }
@@ -493,13 +520,13 @@ async fn doors(
             add(
                 "app.by-number",
                 High,
-                &format!("Anyone can open other people's records by counting up {path}/1"),
-                &base.join(&format!("{path}/1"))?,
+                &format!("Anyone can open other people's records by counting up {path}1"),
+                &base.join(&format!("{path}1"))?,
                 format!(
                     "Numbers 1 and 2 both answered without a sign-in. Fields about a person: {}",
                     named(&fields)
                 ),
-                "Ask on the server who is signed in, and whether the record is his, each time. A longer number is no protection.",
+                "Ask on the server who is signed in, and whether the record is theirs, each time. A longer number is no protection.",
                 "",
             );
         }
@@ -528,7 +555,7 @@ async fn tables(
         ));
         return Ok(());
     };
-    if !target.local() && !target.test_data {
+    if !target.may_open_records() {
         visitor.left.push(format!(
             "{origin}, the app's database: it is only asked when its records were made for the test"
         ));

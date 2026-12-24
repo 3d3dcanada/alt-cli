@@ -44,10 +44,24 @@ fn found(
         title,
         place: place.file.clone(),
         line: Some(place.line as u64),
-        shown: shown.into(),
+        shown: shown.into().chars().take(300).collect(),
         fix: fix.into(),
         key: key.into(),
     }
+}
+/// A name from the project, fit to stand in a sentence. A name can be written
+/// to be read as an order, and sentences are passed on to people and to AIs.
+fn plain_name(name: &str) -> String {
+    name.chars()
+        .take(80)
+        .map(|c| {
+            if c.is_alphanumeric() || "_-./:[]{}()*$@=".contains(c) {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
 }
 /// The first names of a list, and how many more there are.
 fn words<'a>(list: impl IntoIterator<Item = &'a str>, most: usize) -> String {
@@ -227,6 +241,12 @@ impl Reader {
         }
         match self.shape.side(path, text) {
             Side::Browser if !python => {
+                // Server files may use a client that a page file makes.
+                self.masters.extend(
+                    handlers::service_clients(&code)
+                        .into_iter()
+                        .map(|name| (path.to_owned(), name)),
+                );
                 for f in handlers::browser(path, &code) {
                     match f.check.starts_with("page.sets-") {
                         true => self.pages.push(f),
@@ -234,11 +254,17 @@ impl Reader {
                     }
                 }
                 static SHOWS: LazyLock<Regex> = LazyLock::new(|| {
-                    Regex::new(r#"(?i)\brole\s*={2,3}\s*["']admin["']|\bisAdmin\s*(?:&&|\?[^.])|!\s*isAdmin\b"#)
+                    Regex::new(r#"(?i)\brole\s*[!=]={1,2}\s*["']admin["']|\bisAdmin\s*(?:&&|\?[^.])|!\s*isAdmin\b"#)
                         .expect("constant")
                 });
                 if self.shows_admin.is_none()
-                    && let Some(m) = SHOWS.find(&code.text)
+                    && let Some(m) = SHOWS.find_iter(&code.text).find(|m| {
+                        // `role === 'admin' ? 'Team lead' : …` only picks a word to show.
+                        code.text[m.end()..]
+                            .trim_start()
+                            .strip_prefix('?')
+                            .is_none_or(|r| !r.trim_start().starts_with(['"', '\'', '`']))
+                    })
                 {
                     self.shows_admin = Some(Place {
                         file: path.into(),
@@ -393,6 +419,7 @@ impl Reader {
                 db.read(path, text);
             }
         };
+        let admins = self.shows_admin.is_some();
         let mut judged = BTreeSet::new();
         let mut judge = |db: &Database, folder: &str| {
             let ours = db.supabase || self.supabase || folder.contains("supabase");
@@ -400,7 +427,7 @@ impl Reader {
                 return vec![];
             }
             judged.extend(db.tables.values().map(|t| t.name.clone()));
-            db::judge(db)
+            db::judge(db, admins)
         };
         let mut out = Vec::new();
         for (folder, files) in &groups {
@@ -411,7 +438,7 @@ impl Reader {
                 // Someone may have run a file by hand that closes it.
                 let mut later = db.clone();
                 read(&loose, &mut later);
-                let still: BTreeSet<_> = db::judge(&later)
+                let still: BTreeSet<_> = db::judge(&later, admins)
                     .into_iter()
                     .map(|f| (f.check, f.key))
                     .collect();
@@ -436,10 +463,12 @@ impl Reader {
             }
             out.extend(list);
         }
-        self.knows_admin |= self
-            .sql
-            .iter()
-            .any(|(_, text)| text.to_lowercase().contains("admin"));
+        // A column alone checks nothing: a rule, a function or a grant has to use it.
+        static IN_USE: LazyLock<Regex> = LazyLock::new(|| {
+            Regex::new(r"(?is)\b(?:policy|function|trigger|grant|revoke)\b[^;]*?admin|\$\$.*?admin")
+                .expect("constant")
+        });
+        self.knows_admin |= self.sql.iter().any(|(_, text)| IN_USE.is_match(text));
         if self.supabase && judged.is_empty() {
             notes.push("the database's row rules: the project uses Supabase, and no file here says which rules its tables have".into());
         }

@@ -44,7 +44,7 @@ pub fn why(check: &str) -> &'static str {
         }
         "db.open-files" => "Files of one customer can be opened, replaced or deleted by another.",
         "db.browser-id" | "firebase.browser-id" => {
-            "A person can say he is somebody else, and the database believes him."
+            "People can say they are somebody else, and the database believes them."
         }
         "db.self-admin" | "firebase.self-admin" | "data.self-admin" | "page.sets-role" => {
             "One request makes an ordinary account an admin, with everything an admin can see and do."
@@ -53,17 +53,17 @@ pub fn why(check: &str) -> &'static str {
             "People can take what you sell without paying, and your books no longer say what happened."
         }
         "db.self-invited" => {
-            "Being a member opens other people's data. A person who adds himself sees all of it."
+            "Being a member opens other people's data. People who add themselves see all of it."
         }
         "db.open-function" | "function.open" => {
-            "Its address is public. Anyone can start it as often as he likes, with your rights and not his own."
+            "Its address is public. Anyone can start it as often as they like, with your rights and not their own."
         }
         // The server
         "ai.open-endpoint" | "ai.no-limit" => {
             "Every answer costs you money. A small program can ask thousands of times in a night, and the bill is yours."
         }
         "ai.browser-picks" => {
-            "A stranger can use your account as his own AI, with the most expensive model and any question he likes."
+            "Strangers can use your account as their own AI, with the most expensive model and any question they like."
         }
         "mail.open-relay" => {
             "Strangers can send fraud in your name, and mail companies then stop taking your real mail."
@@ -78,13 +78,13 @@ pub fn why(check: &str) -> &'static str {
             "What only you should do, anyone who knows the address can do. Hiding the button in the page stops nobody."
         }
         "pay.browser-price" | "page.sets-price" => {
-            "A customer can change the price in his browser and pay one cent."
+            "Customers can change the price in their browser and pay one cent."
         }
         "pay.unsigned-webhook" => {
             "Anyone can send the message \"this order is paid\" and get the goods without paying."
         }
         "page.keeps-role" => {
-            "A visitor can change what his own browser keeps. If the server asks nothing more, he is an admin."
+            "Visitors can change what their own browser keeps. If the server asks nothing more, that makes them an admin."
         }
         "page.password" => "Every visitor downloads the page's code, and the password is in it.",
         // The running app
@@ -99,10 +99,10 @@ pub fn why(check: &str) -> &'static str {
         "web.folder-list" => "The list shows strangers files you did not mean to publish.",
         "web.sql" => "A visitor can ask the database anything, or change it, through this field.",
         "web.html-injection" => {
-            "Someone can put his own code into your page and act as whoever opens it."
+            "Someone can put code of their own into your page and act as whoever opens it."
         }
         "web.cors-any" => {
-            "Any website a signed-in customer opens can read his data from yours without his knowing."
+            "Any website your signed-in customers open can read their data from yours without them knowing."
         }
         "web.cookie" => "A stolen cookie opens the account, without a password.",
         "web.open-redirect" => {
@@ -128,7 +128,7 @@ pub fn why(check: &str) -> &'static str {
         "code.tls-off" => {
             "Someone on the way can pretend to be the other server and read everything."
         }
-        "code.jwt-none" => "Anyone can write himself a sign-in token for any account.",
+        "code.jwt-none" => "Anyone can write a sign-in token for any account.",
         "code.token-in-storage" => {
             "One foreign script in the page is enough to take the account over."
         }

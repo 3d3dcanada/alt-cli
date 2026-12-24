@@ -679,6 +679,12 @@ fn a_client_from_another_file_counts_with_its_key() {
         ]),
         ["data.no-owner likely"]
     );
+    // The same when a file of the page makes the client.
+    assert_eq!(
+        checks(&[("src/db.js", &master), (route, &handler("@/src/db"))]),
+        ["data.no-owner likely"]
+    );
+    assert!(checks(&[("src/db.js", &public), (route, &handler("@/src/db"))]).is_empty());
     // The row rules decide for the public key.
     assert!(checks(&[("lib/db.ts", &public), (route, &handler("@/lib/db"))]).is_empty());
     assert!(
@@ -932,6 +938,28 @@ fn only_the_page_knowing_the_admin_is_said() {
         "{tables}\ncreate policy admins on notes for select using (public.has_role(auth.uid(), 'admin'));"
     );
     assert!(checks(&[page, (MIGRATION, &known)]).is_empty());
+    // A column that no rule asks for checks nothing, and the page may ask the other way round.
+    let door = (
+        "src/Admin.jsx",
+        "import { Users } from './Users';\nexport function Admin({ user }) {\n  if (user.role !== \"admin\") return null;\n  return <Users />;\n}",
+    );
+    let column = format!(
+        "create table people (id uuid, is_admin boolean default false);\nalter table people enable row level security;\n{tables}"
+    );
+    assert_eq!(
+        checks(&[door, (MIGRATION, &column)]),
+        ["admin.page-only look"]
+    );
+    let used = format!(
+        "{column}\ncreate function boss() returns boolean language sql as $$ select is_admin from people where id = auth.uid() $$;"
+    );
+    assert!(checks(&[door, (MIGRATION, &used)]).is_empty());
+    // A word beside someone's name keeps nobody out.
+    let label = (
+        "src/People.jsx",
+        "export const People = ({ list }) => list.map((p) => <li>{p.role === 'admin' ? 'Team lead' : 'Member'}</li>);",
+    );
+    assert!(checks(&[label, (MIGRATION, tables)]).is_empty());
     // Nothing of the server was there to read.
     assert!(checks(&[page]).is_empty());
 }

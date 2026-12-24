@@ -116,19 +116,21 @@ fn with(columns: &[&str]) -> String {
     format!("Columns: {}", words(columns.iter().copied(), 5))
 }
 
-pub fn judge(db: &Database) -> Vec<Found> {
+/// `admins`: the page treats some people as admins, so a role means something.
+pub fn judge(db: &Database, admins: bool) -> Vec<Found> {
     let mut out = Vec::new();
-    let admin = db
-        .functions
-        .values()
-        .map(|f| &f.body)
-        .chain(
-            db.tables
-                .values()
-                .flat_map(|t| &t.policies)
-                .flat_map(|p| p.using.iter().chain(&p.check)),
-        )
-        .any(|t| t.to_lowercase().contains("admin"));
+    let admin = admins
+        || db
+            .functions
+            .values()
+            .map(|f| &f.body)
+            .chain(
+                db.tables
+                    .values()
+                    .flat_map(|t| &t.policies)
+                    .flat_map(|p| p.using.iter().chain(&p.check)),
+            )
+            .any(|t| t.to_lowercase().contains("admin"));
     for table in db.tables.values().filter(|t| t.schema == "public") {
         rows(db, table, admin, &mut out);
     }
@@ -251,16 +253,20 @@ fn rows(db: &Database, table: &Table, admin: bool, out: &mut Vec<Found>) {
             .find(|(_, w, _)| *w == who)
             .map(|(_, _, p)| *p)
             .expect("the widest is one of them");
-        let doing = words(
-            open_verbs
-                .iter()
-                .filter(|(_, w, _)| *w == who)
-                .map(|(v, _, _)| *v),
-            3,
-        );
-        let every = if doing == "add" { "" } else { "every row of " };
+        let does: Vec<_> = open_verbs
+            .iter()
+            .filter(|(_, w, _)| *w == who)
+            .map(|(v, _, _)| *v)
+            .collect();
+        let only_adds = does == ["add"];
+        let doing = words(does.iter().copied().filter(|v| *v != "add"), 3);
+        let also = if does.contains(&"add") {
+            " and add new ones"
+        } else {
+            ""
+        };
         let severity = match (who, sensitive) {
-            _ if doing == "add" => {
+            _ if only_adds => {
                 if weighty(table) || ROLE_TABLE.is_match(name) {
                     High
                 } else {
@@ -284,11 +290,11 @@ fn rows(db: &Database, table: &Table, admin: bool, out: &mut Vec<Found>) {
         out.push(found(
             "db.open-write",
             severity,
-            if closes || doing == "add" && !weighty(table) { Look } else { Seen },
-            if doing == "add" {
+            if closes || only_adds && !weighty(table) { Look } else { Seen },
+            if only_adds {
                 format!("{} can add rows to \"{name}\" in anyone's name", people(who))
             } else {
-                format!("{} can {doing} {every}\"{name}\"", people(who))
+                format!("{} can {doing} every row of \"{name}\"{also}", people(who))
             },
             &policy.place,
             shown,
@@ -363,7 +369,7 @@ fn rows(db: &Database, table: &Table, admin: bool, out: &mut Vec<Found>) {
             (
                 format!("A rule of \"{name}\" believes what people write about themselves"),
                 format!("The rule \"{}\" reads user_metadata", policy.name),
-                "Every signed-in person can change his own user_metadata. Keep roles in a table only the server writes, or in app_metadata.",
+                "Every signed-in person can change their own user_metadata. Keep roles in a table only the server writes, or in app_metadata.",
             )
         } else if HEADER.is_match(&text) {
             (
@@ -630,7 +636,7 @@ fn storage(db: &Database, files: &Table, out: &mut Vec<Found>) {
         if who > Who::Some {
             out.push(found(
                 "db.open-files",
-                if who == Who::Everyone { High } else { Medium },
+                High,
                 Likely,
                 format!("{} can replace or delete everyone's files", people(who)),
                 &policy.place,

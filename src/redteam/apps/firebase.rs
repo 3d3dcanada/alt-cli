@@ -191,6 +191,7 @@ pub fn judge(path: &str, text: &str, now: i64) -> Vec<Found> {
             .map(|(_, rest)| rest)
             .or(allow.path.split_once("/o").map(|(_, rest)| rest))
             .unwrap_or(&allow.path);
+        let short = &*super::plain_name(short);
         let all = short.contains("=**") && !short.trim_start_matches('/').contains('/');
         let what = if all || short.is_empty() {
             if files { "every file" } else { "everything" }.to_owned()

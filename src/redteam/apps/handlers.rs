@@ -147,7 +147,8 @@ impl Shape {
         if name.ends_with(".vue") || name.ends_with(".svelte") || name.ends_with(".html") {
             return Side::Browser;
         }
-        if self.pages_only && !name.contains(".config.") || !self.next && PAGE.is_match(text) {
+        let page = name.ends_with(".jsx") || name.ends_with(".tsx") || PAGE.is_match(text);
+        if self.pages_only && !name.contains(".config.") || !self.next && page {
             return Side::Browser;
         }
         if self.next && PAGE.is_match(text) && text.contains("useState") {
@@ -202,7 +203,7 @@ fn address_of(path: &str) -> String {
 fn handlers(path: &str, code: &Code, python: bool) -> Vec<Handler> {
     let mut out: Vec<Handler> = Vec::new();
     let one = |address: String, range: Range<usize>, given: Vec<String>| Handler {
-        address,
+        address: super::plain_name(&address),
         range,
         more: String::new(),
         given,
@@ -605,6 +606,45 @@ fn knows_owner(code: &Code) -> bool {
     names.iter().any(|n| word(n)) || ROOT.find_iter(&code.bare).any(|m| used(m.start(), m.end()))
 }
 
+/// Every match of a pattern that begins and ends with a comma or a bracket.
+/// One's end is the next one's beginning.
+fn fields<'a>(pattern: &Regex, text: &'a str) -> Vec<regex::Captures<'a>> {
+    let (mut all, mut at) = (Vec::new(), 0);
+    while let Some(c) = pattern.captures_at(text, at) {
+        at = c.get(1).map_or(text.len(), |m| m.end());
+        all.push(c);
+    }
+    all
+}
+/// Whether the braces around a place take something apart, as in
+/// `const { model } = body`, and do not put it together.
+fn taken_apart(code: &Code, at: usize) -> bool {
+    let mut depth = 0usize;
+    for (open, b) in code
+        .bare
+        .bytes()
+        .enumerate()
+        .take(at)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+    {
+        match b {
+            b'}' | b')' | b']' => depth += 1,
+            b'{' if depth == 0 => {
+                let rest = code.bare[code.close(open)..].trim_start();
+                return rest.starts_with('=') && !rest.starts_with("==")
+                    || rest
+                        .strip_prefix(')')
+                        .is_some_and(|r| r.trim_start().starts_with("=>"));
+            }
+            b'(' | b'[' if depth == 0 => return false,
+            b'{' | b'(' | b'[' => depth -= 1,
+            _ => {}
+        }
+    }
+    false
+}
 /// The keys of an object, with the range of each value; a short one names both.
 fn keys(code: &Code, range: Range<usize>) -> Vec<(String, Range<usize>)> {
     let bare = &code.bare[range.clone()];
@@ -759,28 +799,41 @@ pub fn server(path: &str, code: &Code, off: Option<&str>) -> (usize, Vec<Maybe>)
             }
             let mut picks: Vec<&str> = Vec::new();
             patterns! {
-                MODEL = r"\bmodel\s*:\s*";
-                SYSTEM = r"\b(?:system|systemPrompt|system_prompt|instructions|systemInstruction)\s*:\s*";
-                MESSAGES = r"\b(?:messages|prompt|input|contents)\s*:\s*";
+                MODEL = r"[{,(]\s*(model)\s*(:|,|\}|\n)";
+                SYSTEM = r"[{,]\s*(system|systemPrompt|system_prompt|instructions|systemInstruction)\s*(:|,|\}|\n)";
+                MESSAGES = r"[{,]\s*(messages|prompt|input|contents)\s*(:|,|\}|\n)";
                 OWN_WORDS = r#"role\s*:\s*["'](?:system|developer)["']|\bsystem\b|systemInstruction|SYSTEM|instructions\s*:"#;
             }
-            let value = |m: regex::Match| part.text[m.end()..part.value(m.end())].to_owned();
-            if MODEL.find_iter(&part.text).any(|m| {
-                sent.mentions(&value(m))
+            // `model: body.model`, and `model` alone, which says the same.
+            let given = |pattern: &Regex| -> Vec<String> {
+                fields(pattern, &part.text)
+                    .into_iter()
+                    .filter_map(|c| {
+                        let (name, after) = (c.get(1)?, c.get(2)?);
+                        if after.as_str() == ":" {
+                            let end = part.value(after.end());
+                            return Some(part.text[after.end()..end].to_owned());
+                        }
+                        (!taken_apart(&part, name.start())).then(|| name.as_str().to_owned())
+                    })
+                    .collect()
+            };
+            if given(&MODEL).iter().any(|v| {
+                sent.mentions(v)
                     .iter()
                     .any(|o| o.field.to_lowercase().contains("model"))
             }) && !ALLOWED.is_match(&text)
             {
                 picks.push("the model");
             }
-            if SYSTEM.find_iter(&part.text).any(|m| {
-                sent.origin(&value(m))
+            if given(&SYSTEM).iter().any(|v| {
+                sent.origin(v)
                     .is_some_and(|o| !o.whole && o.field.to_lowercase().contains("system"))
             }) {
                 picks.push("the instructions");
             } else if !OWN_WORDS.is_match(&part.text)
-                && MESSAGES.find_iter(&part.text).any(|m| {
-                    sent.origin(&value(m)).is_some_and(|o| {
+                && given(&MESSAGES).iter().any(|v| {
+                    sent.origin(v).is_some_and(|o| {
                         !o.whole
                             && matches!(&*o.field, "messages" | "prompt" | "contents" | "input")
                     })
@@ -825,7 +878,7 @@ pub fn server(path: &str, code: &Code, off: Option<&str>) -> (usize, Vec<Maybe>)
             };
             let inner = &part.text[call.start()..end];
             let mut from_page = BTreeSet::new();
-            for c in FIELD.captures_iter(inner) {
+            for c in fields(&FIELD, inner) {
                 let (name, after) = (c.get(1).expect("the group"), c.get(2).expect("the group"));
                 let value = match after.as_str() {
                     ":" => {
@@ -890,7 +943,7 @@ pub fn server(path: &str, code: &Code, off: Option<&str>) -> (usize, Vec<Maybe>)
                         "admin.open-route",
                         Critical,
                         Likely,
-                        format!("Nobody is asked who he is at {}", h.address),
+                        format!("Nobody is asked who they are at {}", h.address),
                         &first,
                         "No sign-in check was found in an address for admins",
                         "Ask on the server who is calling and whether that person is an admin. Hiding the button in the page stops nobody.",
@@ -1146,7 +1199,7 @@ pub fn server(path: &str, code: &Code, off: Option<&str>) -> (usize, Vec<Maybe>)
                 wait.clone(),
             );
         }
-        // A function with every right that asks nobody who he is.
+        // A function with every right that asks nobody who they are.
         if function_name(path).is_some()
             && !asked
             && ai.is_none()
@@ -1162,7 +1215,7 @@ pub fn server(path: &str, code: &Code, off: Option<&str>) -> (usize, Vec<Maybe>)
                     format!("Anybody can start the function {}", h.address),
                     &at(place),
                     and_door(&format!(
-                        "It works on \"{table}\" with the master key and asks nobody who he is"
+                        "It works on \"{table}\" with the master key and asks nobody who they are"
                     )),
                     "Ask who is calling with auth.getUser, or for a secret only your own server knows, before anything is read or changed.",
                     &h.address,
@@ -1185,7 +1238,7 @@ pub fn server(path: &str, code: &Code, off: Option<&str>) -> (usize, Vec<Maybe>)
                     format!("Anybody can start the function {}", h.address),
                     &at(key.start()),
                     format!(
-                        "It uses a key of yours, asks nobody who he is, and verify_jwt is off in {place}"
+                        "It uses a key of yours, asks nobody who they are, and verify_jwt is off in {place}"
                     ),
                     "If only signed-in people need it, switch verify_jwt on and ask who is calling. If everyone does, count the calls of each visitor.",
                     &h.address,
@@ -1389,7 +1442,7 @@ pub fn browser(path: &str, code: &Code) -> Vec<Found> {
                         sure,
                         title,
                         &at(value.start),
-                        "Whatever the page may write, a visitor may write with any value he likes",
+                        "Whatever the page may write, a visitor may write with any value they like",
                         "Let the server write it, after it has checked the payment or the person, and take the right away from the page.",
                         &format!("{table} {key}"),
                     ));
@@ -1404,7 +1457,7 @@ pub fn browser(path: &str, code: &Code) -> Vec<Found> {
             Likely,
             format!("People can write their own \"{}\"", &c[1]),
             &at(c.get(0).map_or(0, |m| m.start())),
-            "It is read from metadata every person can change for himself",
+            "It is read from metadata people can change for themselves",
             "Keep it in app_metadata or in a table only the server writes.",
             &c[1],
         ));
@@ -1469,7 +1522,7 @@ pub fn self_written(path: &str, code: &Code) -> Option<Found> {
             file: path.to_owned(),
             line: line_of(&code.text, c.get(0).map_or(0, |m| m.start())),
         },
-        "It is read from metadata every person can change for himself",
+        "It is read from metadata people can change for themselves",
         "Keep it in app_metadata or in a table only the server writes.",
         &c[1],
     ))

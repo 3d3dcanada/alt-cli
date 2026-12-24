@@ -307,7 +307,7 @@ fn split(text: &str) -> Vec<String> {
 fn named(c: &regex::Captures, first: usize) -> (String, String) {
     let pick = |quoted: usize, plain: usize| {
         c.get(quoted)
-            .map(|m| m.as_str().to_owned())
+            .map(|m| super::plain_name(m.as_str()))
             .or(c.get(plain).map(|m| m.as_str().to_lowercase()))
     };
     (
@@ -949,7 +949,7 @@ fn verbs(text: &str) -> Vec<(Verb, Option<Vec<String>>)> {
 }
 impl Table {
     fn column(&mut self, name: &str, definition: &str) {
-        let name = name.trim_matches('"').to_lowercase();
+        let name = super::plain_name(&name.trim_matches('"').to_lowercase());
         if name.is_empty() || self.columns.contains(&name) {
             return;
         }
