@@ -232,7 +232,7 @@ by your account), which backups and exports leave out.
 - [Implementation and evidence](docs/IMPLEMENTATION.md) · [0.7 work orders](docs/WORK_ORDERS_0.7.md) · [0.9 work orders](docs/WORK_ORDERS_0.9.md) · [PC test guide](docs/PC_TESTING.md)
 - [Research and project history](docs/research/README.md) · [Documentation index](docs/README.md)
 
-Current source validation includes **374 Rust tests**, strict Clippy, both adapter
+Current source validation includes **421 Rust tests**, strict Clippy, both adapter
 fixtures for both compact edit formats, and actual small-terminal permission,
 edit/check/undo and conversation-continuation journeys. Compact follow-ups retain
 the complete original request as context, with the latest user message taking

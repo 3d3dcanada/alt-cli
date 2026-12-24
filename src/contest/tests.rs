@@ -99,6 +99,18 @@ fn a_copy_that_cannot_be_deleted_does_not_stand_in_the_way() {
 }
 
 #[test]
+fn a_program_being_started_does_not_keep_a_contest_locked() {
+    let data = tempfile::tempdir().unwrap();
+    let held = hold(data.path(), "one").unwrap();
+    assert!(hold(data.path(), "one").is_err());
+    // What a new process has until it runs its program: the same open file.
+    let child = held.0.try_clone().unwrap();
+    drop(held);
+    assert!(hold(data.path(), "one").is_ok());
+    drop(child);
+}
+
+#[test]
 fn a_contest_is_only_ever_looked_up_by_its_own_name() {
     let data = tempfile::tempdir().unwrap();
     for id in ["", "../sessions", "a/b", ".."] {

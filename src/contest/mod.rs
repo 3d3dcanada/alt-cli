@@ -329,7 +329,15 @@ fn save(data: &Path, record: &Record) -> Result<()> {
     )
 }
 /// Held while a contest runs, is kept or is closed, by whichever Alt does it.
-fn hold(data: &Path, id: &str) -> Result<std::fs::File> {
+struct Held(std::fs::File);
+impl Drop for Held {
+    fn drop(&mut self) {
+        // Closing the file is not enough: a program that is just being started has it
+        // open too, for a moment, and would keep the lock.
+        let _ = FileExt::unlock(&self.0);
+    }
+}
+fn hold(data: &Path, id: &str) -> Result<Held> {
     crate::config::private_dir(&folder(data))?;
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -338,7 +346,7 @@ fn hold(data: &Path, id: &str) -> Result<std::fs::File> {
         .open(file(data, id)?.with_extension("lock"))?;
     lock.try_lock_exclusive()
         .context("This contest is running in another Alt")?;
-    Ok(lock)
+    Ok(Held(lock))
 }
 pub fn load(data: &Path, id: &str) -> Result<Record> {
     let path = file(data, id)?;
