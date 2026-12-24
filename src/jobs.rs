@@ -15,6 +15,9 @@ use tokio::{
     net::{UnixListener, UnixStream},
 };
 const LOG_LIMIT: usize = 8 * 1024 * 1024;
+/// How long a supervisor that is alive may take to start or stop a job. It writes the
+/// output and the record through to the disk, and a busy disk needs seconds for that.
+const PATIENCE: Duration = Duration::from_secs(20);
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Identity {
     pub pid: u32,
@@ -181,17 +184,25 @@ pub async fn start(root: &Path, mut spec: Spec) -> Result<Record> {
         .spawn()
         .context("Could not start the job supervisor")?;
     // Reap when the UI lives long enough; an explicitly persistent job may outlive it.
+    let (over, ended) = std::sync::mpsc::channel::<()>();
     std::thread::spawn(move || {
         let _ = child.wait();
+        drop(over);
     });
-    for _ in 0..100 {
+    let until = Instant::now() + PATIENCE;
+    loop {
+        // Looked at before the record, which it writes before it ends.
+        let gone = ended.try_recv() == Err(std::sync::mpsc::TryRecvError::Disconnected);
         let r = record(root, &id)?;
         if r.status != "starting" {
             return Ok(r);
         }
+        ensure!(
+            !gone && Instant::now() < until,
+            "Supervisor did not become ready; job {id} retains its startup log"
+        );
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
-    bail!("Supervisor did not become ready; job {id} retains its startup log")
 }
 pub async fn request(root: &Path, id: &str, value: Value) -> Result<Value> {
     let r = record(root, id)?;
@@ -222,7 +233,9 @@ pub async fn stop(root: &Path, id: &str) -> Result<Record> {
         return Ok(r);
     }
     request(root, id, json!({"action":"stop"})).await?;
-    for _ in 0..60 {
+    let until = Instant::now() + PATIENCE;
+    while Instant::now() < until {
+        // Reads "interrupted" once the supervisor is gone without an answer.
         let r = record(root, id)?;
         if r.status != "running" {
             return Ok(r);
@@ -244,7 +257,8 @@ pub async fn stop_owned(root: &Path) -> Result<()> {
     let owner = Identity::read(std::process::id());
     for r in list(root)? {
         if !r.spec.keep && r.owner == owner && r.status == "running" {
-            let _ = stop(root, &r.id).await;
+            // Leaving Alt does not wait for a slow disk: the supervisor has the order.
+            let _ = tokio::time::timeout(Duration::from_secs(3), stop(root, &r.id)).await;
         }
     }
     Ok(())
