@@ -3,6 +3,7 @@
 use super::{
     Found, Outcome,
     Severity::{self, *},
+    Sure, apps, meaning,
     rules::{self, Kind, Masked},
 };
 use crate::models::Cancel;
@@ -147,7 +148,7 @@ pub(super) fn in_full(what: &str) -> String {
         left => format!("{text} ({left} more characters; read the file itself)"),
     }
 }
-fn lower(severity: Severity) -> Severity {
+pub(super) fn lower(severity: Severity) -> Severity {
     match severity {
         Critical => High,
         High => Medium,
@@ -180,7 +181,7 @@ fn on_purpose(path: &str) -> bool {
 }
 
 pub fn run(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Result<Outcome> {
-    let (mut out, read) = files(project, cancel, progress)?;
+    let (mut out, read, _) = files(project, cancel, progress)?;
     if read == 0 {
         // Nothing was looked at, so nothing can be said.
         ensure!(
@@ -222,8 +223,10 @@ fn as_text(bytes: Vec<u8>) -> Option<String> {
         Err(odd) => String::from_utf8_lossy(odd.as_bytes()).into_owned(),
     })
 }
-/// The outcome, and how many text files were read for it.
-fn files(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Result<(Outcome, usize)> {
+/// The outcome, how many text files were read for it, and keys in them that are
+/// meant to be public.
+type Looked = (Outcome, usize, BTreeSet<String>);
+fn files(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Result<Looked> {
     let mut out = Outcome {
         complete: true,
         ..Default::default()
@@ -266,6 +269,8 @@ fn files(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Result<(
     let (mut read_count, mut large, mut binary, mut closed) =
         (0usize, 0usize, 0usize, out.unread.len());
     let (mut inner, mut capped) = (Vec::new(), Vec::new());
+    let mut public = BTreeSet::new();
+    let mut app = apps::Reader::new(&files, super::now());
     for (index, path) in files.iter().enumerate() {
         ensure!(!cancel.load(Ordering::Relaxed), "Stopped");
         if index % 200 == 0 {
@@ -308,8 +313,11 @@ fn files(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Result<(
             continue;
         };
         read_count += 1;
-        if scan(path, &text, &mut out.found, cancel) {
+        if scan(path, &text, &mut out.found, &mut public, cancel) {
             capped.push(path.clone());
+        }
+        if !on_purpose(path) {
+            app.read(path, &text);
         }
         if out.found.len() > MAX_FOUND {
             out.not_covered
@@ -356,10 +364,13 @@ fn files(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Result<(
     for auto in autorun(project) {
         out.found.push(auto.found);
     }
+    let (found, left) = app.finish();
+    out.found.extend(found);
+    out.not_covered.extend(left);
     out.not_covered
         .push("known holes in the libraries you use: run a dependency tool for that".into());
     out.looked_at = format!("{read_count} text files");
-    Ok((out, read_count))
+    Ok((out, read_count, public))
 }
 
 fn is_private_settings(path: &str) -> bool {
@@ -389,6 +400,7 @@ fn private_file(path: &str, tracked: bool, out: &mut Outcome) {
         out.found.push(Found {
             check: "file.private".into(),
             severity: High,
+            sure: Sure::Seen,
             title: format!("{kind} is part of the project's history"),
             place: path.into(),
             line: None,
@@ -434,6 +446,7 @@ impl Places<'_> {
         self.found.push(Found {
             check: rule.0.into(),
             severity,
+            sure: meaning::sure(rule.0),
             title: rule.1.into(),
             place: self.path.into(),
             line: Some(line as u64),
@@ -445,7 +458,14 @@ impl Places<'_> {
 }
 
 /// True when a kind had more places than are listed.
-fn scan(path: &str, text: &str, found: &mut Vec<Found>, cancel: &Cancel) -> bool {
+fn scan(
+    path: &str,
+    text: &str,
+    found: &mut Vec<Found>,
+    public: &mut BTreeSet<String>,
+    cancel: &Cancel,
+) -> bool {
+    let firebase = rules::names_a_firebase_project(text);
     let relaxed = on_purpose(path);
     let kind = Kind::of(path);
     let mut places = Places {
@@ -472,6 +492,11 @@ fn scan(path: &str, text: &str, found: &mut Vec<Found>, cancel: &Cancel) -> bool
         // Worked out once, and only for a line that has something.
         let masked = LazyCell::new(|| Masked::new(line, kind));
         for hit in rules::secrets(line) {
+            let value = &line[hit.range.clone()];
+            if firebase && value.starts_with("AIza") {
+                public.insert(value.into());
+                continue;
+            }
             places.add(
                 (hit.secret.id, hit.secret.name),
                 if relaxed {
@@ -480,7 +505,7 @@ fn scan(path: &str, text: &str, found: &mut Vec<Found>, cancel: &Cancel) -> bool
                     hit.secret.severity
                 },
                 number,
-                &line[hit.range.clone()],
+                value,
                 "Replace it now where it was issued: anyone with the project can use it. Keep the new one in the environment or a secret store.",
                 || masked.near(hit.range.start, 200),
             );
@@ -608,6 +633,7 @@ fn workflow(path: &str, text: &str, found: &mut Vec<Found>) {
             found.push(Found {
                 check: check.into(),
                 severity,
+                sure: meaning::sure(check),
                 title: title.into(),
                 place: path.into(),
                 line: Some(line as u64),
@@ -718,6 +744,7 @@ fn dockerfile(path: &str, text: &str, found: &mut Vec<Found>) {
         found.push(Found {
             check: "container.root".into(),
             severity: Low,
+            sure: Sure::Seen,
             title: "The program in the container runs as administrator".into(),
             place: path.into(),
             line: Some(line as u64),
@@ -855,6 +882,7 @@ pub fn autorun(project: &Path) -> Vec<Auto> {
             found: Found {
                 check: if agents { "auto.agent" } else { "auto.tool" }.into(),
                 severity: if odd { base.max(High) } else { base },
+                sure: Sure::Seen,
                 title,
                 place: place.into(),
                 line: None,
@@ -1459,13 +1487,13 @@ pub fn history(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Re
         "This folder has no git history to look through"
     );
     // What is still in the files is the sweep's to report.
-    let known: BTreeSet<String> = files(project, cancel, |_| ())?
-        .0
-        .found
-        .into_iter()
-        .filter(|f| f.check.starts_with("secret."))
-        .map(|f| f.key)
-        .collect();
+    let (now, _, mut known) = files(project, cancel, |_| ())?;
+    known.extend(
+        now.found
+            .into_iter()
+            .filter(|f| f.check.starts_with("secret."))
+            .map(|f| f.key),
+    );
     let mut child = git(project)
         .args([
             "log",
@@ -1538,6 +1566,7 @@ pub fn history(project: &Path, cancel: &Cancel, progress: impl Fn(String)) -> Re
                     out.found.push(Found {
                         check: "secret.history".into(),
                         severity: if on_purpose(&path) { lower(hit.secret.severity) } else { hit.secret.severity },
+                        sure: meaning::sure(hit.secret.id),
                         title: format!("{} is in the project's history", hit.secret.name),
                         place: path.clone(),
                         line: None,

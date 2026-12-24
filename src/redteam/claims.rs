@@ -282,6 +282,7 @@ pub fn read(project: &Path, answer: &str) -> Result<Outcome> {
         out.found.push(Found {
             check: "model.claim".into(),
             severity: Severity::parse(cells[0]),
+            sure: super::Sure::Look,
             title: safe(title, 120),
             place: path.clone(),
             line,

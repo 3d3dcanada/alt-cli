@@ -1,9 +1,12 @@
 //! Looks at a running web app from outside, the way a careful visitor could.
 //!
-//! Only GET requests, one at a time and spaced out, only to the one address the
-//! user listed, with a fixed ceiling. It never signs in, sends no forms, follows
+//! Only GET requests (and HEAD to the app's own database, when that is on the
+//! list too), one at a time and spaced out, only to addresses the user listed,
+//! with a fixed ceiling, and only until the day the permission ends. It never signs in, sends no forms, follows
 //! no redirect elsewhere, and skips links whose name says that they change
 //! something. Found contents are not kept, only the fact that they were there.
+mod scripts;
+
 use super::{
     Found, Outcome,
     Severity::{self, *},
@@ -26,6 +29,8 @@ const MAX_PAGES: usize = 30;
 const MAX_INPUTS: usize = 12;
 const MAX_FOLDERS: usize = 5;
 const MAX_BODY: usize = 512 * 1024;
+/// The beginning of a private file proves that it can be opened.
+const MAX_PROOF: usize = 16 * 1024;
 /// An address that can never exist, used as "some other website".
 const ELSEWHERE: &str = "https://alt-check.invalid";
 const MARK: &str = "alt7q";
@@ -50,6 +55,7 @@ impl Answer {
 
 struct Visitor<'a> {
     client: reqwest::Client,
+    target: Target,
     origin: String,
     pause: Duration,
     last: Option<Instant>,
@@ -79,6 +85,15 @@ fn input_place(url: &Url, name: &str) -> Url {
 impl Visitor<'_> {
     /// None when the ceiling is reached or this one address gave no answer.
     async fn get(&mut self, url: &Url, origin: Option<&str>) -> Result<Option<Answer>> {
+        self.ask(url, origin, MAX_BODY).await
+    }
+    /// The same, reading no more than `most` bytes of the answer.
+    async fn ask(
+        &mut self,
+        url: &Url,
+        origin: Option<&str>,
+        most: usize,
+    ) -> Result<Option<Answer>> {
         // Checked here and nowhere else, so no caller can leave the address.
         ensure!(
             url.origin().ascii_serialization() == self.origin,
@@ -86,6 +101,11 @@ impl Visitor<'_> {
             self.origin
         );
         ensure!(!self.cancel.load(Ordering::Relaxed), "Stopped");
+        ensure!(
+            !self.target.expired(super::now()),
+            "The permission to test {} has run out",
+            self.origin
+        );
         if self.asked >= MAX_REQUESTS {
             return Ok(None);
         }
@@ -115,8 +135,8 @@ impl Visitor<'_> {
             let mut stream = response.bytes_stream();
             while let Some(chunk) = stream.next().await {
                 bytes.extend_from_slice(&chunk?);
-                if bytes.len() >= MAX_BODY {
-                    bytes.truncate(MAX_BODY);
+                if bytes.len() >= most {
+                    bytes.truncate(most);
                     break;
                 }
             }
@@ -201,7 +221,7 @@ impl Visitor<'_> {
                 ));
                 return Ok(None);
             }
-            if CHANGES.is_match(&format!("{}?{}", to.path(), to.query().unwrap_or_default())) {
+            if changes(&format!("{}?{}", to.path(), to.query().unwrap_or_default())) {
                 self.left.push(format!(
                     "{}, because its name says that it changes something",
                     super::one_line(to.path(), 100)
@@ -235,6 +255,14 @@ static CHANGES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)log-?_?out|sign-?_?out|delete|remove|destroy|drop|purge|clear|unsubscribe|cancel|reset|confirm|approve|reject|accept|buy|pay|order|checkout|send|submit|publish|install|uninstall|shut-?_?down|restart|reboot|stop|start|run|exec|disable|enable|revoke|grant|ban|block|kick|add|create|update|edit|toggle|vote|like|follow|export|backup|import")
         .expect("constant")
 });
+/// Lists that are named like something one does. Opening them changes nothing.
+static THINGS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)(^|[/_-])(?:orders|payments|addresses|exports|updates|votes|likes|followers|submissions|cancellations)(/|$|\?)")
+        .expect("constant")
+});
+fn changes(link: &str) -> bool {
+    CHANGES.is_match(&THINGS.replace_all(link, "$1$2"))
+}
 static LINK: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"(?i)\b(?:href|src)\s*=\s*["']([^"'#<>]+)"#).expect("constant"));
 static FIELD: LazyLock<Regex> =
@@ -276,7 +304,14 @@ fn client(target: &Target) -> Result<reqwest::Client> {
         .redirect(reqwest::redirect::Policy::none())
         .user_agent("alt-security-check");
     if target.local() {
-        client = client.no_proxy();
+        // The name could be made to lead elsewhere; the check stays here.
+        client = client.no_proxy().resolve_to_addrs(
+            "localhost",
+            &[
+                (std::net::Ipv4Addr::LOCALHOST, 0).into(),
+                (std::net::Ipv6Addr::LOCALHOST, 0).into(),
+            ],
+        );
     }
     Ok(client.build()?)
 }
@@ -305,8 +340,20 @@ pub async fn run(
     cancel: &Cancel,
     progress: impl Fn(String),
 ) -> Result<(Outcome, Value)> {
+    run_with(target, &[], again, cancel, progress).await
+}
+/// The same, with the other addresses the user listed. The app's database is
+/// often one of them.
+pub async fn run_with(
+    target: &Target,
+    others: &[Target],
+    again: &[String],
+    cancel: &Cancel,
+    progress: impl Fn(String),
+) -> Result<(Outcome, Value)> {
     let mut visitor = Visitor {
         client: client(target)?,
+        target: target.clone(),
         origin: target.origin.clone(),
         pause: Duration::from_millis(if target.local() { 50 } else { 500 }),
         last: None,
@@ -320,13 +367,13 @@ pub async fn run(
         left: vec![],
     };
     let mut found = Vec::new();
-    let result = look(&mut visitor, target, again, &mut found, &progress).await;
+    let result = look(&mut visitor, target, others, again, &mut found, &progress).await;
     let log = json!({"address": target.origin, "requests": visitor.log});
     let mut outcome = Outcome {
         found,
         looked_at: format!("{} requests to {}", visitor.asked, target.origin),
         not_covered: vec![
-            "pages behind a sign-in".into(),
+            "pages behind a sign-in, and whether one signed-in person can open another's things: that takes two accounts made for the test and a person".into(),
             "forms and links that change something".into(),
             "pages that only scripts link to".into(),
         ],
@@ -381,6 +428,7 @@ pub async fn run(
 async fn look(
     visitor: &mut Visitor<'_>,
     target: &Target,
+    others: &[Target],
     again: &[String],
     found: &mut Vec<Found>,
     progress: &impl Fn(String),
@@ -391,6 +439,7 @@ async fn look(
             found.push(Found {
                 check: check.into(),
                 severity,
+                sure: super::meaning::sure(check),
                 title: title.into(),
                 place: place.to_string(),
                 line: None,
@@ -526,7 +575,7 @@ async fn look(
     progress("Looking for files that should be private".into());
     for (path, proof, severity, what) in FILES.iter() {
         let url = base.join(path)?;
-        let Some(answer) = visitor.get(&url, None).await? else {
+        let Some(answer) = visitor.ask(&url, None, MAX_PROOF).await? else {
             continue;
         };
         let page = answer.html()
@@ -545,7 +594,10 @@ async fn look(
                 *severity,
                 &format!("{what} can be opened by anyone"),
                 &url,
-                format!("It answered with {} bytes", answer.body.len()),
+                match answer.body.len() {
+                    MAX_PROOF.. => format!("Only its first {} KB were opened", MAX_PROOF / 1024),
+                    few => format!("It answered with {few} bytes"),
+                },
                 "Keep it out of the folder the web server publishes, or refuse it. If it held secrets, replace them.",
                 "",
             );
@@ -559,7 +611,7 @@ async fn look(
     let mut first = BTreeSet::new();
     for url in again.iter().filter_map(|place| Url::parse(place).ok()) {
         let text = format!("{}?{}", url.path(), url.query().unwrap_or_default());
-        if url.origin() != base.origin() || CHANGES.is_match(&text) {
+        if url.origin() != base.origin() || changes(&text) || scripts::is_door(url.path()) {
             continue;
         }
         for (name, _) in url.query_pairs() {
@@ -577,6 +629,7 @@ async fn look(
     }
     let mut folders = BTreeSet::new();
     let mut read = 0;
+    let mut code = scripts::Scripts::default();
     while let Some((url, answer)) = pages.pop_front() {
         if read >= MAX_PAGES {
             visitor.left.push(format!(
@@ -610,6 +663,7 @@ async fn look(
             );
         }
         cookies(&answer, &url, &mut add);
+        code.page(&url, &answer.body, &mut add);
         let mut wanted: Vec<Url> = LINK
             .captures_iter(&answer.body)
             .filter_map(|c| url.join(&c[1].replace("&amp;", "&")).ok())
@@ -638,7 +692,7 @@ async fn look(
         for link in wanted {
             let same = link.origin() == base.origin();
             if !same
-                || CHANGES.is_match(&format!(
+                || changes(&format!(
                     "{}?{}",
                     link.path(),
                     link.query().unwrap_or_default()
@@ -675,11 +729,24 @@ async fn look(
                     | "zip"
                     | "mp4"
             );
-            if !static_file && visited.insert(link.path().to_owned()) {
+            if scripts::is_door(link.path()) {
+                code.door(link.path());
+            } else if !static_file && visited.insert(link.path().to_owned()) {
                 pages.push_back((link, None));
             }
         }
     }
+    scripts::look(
+        visitor,
+        target,
+        others,
+        again,
+        missing.as_ref(),
+        &mut code,
+        &mut add,
+        progress,
+    )
+    .await?;
     folders.retain(|folder| !visited.contains(folder));
     if folders.len() > MAX_FOLDERS {
         visitor.left.push(format!(
@@ -884,7 +951,7 @@ mod tests {
             "/api/sign_out",
             "/jobs/run",
         ] {
-            assert!(CHANGES.is_match(link), "{link}");
+            assert!(changes(link), "{link}");
         }
         for link in [
             "/",
@@ -892,8 +959,10 @@ mod tests {
             "/about",
             "/users/3",
             "/docs/page?name=a",
+            "/api/orders",
+            "/api/orders/1",
         ] {
-            assert!(!CHANGES.is_match(link), "{link}");
+            assert!(!changes(link), "{link}");
         }
         assert_eq!(cookie_without_value("sid=abc; Path=/"), "sid=…; Path=/");
         assert_eq!(FILES.len(), 13);

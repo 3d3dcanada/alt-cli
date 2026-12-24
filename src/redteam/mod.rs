@@ -5,8 +5,10 @@
 //! only reads files. Requests go only to addresses on the project's own list,
 //! one at a time; any address that is not this computer also needs a note of
 //! who allowed the test and until when.
+mod apps;
 pub mod claims;
 pub mod drill;
+pub mod meaning;
 pub mod probe;
 pub mod rules;
 pub mod sweep;
@@ -91,12 +93,43 @@ impl State {
     }
 }
 
+/// How sure a check is of what it says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Sure {
+    /// It is there to see: in the file, or in the app's own answer.
+    Seen,
+    /// The files point to it; nobody tried it.
+    #[default]
+    Likely,
+    /// It can be meant this way. A person has to look.
+    Look,
+}
+impl Sure {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Seen => "seen",
+            Self::Likely => "likely",
+            Self::Look => "look at it",
+        }
+    }
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Seen => "Seen: it is there in the file or in the app's own answer.",
+            Self::Likely => "Likely: the files point to it. Nobody tried it.",
+            Self::Look => "Look at it: it can be meant this way, and only a person can tell.",
+        }
+    }
+}
+
 /// One thing a check saw.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Found {
     /// The rule that matched, such as `secret.github`.
     pub check: String,
     pub severity: Severity,
+    #[serde(default)]
+    pub sure: Sure,
     pub title: String,
     /// A project path or an address.
     pub place: String,
@@ -108,6 +141,12 @@ pub struct Found {
     /// What makes it this finding and not another at the same place. Not saved.
     #[serde(skip)]
     pub key: String,
+}
+impl Found {
+    /// What can happen when it stays as it is.
+    pub fn why(&self) -> &'static str {
+        meaning::why(&self.check)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -196,10 +235,15 @@ pub struct Target {
     #[serde(default)]
     pub until: Option<i64>,
     pub added: i64,
+    /// It is a copy, or its records were made for the test. Without this, no
+    /// address that may hold customers' records is opened.
+    #[serde(default)]
+    pub test_data: bool,
 }
 impl Target {
+    /// This computer. Told from the address itself, whatever else is noted.
     pub fn local(&self) -> bool {
-        self.until.is_none()
+        origin(&self.origin).is_ok_and(|(_, local)| local)
     }
     pub fn expired(&self, now: i64) -> bool {
         self.until.is_some_and(|until| until <= now)
@@ -440,6 +484,7 @@ impl Ledger {
             allowed_by: if local { "" } else { allowed_by }.into(),
             until: (!local).then(|| now() + i64::from(days) * 86_400),
             added: now(),
+            test_data: false,
         };
         self.targets.retain(|t| t.origin != origin);
         ensure!(
@@ -448,6 +493,12 @@ impl Ledger {
         );
         self.targets.push(target.clone());
         Ok(target)
+    }
+    /// Note that an address holds no real customer's records.
+    pub fn only_test_data(&mut self, origin: &str) -> Result<()> {
+        let target = self.targets.iter_mut().find(|t| t.origin == origin);
+        target.context("That address is not on the list")?.test_data = true;
+        Ok(())
     }
     /// The listed target an address belongs to. Every request asks this first.
     pub fn allowed(&self, url: &str, now: i64) -> Result<Target> {
@@ -462,6 +513,11 @@ impl Ledger {
         ensure!(
             !target.expired(now),
             "The permission to test {origin} has run out. Add it again with a new end date"
+        );
+        // A list that was changed by hand gives no permission.
+        ensure!(
+            target.local() || (target.until.is_some() && target.allowed_by.len() >= 8),
+            "Nobody is named who allowed testing {origin}. Add it again and say who did"
         );
         Ok(target.clone())
     }
@@ -763,7 +819,14 @@ pub async fn check(
                 .filter(|f| f.source == words.join(" ") && f.state != State::Fixed)
                 .map(|f| f.found.place.clone())
                 .collect();
-            let (outcome, log) = probe::run(&target, &again, cancel, progress).await?;
+            // Only those that may be tested today.
+            let others: Vec<_> = ledger
+                .targets
+                .iter()
+                .filter_map(|t| ledger.allowed(&t.origin, now()).ok())
+                .collect();
+            let (outcome, log) =
+                probe::run_with(&target, &others, &again, cancel, progress).await?;
             keep_evidence(
                 root,
                 &project,
@@ -888,6 +951,7 @@ mod tests {
         Found {
             check: "code.eval".into(),
             severity,
+            sure: Sure::Seen,
             title: "Runs text as code".into(),
             place: place.into(),
             line: Some(3),

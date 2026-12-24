@@ -4,7 +4,7 @@
 use super::{
     Found, Outcome, Severity,
     Severity::*,
-    Target,
+    Sure, Target,
     rules::{Kind, Masked},
 };
 use crate::models::Cancel;
@@ -414,6 +414,7 @@ fn library(
     Some(Found {
         check: format!("library.{}", clip(name, 80)),
         severity,
+        sure: Sure::Likely,
         title: clip(
             &match holes.len() {
                 1 => format!("{name} {version} has a known hole"),
@@ -460,6 +461,7 @@ pub fn parse(tool: &str, text: &str, project: &Path, target: Option<&Target>) ->
         listed.push(Found {
             check,
             severity,
+            sure: Sure::Likely,
             title: clip(&title, 200),
             place,
             line,
@@ -858,6 +860,7 @@ fn nmap(text: &str, target: Option<&Target>, out: &mut Outcome) -> Result<()> {
         out.found.push(Found {
             check: "network.open-port".into(),
             severity,
+            sure: Sure::Seen,
             title,
             place: clip(host, 200),
             line: None,
@@ -887,6 +890,7 @@ mod tests {
             allowed_by: "mine".into(),
             until: Some(i64::MAX),
             added: 0,
+            test_data: false,
         };
         parse(tool, text, Path::new("/work/demo"), Some(&target))
     }
@@ -990,6 +994,7 @@ mod tests {
             allowed_by: "mine".into(),
             until: None,
             added: 0,
+            test_data: false,
         };
         let line = |id: &str, target| find(id).unwrap().arguments(target, Path::new("/out"));
         assert!(line("nmap", None).is_err() && line("nuclei", None).is_err());

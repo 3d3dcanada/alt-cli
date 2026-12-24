@@ -172,6 +172,8 @@ pub struct Secret {
 }
 #[rustfmt::skip]
 static SECRETS: LazyLock<Vec<Secret>> = LazyLock::new(|| [
+    ("secret.supabase-service", "The Supabase master key", Critical, r"\b(eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{16,})"),
+    ("secret.supabase-service", "The Supabase master key", Critical, r"\b(sb_secret_[A-Za-z0-9_-]{16,})"),
     ("secret.private-key", "A private key", Critical, r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP |ENCRYPTED )?PRIVATE KEY(?: BLOCK)?-----"),
     ("secret.aws", "An AWS access key", Critical, r"\b((?:AKIA|ASIA)[0-9A-Z]{16})\b"),
     ("secret.github", "A GitHub token", Critical, r"\b(gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{60,})\b"),
@@ -188,6 +190,7 @@ static SECRETS: LazyLock<Vec<Secret>> = LazyLock::new(|| [
     ("secret.slack", "A Slack webhook address", High, r"(https://hooks\.slack\.com/services/T[A-Za-z0-9]+/B[A-Za-z0-9]+/[A-Za-z0-9]{16,})"),
     ("secret.discord", "A Discord webhook address", High, r"(https://(?:ptb\.|canary\.)?discord(?:app)?\.com/api/webhooks/[0-9]{15,}/[A-Za-z0-9_-]{40,})"),
     ("secret.stripe", "A live Stripe key", Critical, r"\b([rs]k_live_[A-Za-z0-9]{20,})\b"),
+    ("secret.stripe", "A Stripe webhook secret", High, r"\b(whsec_[A-Za-z0-9+/]{24,}={0,2})"),
     ("secret.sendgrid", "A SendGrid key", High, r"\b(SG\.[A-Za-z0-9_-]{16,}\.[A-Za-z0-9_-]{32,})"),
     ("secret.npm", "An npm token", Critical, r"\b(npm_[A-Za-z0-9]{36})\b"),
     ("secret.pypi", "A PyPI token", Critical, r"\b(pypi-AgEI[A-Za-z0-9_-]{50,})"),
@@ -198,11 +201,60 @@ static SECRETS: LazyLock<Vec<Secret>> = LazyLock::new(|| [
     ("secret.assigned", "A password or key written into the code", High, r#"(?i)(?:api[_-]?key|secret|token|passw(?:or)?d|private[_-]?key)["']?\s*(?:=|:|=>|:=)\s*["']([A-Za-z0-9/+_=.~!@#%^&*-]{16,})["']"#),
 ].into_iter().map(|(id,name,severity,pattern)|Secret{id,name,severity,pattern:Regex::new(pattern).expect("rules are tested")}).collect());
 
+static MAPS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)maps?[_-]?(?:api|key|js)|maps\.google").expect("constant"));
 /// Words that mark a value as an example.
 static EXAMPLE: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"(?i)fixture|example|placeholder|dummy|redacted|xxxx|sample|changeme|change-me|your[_-]|not-a-real|test[_-]?(?:key|token|secret)|\bfake|localhost|127\.0\.0\.1|process\.env|os\.environ|\$\{|%\(|\{\{")
         .expect("constant")
 });
+
+/// What a sign-in token says about itself. Anyone can read that part; it is
+/// only written in another alphabet.
+fn claims(token: &str) -> Option<serde_json::Value> {
+    let text = token.split('.').nth(1)?;
+    let (mut bytes, mut bits, mut have) = (Vec::new(), 0u32, 0);
+    for b in text.bytes().filter(|b| *b != b'=') {
+        let six = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return None,
+        };
+        bits = bits << 6 | u32::from(six);
+        have += 6;
+        if have >= 8 {
+            have -= 8;
+            bytes.push((bits >> have) as u8);
+            bits &= (1 << have) - 1;
+        }
+    }
+    serde_json::from_slice(&bytes).ok()
+}
+/// The role a Supabase key gives: `anon` is meant for the page, `service_role`
+/// passes every rule. None for other tokens, and for the keys every copy of
+/// Supabase on one's own computer comes with.
+pub fn key_role(token: &str) -> Option<String> {
+    if token.starts_with("sb_secret_") {
+        return Some("service_role".into());
+    }
+    if token.starts_with("sb_publishable_") {
+        return Some("anon".into());
+    }
+    let claims = claims(token)?;
+    (claims["iss"].as_str() != Some("supabase-demo"))
+        .then(|| claims["role"].as_str().map(str::to_owned))
+        .flatten()
+}
+/// Google's keys for maps and for Firebase name the project and stand in every
+/// page that uses them. What they open is decided by rules on the other side.
+pub fn names_a_firebase_project(text: &str) -> bool {
+    ["authDomain", "messagingSenderId", "mobilesdk_app_id"]
+        .iter()
+        .any(|w| text.contains(w))
+}
 
 /// How mixed the characters are, in bits each. Words score low, keys high.
 fn entropy(text: &str) -> f64 {
@@ -244,8 +296,12 @@ pub fn secrets(line: &str) -> Vec<Hit> {
             let text = value.as_str();
             let real = match secret.id {
                 "secret.private-key" => true,
+                "secret.supabase-service" => key_role(text).as_deref() == Some("service_role"),
+                "secret.google" => entropy(text) >= 2.5 && !MAPS.is_match(line),
                 "secret.assigned" => {
                     entropy(text) >= 3.3
+                        && !matches!(key_role(text).as_deref(), Some("anon" | "authenticated"))
+                        && !(text.starts_with("eyJ") && claims(text).is_some())
                         && text.bytes().any(|b| b.is_ascii_digit())
                         && text.bytes().any(|b| b.is_ascii_alphabetic())
                 }
@@ -256,6 +312,58 @@ pub fn secrets(line: &str) -> Vec<Hit> {
                 .iter()
                 .any(|h| h.range.start < value.end() && value.start() < h.range.end);
             if real && !known {
+                hits.push(Hit {
+                    secret,
+                    range: value.range(),
+                });
+            }
+        }
+    }
+    hits
+}
+
+/// Secrets in a script that a page gives to every visitor. Its lines can be a
+/// megabyte long, so an example is told by what stands right before the value.
+pub fn page_secrets(text: &str) -> Vec<Hit> {
+    let mut hits: Vec<Hit> = Vec::new();
+    for secret in SECRETS.iter().filter(|s| s.id != "secret.assigned") {
+        for found in secret.pattern.captures_iter(text) {
+            let Some(value) = found.get(1).or_else(|| found.get(0)) else {
+                continue;
+            };
+            let near = &text[text.floor_char_boundary(value.start().saturating_sub(300))
+                ..text.ceil_char_boundary(value.end() + 300)];
+            let before =
+                &text[text.floor_char_boundary(value.start().saturating_sub(40))..value.end()];
+            let (name, count) = (value.as_str(), |f: fn(&u8) -> bool| {
+                value.as_str().bytes().filter(|b| f(b)).count()
+            });
+            let real = match secret.id {
+                // A program that reads keys holds their first line.
+                "secret.private-key" => {
+                    text[value.end()..]
+                        .trim_start_matches(['\\', 'n', 'r', '\n'])
+                        .bytes()
+                        .take(40)
+                        .filter(|b| b.is_ascii_alphanumeric())
+                        .count()
+                        >= 38
+                }
+                "secret.supabase-service" => key_role(name).as_deref() == Some("service_role"),
+                "secret.google" if name.starts_with("AIza") => {
+                    text.contains("generativelanguage") && !names_a_firebase_project(near)
+                }
+                // Names of styles look like keys, but are words.
+                _ => count(u8::is_ascii_digit) > 2 && entropy(name) >= 3.3,
+            };
+            // The master key says itself what it is.
+            let certain = secret.id == "secret.supabase-service";
+            if real
+                && (certain || !EXAMPLE.is_match(before))
+                && !hits
+                    .iter()
+                    .any(|h| h.range.start < value.end() && value.start() < h.range.end)
+            {
                 hits.push(Hit {
                     secret,
                     range: value.range(),
@@ -760,6 +868,82 @@ mod tests {
         ] {
             assert!(secrets(fine).is_empty(), "{fine}");
         }
+    }
+
+    /// A key as Supabase makes it, put together here.
+    fn supabase_key(claims: &str) -> String {
+        let part = |text: &str| {
+            crate::pictures::base64(text.as_bytes())
+                .trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_")
+        };
+        format!(
+            "{}.{}.{}",
+            part(r#"{"alg":"HS256","typ":"JWT"}"#),
+            part(claims),
+            made_up(43)
+        )
+    }
+
+    #[test]
+    fn the_master_key_is_told_from_the_public_one() {
+        let master = supabase_key(
+            r#"{"iss":"supabase","ref":"abcd","role":"service_role","exp":2000000000}"#,
+        );
+        let public =
+            supabase_key(r#"{"iss":"supabase","ref":"abcd","role":"anon","exp":2000000000}"#);
+        let demo =
+            supabase_key(r#"{"iss":"supabase-demo","role":"service_role","exp":2000000000}"#);
+        let login = supabase_key(r#"{"sub":"12","name":"ü"}"#);
+        let new = format!("sb_secret_{}", made_up(30));
+        let new_public = format!("sb_publishable_{}", made_up(30));
+        let ids = |line: &str| -> Vec<_> { secrets(line).iter().map(|h| h.secret.id).collect() };
+        for key in [&master, &new] {
+            for line in [
+                format!("const apiKey = '{key}';"),
+                format!("create(url, \"{key}\")"),
+            ] {
+                assert_eq!(ids(&line), ["secret.supabase-service"], "{line}");
+                assert!(!mask(&line).contains(&key[key.len() - 12..]));
+            }
+            let page = format!("{}var a=\"{key}\",b=1;", "x.example();".repeat(400));
+            assert_eq!(page_secrets(&page).len(), 1);
+        }
+        for key in [&public, &demo, &login, &new_public] {
+            for line in [
+                format!("const apiKey = '{key}';"),
+                format!("create(url, \"{key}\")"),
+            ] {
+                assert!(ids(&line).is_empty(), "{line}");
+                assert!(page_secrets(&line).is_empty(), "{line}");
+            }
+        }
+    }
+
+    #[test]
+    fn keys_in_a_built_page_are_told_from_words() {
+        let google = format!("AIza{}", made_up(35));
+        let found =
+            |text: &str| -> Vec<_> { page_secrets(text).iter().map(|h| h.secret.id).collect() };
+        let ai = format!("sk-proj-{}", made_up(48));
+        assert_eq!(found(&format!("a={{k:\"{ai}\"}}")), ["secret.openai"]);
+        assert_eq!(
+            found(&format!(
+                "f('https://generativelanguage.googleapis.com/v1?key={google}')"
+            )),
+            ["secret.google"]
+        );
+        for fine in [
+            format!("n({{apiKey:\"{google}\",authDomain:\"a.b\",projectId:\"a\"}})"),
+            format!("src=\"https://maps.googleapis.com/maps/api/js?key={google}\""),
+            "class=\"sk-loading-spinner-with-a-very-long-name-inside\"".into(),
+            "if(k.startsWith('-----BEGIN PRIVATE KEY-----'))throw k".into(),
+            format!("placeholder:\"{ai}\""),
+        ] {
+            assert!(found(&fine).is_empty(), "{fine}");
+        }
+        assert!(secrets(&format!("const MAPS_KEY = '{google}';")).is_empty());
     }
 
     #[test]
