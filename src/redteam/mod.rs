@@ -7,6 +7,7 @@
 //! who allowed the test and until when.
 mod apps;
 pub mod claims;
+pub mod customer;
 pub mod drill;
 pub mod meaning;
 pub mod probe;
@@ -244,6 +245,10 @@ impl Target {
     /// This computer. Told from the address itself, whatever else is noted.
     pub fn local(&self) -> bool {
         origin(&self.origin).is_ok_and(|(_, local)| local)
+    }
+    /// Records of real people are never opened to prove a point.
+    pub fn may_open_records(&self) -> bool {
+        self.local() || self.test_data
     }
     pub fn expired(&self, now: i64) -> bool {
         self.until.is_some_and(|until| until <= now)
@@ -529,7 +534,8 @@ impl Ledger {
             "json" => Ok(serde_json::to_string_pretty(self)?),
             "markdown" => Ok(self.markdown()),
             "sarif" => Ok(serde_json::to_string_pretty(&self.sarif())?),
-            _ => bail!("Choose markdown, sarif or json"),
+            "customer" => Ok(customer::html(self)),
+            _ => bail!("Choose customer, markdown, sarif or json"),
         }
     }
     fn markdown(&self) -> String {
@@ -579,10 +585,15 @@ impl Ledger {
                     None => writeln!(out, "- {} (this computer)", plain(&t.origin)),
                     Some(until) => writeln!(
                         out,
-                        "- {}, allowed by: {}, until {}",
+                        "- {}, allowed by: {}, until {}{}",
                         plain(&t.origin),
                         plain(&t.allowed_by),
-                        day(until)
+                        day(until),
+                        if t.test_data {
+                            "; its records were made for the test"
+                        } else {
+                            ""
+                        }
                     ),
                 };
             }
@@ -618,6 +629,8 @@ impl Ledger {
                     let fence = "`".repeat(longest_run(&f.found.shown).max(2) + 1);
                     let _ = writeln!(out, "\n{fence}text\n{}\n{fence}\n", f.found.shown);
                 }
+                let _ = writeln!(out, "Why it matters: {}\n", plain(f.found.why()));
+                let _ = writeln!(out, "{}\n", plain(f.found.sure.words()));
                 let _ = writeln!(out, "What to do: {}\n", plain(&f.found.fix));
                 if !f.note.is_empty() {
                     let _ = writeln!(out, "Note: {}\n", plain(&f.note));
@@ -626,7 +639,8 @@ impl Ledger {
         }
         let _ = writeln!(
             out,
-            "\n---\nMade by Alt. These checks find known patterns. An empty list does not show that nothing is wrong."
+            "\n---\nMade by Alt. These checks find known patterns. {}",
+            customer::PROMISE
         );
         out
     }
@@ -643,10 +657,11 @@ impl Ledger {
                         Severity::Medium => "warning",
                         _ => "note",
                     },
-                    "message": {"text": format!("{}\n{}", f.found.title, f.found.fix)},
+                    "message": {"text": format!("{}\n{}\n{}", f.found.title, f.found.why(), f.found.fix)},
                     "partialFingerprints": {"alt/v1": f.id},
                     "properties": {
                         "severity": f.found.severity.label(),
+                        "sure": f.found.sure.label(),
                         "state": f.state.label(),
                         "source": f.source,
                     },
@@ -767,6 +782,7 @@ pub fn keep_evidence(root: &Path, project: &Path, name: &str, bytes: &[u8]) -> R
 /// Save a report next to the ledger, outside the project: it lists weaknesses.
 pub fn save_report(root: &Path, project: &Path, format: &str, text: &str) -> Result<PathBuf> {
     let ending = match format {
+        "customer" => "html",
         "markdown" => "md",
         "sarif" => "sarif",
         _ => "json",
@@ -1048,6 +1064,39 @@ mod tests {
         }
         assert!(origin("http://[::1]:80/").unwrap().1);
         assert!(origin("http://[::ffff:127.0.0.1]/").unwrap().1);
+    }
+
+    #[test]
+    fn a_list_changed_by_hand_gives_no_permission() {
+        let mut ledger = Ledger::default();
+        ledger
+            .allow("https://example.com", "I own this server", 7)
+            .unwrap();
+        let good = ledger.targets[0].clone();
+        assert!(!good.local() && !good.may_open_records());
+        // Without an end it is not this computer, and nobody allowed it.
+        ledger.targets[0].until = None;
+        assert!(!ledger.targets[0].local());
+        assert!(ledger.allowed("https://example.com", now()).is_err());
+        ledger.targets[0] = Target {
+            allowed_by: String::new(),
+            ..good
+        };
+        assert!(ledger.allowed("https://example.com", now()).is_err());
+        // Records are opened only where somebody said whose they are.
+        ledger
+            .allow("https://example.com", "I own this server", 7)
+            .unwrap();
+        ledger.only_test_data("https://example.com").unwrap();
+        assert!(ledger.targets[0].may_open_records());
+        ledger
+            .allow("https://example.com", "I own this server", 7)
+            .unwrap();
+        assert!(
+            !ledger.targets[0].may_open_records(),
+            "asked again each time"
+        );
+        assert!(ledger.only_test_data("https://other.example").is_err());
     }
 
     #[test]

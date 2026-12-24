@@ -449,8 +449,40 @@ impl App {
                     .as_str()
                     .context("Write an address")?
                     .to_owned();
-                redteam::update(&self.root, &self.redteam_project()?, |ledger| {
+                let target = redteam::update(&self.root, &self.redteam_project()?, |ledger| {
                     ledger.allow(&url, by.as_str().unwrap_or_default(), 30)
+                })?;
+                self.redteam_load();
+                let scanner = state["tool"].as_str().is_some_and(|t| !t.is_empty());
+                if target.local() || scanner {
+                    return self.manage_redteam("red-go", state);
+                }
+                self.manager_menu(
+                    "Whose records are in it?",
+                    "Alt opens lists as a stranger would, counts what comes and keeps none of it. Real people's records are not opened at all.",
+                    vec![
+                        (
+                            "Only records made for the test".into(),
+                            "A copy, or an app with test accounts".into(),
+                            "red-test-data".into(),
+                            state.clone(),
+                        ),
+                        (
+                            "Real people's records".into(),
+                            "Addresses that may hold them are left alone".into(),
+                            "red-go".into(),
+                            state,
+                        ),
+                    ],
+                );
+            }
+            "red-test-data" => {
+                let url = state["url"]
+                    .as_str()
+                    .context("Choose an address")?
+                    .to_owned();
+                redteam::update(&self.root, &self.redteam_project()?, |ledger| {
+                    ledger.only_test_data(&url)
                 })?;
                 self.redteam_load();
                 return self.manage_redteam("red-go", state);
@@ -592,6 +624,8 @@ impl App {
                 if let Some(opinion) = &f.opinion {
                     body.push_str(&format!("\nA second opinion\n{}\n", opinion.text()));
                 }
+                body.push_str(&format!("\nWhy it matters\n{}\n", f.found.why()));
+                body.push_str(&format!("\nHow sure\n{}\n", f.found.sure.words()));
                 body.push_str(&format!("\nWhat to do\n{}\n", f.found.fix));
                 if !f.note.is_empty() {
                     body.push_str(&format!("\nYour note\n{}\n", f.note));
@@ -678,6 +712,7 @@ impl App {
                     "Save which report?",
                     "It lists what was checked, what was not, and every finding with its state. Secrets stay masked.",
                     vec![
+                        item("For the owner of the app", "A page in plain words, to open in a browser or to print", "customer"),
                         item("To read", "Markdown: open it anywhere, or send it on", "markdown"),
                         item("For GitHub or an editor", "SARIF, the format code scanners share", "sarif"),
                         item("For a program", "JSON with everything", "json"),
@@ -922,5 +957,10 @@ mod tests {
         };
         assert!(body.contains("--top-ports 200") && body.contains("example.com"));
         assert_eq!(app.redteam.ledger.targets.len(), 1);
+        // The app check asks about the records first, a scanner does not.
+        app.dialog = None;
+        let state = json!({"url":"https://example.com","value":"I own this server","tool":""});
+        app.manager_action("red-allow", state).unwrap();
+        assert!(app.dialog.is_some() && !app.redteam.ledger.targets[0].test_data);
     }
 }

@@ -564,6 +564,10 @@ pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
     if wide {
         push("", 1, MUTED(), None);
     }
+    if wide {
+        push(picked.found.why(), 3, MUTED(), open());
+        push("", 1, MUTED(), None);
+    }
     push(&picked.found.fix, if wide { 6 } else { 3 }, TEXT(), open());
     if wide {
         push("", 1, MUTED(), None);

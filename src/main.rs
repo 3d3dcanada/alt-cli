@@ -409,6 +409,10 @@ enum RedteamAction {
         /// How long that permission counts.
         #[arg(long, default_value_t = 30)]
         days: u32,
+        /// It is a copy, or its records were made for the test. Only then are addresses
+        /// opened that may hold customers' records; they are counted and not kept.
+        #[arg(long)]
+        test_data: bool,
     },
     /// Run an installed scanner, or list the ones Alt knows.
     Tool {
@@ -446,9 +450,9 @@ enum RedteamAction {
         #[arg(long, default_value = "")]
         note: String,
     },
-    /// Write a report.
+    /// Write a report. "customer" is a page for the person whose app it is.
     Report {
-        #[arg(long, default_value = "markdown", value_parser = ["markdown", "sarif", "json"])]
+        #[arg(long, default_value = "markdown", value_parser = ["customer", "markdown", "sarif", "json"])]
         format: String,
         /// A new file to write to instead of the screen.
         #[arg(long)]
@@ -2201,12 +2205,16 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             address,
             allowed_by,
             days,
+            test_data,
         }) => {
             let (origin, local) = redteam::origin(&address)?;
             if local || allowed_by.is_some() {
                 redteam::update(root, &project, |ledger| {
                     ledger.allow(&origin, allowed_by.as_deref().unwrap_or_default(), days)
                 })?;
+            }
+            if test_data {
+                redteam::update(root, &project, |ledger| ledger.only_test_data(&origin))?;
             }
             check(&format!("app {origin}")).await.map_err(|e| {
                 if e.to_string().contains("not on this project's list") {
@@ -2261,10 +2269,12 @@ async fn redteam_action(root: &Path, command: Option<RedteamAction>) -> Result<(
             println!(
                 "{}",
                 display_text(&format!(
-                    "Found by {} ({})\n\n{}\n\nWhat to do: {}{}",
+                    "Found by {} ({})\n\n{}\n\n{}\nWhy it matters: {}\nWhat to do: {}{}",
                     f.source,
                     f.found.check,
                     f.found.shown,
+                    f.found.sure.words(),
+                    f.found.why(),
                     f.found.fix,
                     if f.note.is_empty() {
                         String::new()
