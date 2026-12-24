@@ -937,8 +937,13 @@ mod tests {
         for fine in [
             format!("n({{apiKey:\"{google}\",authDomain:\"a.b\",projectId:\"a\"}})"),
             format!("src=\"https://maps.googleapis.com/maps/api/js?key={google}\""),
-            "class=\"sk-loading-spinner-with-a-very-long-name-inside\"".into(),
-            "if(k.startsWith('-----BEGIN PRIVATE KEY-----'))throw k".into(),
+            // In parts, so that a scan of this file does not take them for secrets.
+            [
+                "class=\"sk-",
+                "loading-spinner-with-a-very-long-name-inside\"",
+            ]
+            .concat(),
+            ["if(k.startsWith('-----BEGIN ", "PRIVATE KEY-----'))throw k"].concat(),
             format!("placeholder:\"{ai}\""),
         ] {
             assert!(found(&fine).is_empty(), "{fine}");
