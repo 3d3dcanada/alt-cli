@@ -241,6 +241,8 @@ pub struct Target {
     #[serde(default)]
     pub test_data: bool,
 }
+/// No permission for another machine counts longer.
+const MAX_DAYS: i64 = 90;
 impl Target {
     /// This computer. Told from the address itself, whatever else is noted.
     pub fn local(&self) -> bool {
@@ -482,7 +484,10 @@ impl Ledger {
                 (8..=300).contains(&allowed_by.len()),
                 "{origin} is not this computer. Say who allowed testing it, for example \"I own it\" or a contract or ticket number"
             );
-            ensure!((1..=90).contains(&days), "Allow it for 1 to 90 days");
+            ensure!(
+                (1..=MAX_DAYS).contains(&i64::from(days)),
+                "Allow it for 1 to {MAX_DAYS} days"
+            );
         }
         let target = Target {
             origin: origin.clone(),
@@ -521,7 +526,11 @@ impl Ledger {
         );
         // A list that was changed by hand gives no permission.
         ensure!(
-            target.local() || (target.until.is_some() && target.allowed_by.len() >= 8),
+            target.local()
+                || target
+                    .until
+                    .is_some_and(|end| end <= now + MAX_DAYS * 86_400)
+                    && target.allowed_by.len() >= 8,
             "Nobody is named who allowed testing {origin}. Add it again and say who did"
         );
         Ok(target.clone())
@@ -1077,6 +1086,8 @@ mod tests {
         // Without an end it is not this computer, and nobody allowed it.
         ledger.targets[0].until = None;
         assert!(!ledger.targets[0].local());
+        assert!(ledger.allowed("https://example.com", now()).is_err());
+        ledger.targets[0].until = Some(now() + 400 * 86_400);
         assert!(ledger.allowed("https://example.com", now()).is_err());
         ledger.targets[0] = Target {
             allowed_by: String::new(),

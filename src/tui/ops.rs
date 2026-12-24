@@ -515,8 +515,9 @@ pub(super) fn redteam(frame: &mut Frame, app: &mut App, area: Rect) {
     frame.render_widget(
         block(
             format!(
-                " {} · {} ",
+                " {} · {} · {} ",
                 picked.found.severity.label(),
+                picked.found.sure.label(),
                 picked.state.label()
             ),
             false,

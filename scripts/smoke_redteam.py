@@ -136,7 +136,8 @@ def commands(address):
         said = cli(desk, "redteam", "sweep")
         assert "0 new, 1 gone, 1 to deal with" in said, said
         cli(desk, "redteam", "sweep", "--fail-on", "critical")
-        assert "a joke" in cli(desk, "redteam", "show", found["ai.orders"]["id"][:5])
+        said = cli(desk, "redteam", "show", found["ai.orders"]["id"][:5])
+        assert "a joke" in said and "Why it matters: " in said and "What to do: " in said, said
 
         # Only listed addresses; another machine needs a named permission.
         said = cli(desk, "redteam", "app", "https://example.invalid", ok=False)
@@ -162,6 +163,10 @@ def commands(address):
 
         report = json.loads(cli(desk, "redteam", "report", "--format", "sarif"))
         assert report["version"] == "2.1.0" and report["runs"][0]["results"], report
+        page = cli(desk, "redteam", "report", "--format", "customer")
+        for part in ("Why it matters", "How sure", "How to fix it", "What Was Not Checked", "It cannot promise that there are no holes."):
+            assert part in page, part
+        assert "<script" not in page and "hunter2" not in page and "os.system" not in page, page
         cli(desk, "redteam", "report", "--out", "report.md")
         cli(desk, "redteam", "report", "--out", "report.md", ok=False)
 
@@ -243,8 +248,12 @@ def clicks(columns, lines, address):
             desk.wait("Address of the app")
             desk.send("\x7f" * 40 + "https://example.invalid/x\r")
             desk.wait("Who allowed testing it?")
-            desk.send("\x1b")
-            desk.pump(0.4)
+            desk.send("It is my own server\r")
+            # Nothing is sent before it is said whose records are in it.
+            desk.wait("Whose records are in it?")
+            assert "Real people's records" in desk.text, desk.text
+            [target] = ledger(desk)["targets"]
+            assert target["until"] and not target.get("test_data"), target
             desk.send("\x1b")
             desk.pump(0.4)
             desk.send("\x10")
@@ -256,6 +265,17 @@ def clicks(columns, lines, address):
             desk.send("\x7f" * 40 + address + "\r")
             desk.wait("requests to", 30)
             desk.wait("The settings file with")
+
+            # The page for the owner of the app.
+            desk.send("p")
+            desk.wait("Save which report?")
+            desk.click("For the owner of the app")
+            desk.wait("Report saved")
+            [page] = (desk.state / "redteam").rglob("*.html")
+            assert "Why it matters" in page.read_text() and TOKEN not in page.read_text()
+            assert page.stat().st_mode & 0o077 == 0, "the report is readable by others"
+            desk.send("\x1b")
+            desk.pump(0.4)
 
             # Repeat it by itself.
             desk.click("Repeat")
