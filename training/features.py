@@ -10,7 +10,7 @@ from prepare import DataError, require
 
 def render(tokenizer, messages, tools, template_kwargs, generation):
     return tokenizer.apply_chat_template(
-        messages, tools=tools or None, tokenize=True,
+        messages, tools=tools or None, tokenize=True, return_dict=False,
         add_generation_prompt=generation, **template_kwargs,
     )
 

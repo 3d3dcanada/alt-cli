@@ -51,7 +51,7 @@ Artifact identities live in `scripts/evaluation_models.py`; the retained
 reports and raw exchanges. The 7B GGUF probe is a different derivative from the
 7B HF tokenizer handoff; their ancestry/qualification must not be conflated.
 MiMo's inference success does not repair its documented training-loader gap in
-the pinned Transformers 4.57.1 starter.
+the pinned Transformers 5.27.1 starter.
 
 The small-model host-workflow pilot freezes the same artifact, runtime, engine,
 8K context, output allowance, sampling, access and shared effort within each

@@ -24,8 +24,8 @@ both are abliterated 7B models. Adapter ancestry must match exactly.
 
 ## MiMo 9B training handoff
 
-The supplied Transformers 4.57.1 starter predates the inspected Qwen3.5 type and
-must not be presented as a working MiMo 9B trainer. Current package metadata lists
+The supplied Transformers 5.27.1 starter has not been run with the inspected Qwen3.5
+type and must not be presented as a working MiMo 9B trainer. Current package metadata lists
 newer Transformers releases, but a latest version number is not qualification.
 H11 must pin a model-compatible modern stack and preserve the conditional model's
 architecture. The actual derivative stores its template in a separate Jinja file

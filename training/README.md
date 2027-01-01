@@ -8,7 +8,9 @@ Tokenizers can be exercised without weights; the
 [tokenizer fixture receipt](status/tokenizer-qualification.json) is separate
 from a training or inference result. [Validation status](status/validation.json)
 records the executed checks and remaining gates.
-Those original hardware/tokenizer receipts remain unchanged. The
+Those original hardware/tokenizer receipts remain unchanged. On 2027-01-01 the pins
+moved to versions without known security notices that have a fix, and the same fixture gave
+the same token counts: [receipt](status/tokenizer-qualification-2027-01-01.json). The
 [current boundary-check record](status/harness-delivery-validation.json) covers
 the 46 preparation, capture, schema, encoding, resume, export and reward tests
 run during harness delivery. It is separate from useful training or inference.
@@ -234,7 +236,7 @@ Keep its deployment test separate. CPU-only data preparation works here and on
 the PC; meaningful CPU-only 7B/9B fine-tuning is not the proposed recipe.
 
 The reference starter targets **text-only AutoModelForCausalLM architectures
-supported by Transformers 4.57.1**, using eager attention, FP16/NF4 and one visible
+supported by Transformers 5.27.1**, using eager attention, FP16/NF4 and one visible
 CUDA GPU. It does not enable arbitrary remote model code. Spark's custom type and
 newer Qwen3.5/MiMo conditional-generation architectures need a separately qualified
 stack/loader; see [checkpoint notes](CHECKPOINTS.md). Failure to support an
