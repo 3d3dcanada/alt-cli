@@ -18,8 +18,8 @@ from prepare import (
 )
 
 REFERENCE_PACKAGES = {
-    "torch": "2.8.0", "transformers": "4.57.1", "peft": "0.17.1",
-    "accelerate": "1.10.1", "bitsandbytes": "0.48.1", "safetensors": "0.6.2",
+    "torch": "2.16.0", "transformers": "5.27.1", "peft": "0.22.0",
+    "accelerate": "1.16.0", "bitsandbytes": "0.51.0", "safetensors": "0.8.0",
     "jinja2": "3.1.6",
 }
 
@@ -194,7 +194,7 @@ def run(args):
         model = AutoModelForCausalLM.from_pretrained(
             model_info["repository"], revision=model_info["revision"],
             trust_remote_code=False, use_safetensors=True,
-            torch_dtype=dtype, device_map={"": 0}, attn_implementation="eager",
+            dtype=dtype, device_map={"": 0}, attn_implementation="eager",
             cache_dir=str(args.cache_dir),
             quantization_config=BitsAndBytesConfig(
                 load_in_4bit=True, bnb_4bit_quant_type="nf4",
@@ -237,7 +237,7 @@ def run(args):
                 gradient_accumulation_steps=train["gradient_accumulation_steps"],
                 gradient_checkpointing=True, gradient_checkpointing_kwargs={"use_reentrant": False},
                 fp16=train["compute_dtype"] == "fp16", bf16=train["compute_dtype"] == "bf16",
-                optim="adamw_torch", warmup_ratio=0.05,
+                optim="adamw_torch", warmup_steps=0.05,
                 eval_strategy="steps", eval_steps=train["eval_steps"],
                 save_strategy="steps", save_steps=train["eval_steps"], save_total_limit=2,
                 load_best_model_at_end=True, metric_for_best_model="eval_loss",

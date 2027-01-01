@@ -1,0 +1,28 @@
+{
+  "schema_version": 1,
+  "repository": "Goekdeniz-Guelmez/Josiefied-Qwen2.5-7B-Instruct-abliterated",
+  "revision": "a6b1fb11f7096463d7e0792c36543869a83f2ed7",
+  "mode": "tokenizer_only_with_synthetic_fixture",
+  "model_weights_loaded": false,
+  "training_run_performed": false,
+  "live_tool_execution_performed": false,
+  "template_kwargs": {},
+  "packages": {
+    "transformers": "5.27.1",
+    "tokenizers": "0.23.3",
+    "jinja2": "3.1.6",
+    "huggingface-hub": "2.9.0"
+  },
+  "native_template_sha256": "962f5e2e89077ad7e47135652894d11772a6f5a948db5f8b926279d9daf18a6c",
+  "limits": "One tokenizer/template fixture. Does not establish model quality, native runtime parser compatibility, training compatibility, or hardware fit.",
+  "status": "passed_prefix_mask_and_tool_serialization_fixture",
+  "assistant_targets": 2,
+  "input_tokens": [
+    181,
+    212
+  ],
+  "supervised_tokens": [
+    22,
+    8
+  ]
+}

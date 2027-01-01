@@ -42,9 +42,9 @@ def execute(plan,run,output,device,model_class):
         model=plan['model'];require(device=='cpu' or torch.cuda.is_available(),'Requested CUDA unavailable')
         plan['libraries']={'torch':torch.__version__,'transformers':transformers.__version__,'peft':peft.__version__};plan['status']='merging';save()
         # Reload the original high-precision parent; never merge into its NF4 training copy.
-        parent=loader.from_pretrained(model['repository'],revision=model['revision'],torch_dtype=torch.float16,device_map=device,trust_remote_code=False,use_safetensors=True,low_cpu_mem_usage=True)
+        parent=loader.from_pretrained(model['repository'],revision=model['revision'],dtype=torch.float16,device_map=device,trust_remote_code=False,use_safetensors=True)
         adapter=PeftModel.from_pretrained(parent,str(run/'adapter'),is_trainable=False)
-        merged=adapter.merge_and_unload(safe_merge=True);merged.save_pretrained(plan['outputs']['merged'],safe_serialization=True)
+        merged=adapter.merge_and_unload(safe_merge=True);merged.save_pretrained(plan['outputs']['merged'])
         tokenizer=transformers.AutoTokenizer.from_pretrained(model['repository'],revision=model['revision'],trust_remote_code=False);tokenizer.save_pretrained(plan['outputs']['merged'])
         if model_class=='AutoModelForImageTextToText':
             processor=transformers.AutoProcessor.from_pretrained(model['repository'],revision=model['revision'],trust_remote_code=False);processor.save_pretrained(plan['outputs']['merged'])

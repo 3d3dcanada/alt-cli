@@ -33,7 +33,7 @@ def fixture():
 
 def qualify(args):
     require(REVISION.fullmatch(args.revision), "pin the tokenizer checkpoint revision")
-    require(importlib.metadata.version("transformers") == "4.57.1", "qualify another Transformers version separately")
+    require(importlib.metadata.version("transformers") == "5.27.1", "qualify another Transformers version separately")
     from transformers import AutoTokenizer
     location = args.local_tokenizer or args.repository
     kwargs = {"local_files_only": True} if args.local_tokenizer else {"revision": args.revision, "cache_dir": str(args.cache_dir)}
